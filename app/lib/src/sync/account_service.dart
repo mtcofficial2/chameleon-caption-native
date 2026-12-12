@@ -456,6 +456,8 @@ class AccountService extends ChangeNotifier {
         if (logo is String) ids.add(logo);
         final quote = (d['video'] as Map?)?['quoteAssetId'];
         if (quote is String) ids.add(quote);
+        final cardQuote = (d['card'] as Map?)?['quoteAssetId'];
+        if (cardQuote is String) ids.add(cardQuote);
       }
       final remoteA = {for (final r in (await _get('assets?select=id,content_type,created_at')).cast<Map>()) '${r['id']}': r};
       for (final id in ids) {

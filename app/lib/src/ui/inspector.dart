@@ -1,10 +1,15 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'package:path_provider/path_provider.dart';
+
 import '../app_state.dart';
+import '../brand_kits.dart';
+import '../palette.dart';
 import '../engine/engine.dart';
 import '../media.dart';
 import 'caption_drag.dart';
@@ -13,6 +18,9 @@ import 'pro_widgets.dart';
 import 'social_icons.dart';
 import 'theme.dart';
 import 'quote_edit.dart';
+import 'crop_screen.dart';
+import 'safe_zones.dart';
+import 'x_link_sheet.dart';
 
 /// The six editor dock panels (Media, Text, Layout, Style, Brand, Social) as clean dark sheets
 /// that leave the canvas visible. Every control writes through EditorSession.set (C++ document + undo).
@@ -52,6 +60,16 @@ class _InspectorState extends State<Inspector> {
   Map<String, dynamic> get doc => s.document;
   String _fontTarget = 'headline';
   int _headlineNonce = 0; // bumps the headline field key so "Clear" empties it on screen too
+  late final TextEditingController _headCtl = TextEditingController(text: text('headline'));
+  List<String> _palette = const [];
+  bool _paletteBusy = false;
+  String? _paletteNote;
+
+  @override
+  void dispose() {
+    _headCtl.dispose();
+    super.dispose();
+  }
 
   void _done() {
     widget.onChanged();
@@ -196,14 +214,30 @@ class _InspectorState extends State<Inspector> {
                 onPressed: () {
                   HapticFeedback.selectionClick();
                   setText('headline', '');
+                  _headCtl.text = '';
                   setState(() => _headlineNonce++);
                 },
                 child: const Text('Clear'),
               ),
-        child: input(_hasQuote ? 'Headline (optional with a quote image)' : 'Headline', text('headline'), (t) => setText('headline', t),
-            maxLines: 4, maxLength: 2000, key: ValueKey('insp-headline-${s.revision ~/ 100000}-$_headlineNonce')),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: TextField(
+              key: ValueKey('insp-headline-$_headlineNonce'),
+              controller: _headCtl,
+              maxLines: 4,
+              minLines: 1,
+              maxLength: 2000,
+              textCapitalization: TextCapitalization.sentences,
+              decoration: InputDecoration(labelText: _hasQuote ? 'Headline (optional with a quote image)' : 'Headline', counterText: ''),
+              onChanged: (t) => setText('headline', t),
+            ),
+          ),
+          _highlightBar(),
+        ]),
       ),
-      if (isVideo && video != null) _quoteSection(),
+      _pillSection(),
+      if ((isVideo && video != null) || kind == 'photo-graphic') _quoteSection(),
       ProSection(label: 'Subtitle', child: Column(children: [
         input('Publication / kicker', text('masthead'), (t) => setText('masthead', t), maxLength: 80),
         ProToggle(label: 'Show footer', value: doc['showFooter'] != false, onChanged: (b) => put('/showFooter', b)),
@@ -333,6 +367,18 @@ class _InspectorState extends State<Inspector> {
             ),
           ])),
         ],
+        if (!isCard)
+          ProSection(
+            label: 'Safe zones',
+            trailing: const Text('Preview only'),
+            child: ValueListenableBuilder<SafeZoneMode>(
+              valueListenable: safeZoneMode,
+              builder: (context, mode, _) => Wrap(spacing: 8, runSpacing: 8, children: [
+                for (final m in SafeZoneMode.values)
+                  ProPill(key: ValueKey('safe-${m.name}'), label: m.label, on: mode == m, onTap: () => safeZoneMode.value = m),
+              ]),
+            ),
+          ),
         ProSection(label: 'Corners', child: slider('Radius', ((overlay['radius'] as num?) ?? 0).toDouble(), 0, 36, ' px', (p) => put('/overlay/radius', p.round()))),
       ];
 
@@ -371,6 +417,28 @@ class _InspectorState extends State<Inspector> {
           if (RegExp(r'^#[0-9a-fA-F]{6}$').hasMatch(t)) setBrandColor(t.toLowerCase());
         }, maxLength: 7),
       ])),
+      if (!isCard)
+        ProSection(
+          label: 'Match media colors',
+          trailing: _paletteBusy ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : null,
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Align(
+              alignment: Alignment.centerLeft,
+              child: OutlinedButton.icon(
+                key: const ValueKey('match-media-colors'),
+                onPressed: _paletteBusy ? null : _matchMediaColors,
+                icon: const Icon(Icons.colorize_rounded, size: 18),
+                label: Text(isVideo ? 'Match video colors' : 'Match photo colors'),
+              ),
+            ),
+            if (_palette.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              ProSwatches(key: const ValueKey('media-palette'), colors: _palette, current: '${mast?['fill'] ?? ''}', onPick: _applyMediaColor),
+              const Padding(padding: EdgeInsets.only(top: 6), child: Text('Tap a swatch to apply it to the accent divider and date badge.', style: Pro.caption)),
+            ],
+            if (_paletteNote != null) Padding(padding: const EdgeInsets.only(top: 6), child: Text(_paletteNote!, style: Pro.caption)),
+          ]),
+        ),
       if (isVideo && v != null)
         ProSection(label: 'Frame', child: Column(children: [
           ProToggle(label: 'Newsroom frame lines', value: v['showFrame'] == true, onChanged: (b) => put('/video/showFrame', b)),
@@ -386,14 +454,15 @@ class _InspectorState extends State<Inspector> {
   // ---------------------------------------------------------------- Brand (Screen 5, middle)
   List<Widget> _brand() {
     final v = video;
-    if (!isVideo || v == null) return [_videoOnly('Brand logo and date badge')];
+    if (!isVideo || v == null) return [_brandKitsBar(), _videoOnly('Brand logo and date badge')];
     final date = DateTime.tryParse('${v['date'] ?? ''}') ?? DateTime.now();
     const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
     final shown = v['autoDate'] != false ? DateTime.now() : date;
     final logo = _logoPath();
     final brandName = '${v['brandName'] ?? ''}';
     return [
-      ProSection(first: true, label: 'Date badge', trailing: Switch(value: v['showDate'] == true, onChanged: (b) => put('/video/showDate', b)), child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      _brandKitsBar(),
+      ProSection(label: 'Date badge', trailing: Switch(value: v['showDate'] == true, onChanged: (b) => put('/video/showDate', b)), child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         ProCard(
           color: Pro.control,
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
@@ -490,20 +559,19 @@ class _InspectorState extends State<Inspector> {
     ];
   }
 
-  bool get _hasQuote => video?['quoteAssetId'] is String;
+  bool get _hasQuote => QuoteEdit.quoteId(doc) != null;
 
   String? _quotePath() {
-    final id = video?['quoteAssetId'];
-    if (id is! String) return null;
+    final id = QuoteEdit.quoteId(doc);
+    if (id == null) return null;
     final p = widget.state.engine.getPref('asset:$id');
     return p is String && File(p).existsSync() ? p : null;
   }
 
   /// "Headline quote image": a screenshot (e.g. an X post) placed inside the caption card, aspect-fit by the C++ core.
   Widget _quoteSection() {
-    final v = video!;
     final path = _quotePath();
-    final scale = ((v['quoteScale'] as num?) ?? 1).toDouble();
+    final scale = QuoteEdit.quoteScale(doc);
     return ProSection(
       label: 'Headline quote image',
       trailing: const Text('PNG / JPG'),
@@ -528,6 +596,16 @@ class _InspectorState extends State<Inspector> {
                 ]),
               ),
             ),
+          ),
+        if (!_hasQuote)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: OutlinedButton.icon(
+              key: const ValueKey('paste-x-link'),
+              onPressed: _quoteBusy ? null : _pasteXLink,
+              icon: const Icon(Icons.link_rounded, size: 18),
+              label: const Text('Paste X link'),
+            ),
           )
         else ...[
           Container(
@@ -543,7 +621,9 @@ class _InspectorState extends State<Inspector> {
           const SizedBox(height: 8),
           Row(children: [
             Expanded(child: OutlinedButton.icon(key: const ValueKey('replace-quote'), onPressed: _pickQuote, icon: const Icon(Icons.swap_horiz_rounded, size: 18), label: const Text('Replace'))),
-            const SizedBox(width: 10),
+            const SizedBox(width: 8),
+            Expanded(child: OutlinedButton.icon(key: const ValueKey('crop-quote'), onPressed: path == null || _quoteBusy ? null : _cropQuote, icon: const Icon(Icons.crop_rounded, size: 18), label: const Text('Crop'))),
+            const SizedBox(width: 8),
             Expanded(
               child: OutlinedButton.icon(
                 key: const ValueKey('remove-quote'),
@@ -558,7 +638,13 @@ class _InspectorState extends State<Inspector> {
               ),
             ),
           ]),
-          slider('Quote width', scale * 100, 60, 100, '%', (p) => put('/video/quoteScale', p / 100)),
+          slider('Quote width', scale * 100, 60, 100, '%', (p) {
+            if (QuoteEdit.setScale(s, p / 100)) _done();
+          }),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(key: const ValueKey('paste-x-link-2'), onPressed: _quoteBusy ? null : _pasteXLink, icon: const Icon(Icons.link_rounded, size: 18), label: const Text('Replace with X link')),
+          ),
           const Padding(
             padding: EdgeInsets.only(top: 6),
             child: Text('Fits inside the card without cropping. Clear the headline to use the screenshot as the headline.', style: Pro.caption),
@@ -593,11 +679,7 @@ class _InspectorState extends State<Inspector> {
         final path = r['path'] as String?;
         if (path == null || !File(path).existsSync()) throw StateError('The picked image could not be saved on this phone');
         final w = (r['width'] as num?)?.toDouble() ?? 0, h = (r['height'] as num?)?.toDouble() ?? 0;
-        final id = 'ast_quote_${DateTime.now().millisecondsSinceEpoch}';
-        widget.state.engine.registerAsset(id, '${r['contentType'] ?? 'image/png'}', path);
-        widget.state.engine.setPref('asset:$id', path);
-        s.setAsset(id, path);
-        error = QuoteEdit.apply(s, id: id, width: w, height: h);
+        error = _attachQuote(path, w, h, '${r['contentType'] ?? 'image/png'}');
         if (error == null) HapticFeedback.selectionClick();
       }
     } on PlatformException catch (e) {
@@ -612,6 +694,271 @@ class _InspectorState extends State<Inspector> {
     });
     _done();
     if (error != null) messenger?.showSnackBar(SnackBar(content: Text('Could not add that image: $error')));
+  }
+
+  /// Registers [path] as a new quote asset and puts it on the card in one atomic set.
+  String? _attachQuote(String path, double w, double h, String contentType) {
+    final id = 'ast_quote_${DateTime.now().millisecondsSinceEpoch}';
+    widget.state.engine.registerAsset(id, contentType, path);
+    widget.state.engine.setPref('asset:$id', path);
+    s.setAsset(id, path);
+    return QuoteEdit.apply(s, id: id, width: w, height: h);
+  }
+
+  Future<String> _newAssetPath(String stem) async {
+    final dir = Directory('${(await getApplicationDocumentsDirectory()).path}/assets')..createSync(recursive: true);
+    return '${dir.path}/${stem}_${DateTime.now().millisecondsSinceEpoch}.png';
+  }
+
+  Future<void> _runQuoteJob(Future<String?> Function() job) async {
+    if (_quoteBusy) return;
+    setState(() {
+      _quoteBusy = true;
+      _quoteError = null;
+    });
+    String? error;
+    try {
+      error = await job();
+      if (error == null) HapticFeedback.selectionClick();
+    } on Object catch (e) {
+      error = '$e';
+    }
+    if (!mounted) return;
+    setState(() {
+      _quoteBusy = false;
+      _quoteError = error == null ? null : 'Could not update the quote image: $error';
+    });
+    _done();
+  }
+
+  /// Built-in lossless cropper: pixels are cut 1:1 from the full-resolution file and saved as PNG.
+  Future<void> _cropQuote() async {
+    final path = _quotePath();
+    if (path == null) return;
+    final rect = await showCropScreen(context, path);
+    if (rect == null || !mounted) return;
+    await _runQuoteJob(() async {
+      final out = await _newAssetPath('quote_crop');
+      final size = await cropImageFile(path, rect, out);
+      return _attachQuote(out, size.width.toDouble(), size.height.toDouble(), 'image/png');
+    });
+  }
+
+  /// "Paste X link": fetch the public post and render a native quote card PNG into the quote slot.
+  Future<void> _pasteXLink() async {
+    final r = await showXLinkSheet(context, outPath: () => _newAssetPath('quote_x'));
+    if (r == null || !mounted) return;
+    await _runQuoteJob(() async => _attachQuote(r.path, r.width.toDouble(), r.height.toDouble(), 'image/png'));
+  }
+
+  // ---------------------------------------------------------------- Highlight + tag pill
+  Map<String, dynamic> get _card => CardEdit.card(doc);
+
+  void _cardSet(Map<String, Object?> changes) {
+    if (CardEdit.update(s, changes)) _done();
+  }
+
+  Widget _highlightBar() {
+    final c = _card;
+    final style = '${c['highlightStyle']}' == 'text' ? 'text' : 'marker';
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Row(children: [
+        OutlinedButton.icon(
+          key: const ValueKey('highlight-selection'),
+          onPressed: () {
+            final sel = _headCtl.selection;
+            final t = _headCtl.text;
+            final (next, a, b) = Highlight.toggle(t, sel.isValid ? sel.start : t.length, sel.isValid ? sel.end : t.length);
+            if (next == t) return;
+            _headCtl.value = TextEditingValue(text: next, selection: TextSelection(baseOffset: a, extentOffset: b));
+            HapticFeedback.selectionClick();
+            setText('headline', next);
+          },
+          icon: const Icon(Icons.highlight_rounded, size: 18),
+          label: const Text('Highlight selection'),
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: SegmentedButton<String>(
+            key: const ValueKey('highlight-style'),
+            showSelectedIcon: false,
+            segments: const [ButtonSegment(value: 'marker', label: Text('Marker')), ButtonSegment(value: 'text', label: Text('Text'))],
+            selected: {style},
+            onSelectionChanged: (v) => _cardSet({'highlightStyle': v.first}),
+          ),
+        ),
+      ]),
+      const SizedBox(height: 8),
+      ProSwatches(colors: CardEdit.highlightColors, current: '${c['highlightColor']}', onPick: (col) => _cardSet({'highlightColor': col})),
+      const Padding(
+        padding: EdgeInsets.only(top: 6),
+        child: Text('Select words and tap Highlight, or type ==words== in the headline.', style: Pro.caption),
+      ),
+    ]);
+  }
+
+  Widget _pillSection() {
+    final c = _card;
+    final preset = CardEdit.pillPreset(doc);
+    final custom = preset == 'custom' || (c['tagPillEnabled'] == true && '${c['tagPillText']}'.trim().isEmpty);
+    return ProSection(
+      label: 'Editorial tag',
+      trailing: preset == 'off' ? null : ProBadge('${c['tagPillText']}'.toUpperCase()),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Wrap(spacing: 8, runSpacing: 8, children: [
+          ProPill(key: const ValueKey('pill-off'), label: 'Off', on: preset == 'off' && !custom, onTap: () => _cardSet({'tagPillEnabled': false})),
+          for (final (text, label, color) in CardEdit.pillPresets)
+            ProPill(key: ValueKey('pill-$text'), label: label.toUpperCase(), on: preset == text, onTap: () => _cardSet({'tagPillEnabled': true, 'tagPillText': text, 'tagPillColor': color})),
+          ProPill(
+            key: const ValueKey('pill-custom'),
+            label: 'CUSTOM',
+            on: custom,
+            onTap: () => _cardSet({'tagPillEnabled': true, 'tagPillText': preset == 'off' ? 'UPDATE' : '${c['tagPillText']}'}),
+          ),
+        ]),
+        if (custom) ...[
+          const SizedBox(height: 10),
+          input('Tag text', '${c['tagPillText']}', (t) => _cardSet({'tagPillEnabled': true, 'tagPillText': t}), maxLength: 24, key: ValueKey('pill-text-$_headlineNonce')),
+        ],
+        if (preset != 'off' || custom) ...[
+          const SizedBox(height: 4),
+          ProSwatches(colors: CardEdit.pillColors, current: '${c['tagPillColor']}', onPick: (col) => _cardSet({'tagPillColor': col})),
+        ],
+      ]),
+    );
+  }
+
+  // ---------------------------------------------------------------- Auto-colour from media
+  String? _mediaPath() {
+    final bg = doc['canvas']['background'] as Map<String, dynamic>;
+    final e = widget.state.engine;
+    Object? p;
+    if (bg['type'] == 'image' && bg['assetId'] is String) p = e.getPref('asset:${bg['assetId']}');
+    if (bg['type'] == 'video') p = e.getPref('poster:${doc['id']}');
+    return p is String && File(p).existsSync() ? p : null;
+  }
+
+  Future<void> _matchMediaColors() async {
+    final path = _mediaPath();
+    if (path == null) {
+      setState(() => _paletteNote = isVideo ? 'Choose a video first' : 'Choose a photo first');
+      return;
+    }
+    setState(() {
+      _paletteBusy = true;
+      _paletteNote = null;
+    });
+    try {
+      final codec = await ui.instantiateImageCodec(await File(path).readAsBytes(), targetWidth: 160);
+      final img = (await codec.getNextFrame()).image;
+      final data = await img.toByteData(format: ui.ImageByteFormat.rawRgba);
+      final colors = extractPalette(data!.buffer.asUint8List(), img.width, img.height);
+      img.dispose();
+      if (!mounted) return;
+      setState(() {
+        _palette = colors;
+        _paletteNote = colors.isEmpty ? 'No strong colours found in this media' : null;
+      });
+    } on Object catch (e) {
+      if (mounted) setState(() => _paletteNote = 'Could not read the media: $e');
+    } finally {
+      if (mounted) setState(() => _paletteBusy = false);
+    }
+  }
+
+  void _applyMediaColor(String c) {
+    s.beginGroup();
+    for (final role in ['masthead', 'footer']) {
+      final i = idx(role);
+      if (i >= 0) s.set('/blocks/$i/fill', c);
+    }
+    if (isVideo) s.set('/video/dateStrip', c);
+    s.endGroup();
+    HapticFeedback.selectionClick();
+    _done();
+  }
+
+  // ---------------------------------------------------------------- Brand kits
+  late final BrandKitStore _kits = BrandKitStore(widget.state.engine);
+
+  Widget _brandKitsBar() {
+    final kits = _kits.load();
+    return ProSection(
+      first: true,
+      label: 'Brand kits',
+      trailing: Text('${kits.length} saved'),
+      child: SizedBox(
+        height: 44,
+        child: ListView(key: const ValueKey('brand-kits'), scrollDirection: Axis.horizontal, children: [
+          for (final k in kits) ...[
+            GestureDetector(
+              onLongPress: () => _kitMenu(k),
+              child: ProPill(
+                key: ValueKey('kit-${k.id}'),
+                label: k.name,
+                icon: Icons.circle,
+                on: false,
+                onTap: () {
+                  k.apply(s);
+                  if (k.logoAssetId != null) {
+                    final p = widget.state.engine.getPref('asset:${k.logoAssetId}');
+                    if (p is String && File(p).existsSync()) s.setAsset(k.logoAssetId!, p);
+                  }
+                  HapticFeedback.selectionClick();
+                  _done();
+                },
+              ),
+            ),
+            const SizedBox(width: 8),
+          ],
+          ProPill(key: const ValueKey('kit-save'), label: '+ Save current as kit', on: false, onTap: _saveKit),
+        ]),
+      ),
+    );
+  }
+
+  Future<String?> _askName(String title, String initial) {
+    final c = TextEditingController(text: initial);
+    return showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: TextField(controller: c, autofocus: true, maxLength: 40),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, c.text), child: const Text('Save')),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _saveKit() async {
+    final v = video;
+    final name = await _askName('Save brand kit', '${v?['brandName'] ?? 'My brand'}');
+    if (name == null || !mounted) return;
+    _kits.saveCurrent(doc, name);
+    HapticFeedback.selectionClick();
+    setState(() {});
+  }
+
+  Future<void> _kitMenu(BrandKit k) async {
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          ListTile(leading: const Icon(Icons.edit_outlined), title: Text('Rename "${k.name}"'), onTap: () => Navigator.pop(ctx, 'rename')),
+          ListTile(leading: const Icon(Icons.delete_outline_rounded), title: const Text('Delete kit'), onTap: () => Navigator.pop(ctx, 'delete')),
+        ]),
+      ),
+    );
+    if (!mounted) return;
+    if (action == 'rename') {
+      final n = await _askName('Rename kit', k.name);
+      if (n != null) _kits.rename(k.id, n);
+    } else if (action == 'delete') {
+      _kits.delete(k.id);
+    }
+    if (mounted) setState(() {});
   }
 
   String? _logoPath() {

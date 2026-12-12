@@ -69,8 +69,8 @@ void main() {
   test('QuoteEdit reports real failures instead of failing silently', () {
     final s = _CoreLikeSession();
     expect(QuoteEdit.apply(s, id: 'x', width: 0, height: 100), isNotNull);
-    final photo = _CoreLikeSession()..doc = {'kind': 'photo-graphic', 'video': null};
-    expect(QuoteEdit.apply(photo, id: 'x', width: 10, height: 10), 'Quote images are for Video posts');
+    final broken = _CoreLikeSession()..doc = {'kind': 'video', 'video': null};
+    expect(QuoteEdit.apply(broken, id: 'x', width: 10, height: 10), isNotNull);
   });
 
   test('QuoteEdit.clear removes the quote in one step', () {

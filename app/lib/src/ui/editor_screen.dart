@@ -18,6 +18,8 @@ import 'fonts.dart';
 import 'inspector.dart';
 import 'export_sheet.dart';
 import 'pro_widgets.dart';
+import 'quote_edit.dart';
+import 'safe_zones.dart';
 import 'templates_sheet.dart';
 import 'timeline.dart';
 import 'theme.dart';
@@ -117,8 +119,8 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
       final lp = e.getPref('asset:$logoId');
       if (lp is String && File(lp).existsSync()) ss.setAsset(logoId, lp);
     }
-    final quoteId = (doc['video'] as Map?)?['quoteAssetId'];
-    if (quoteId is String) {
+    final quoteId = QuoteEdit.quoteId(doc);
+    if (quoteId != null) {
       final qp = e.getPref('asset:$quoteId');
       if (qp is String && File(qp).existsSync()) ss.setAsset(quoteId, qp);
     }
@@ -335,6 +337,11 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
             PopupMenuItem(value: 'rename', child: Text('Rename')),
             PopupMenuItem(value: 'open', child: Text('Open design (.chameleon.json)')),
             PopupMenuItem(value: 'download', child: Text('Download design (.chameleon.json)')),
+            PopupMenuDivider(),
+            PopupMenuItem(value: 'safe-off', child: Text('Safe zones: Off')),
+            PopupMenuItem(value: 'safe-tiktok', child: Text('Safe zones: TikTok')),
+            PopupMenuItem(value: 'safe-reels', child: Text('Safe zones: Reels')),
+            PopupMenuItem(value: 'safe-shorts', child: Text('Safe zones: Shorts')),
           ],
         ),
         Padding(
@@ -352,6 +359,10 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
 
   Future<void> _menu(EditorSession ss, String v) async {
     final messenger = ScaffoldMessenger.of(context);
+    if (v.startsWith('safe-')) {
+      safeZoneMode.value = SafeZoneMode.fromName(v.substring(5));
+      return;
+    }
     switch (v) {
       case 'templates':
         await showTemplatesSheet(context, widget.state, ss, () { _syncHead(ss); _changed(); });
@@ -509,6 +520,14 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
                         ),
                       ),
               ),
+              // platform safe-zone guides: editor only, never part of the C++ render or any export
+              if (movable)
+                Positioned.fill(
+                  child: ValueListenableBuilder<SafeZoneMode>(
+                    valueListenable: safeZoneMode,
+                    builder: (context, mode, _) => SafeZoneOverlay(mode: mode),
+                  ),
+                ),
               if (kind == DesignKind.photoGraphic && bg['assetId'] == null)
                 Center(child: FilledButton.tonalIcon(onPressed: _pickMedia, icon: const Icon(Icons.add_photo_alternate_outlined), label: const Text('Choose photo'))),
               if (isVideo && v == null)
