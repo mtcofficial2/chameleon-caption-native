@@ -1,0 +1,7 @@
+#pragma once
+#include <string>
+#include <cstdio>
+#include "document/document.hpp"
+inline std::string tmpPath(const std::string& name) { return std::string(CC_TEST_TMP) + "/" + name; }
+// Exactly what the web app writes for a fresh text card (createCaptionCard()), used for round-trip parity.
+inline const char* kWebCaptionCard = R"({"schemaVersion":1,"id":"prj_1","name":"Untitled caption","kind":"caption-card","starterId":"caption-card","templateId":"chameleon-news","createdAt":"2026-12-12T10:00:00.000Z","updatedAt":"2026-12-12T10:00:00.000Z","showFooter":true,"canvas":{"mode":"content-height","width":1000,"height":null,"aspectRatio":null,"background":{"type":"transparent"}},"overlay":{"widthPercent":100,"topPercent":0,"radius":16,"shadow":null},"export":{"format":"png","pixelRatio":2,"filename":"chameleon-caption.png"},"blocks":[{"id":"mast","role":"masthead","text":"CHAMELEON NEWS","align":"center","color":"#ffffff","fill":"#0750ad","font":{"family":"sans","weight":700,"size":60,"min":18,"trackingEm":0.022,"leading":1.04,"maxLines":2}},{"id":"head","role":"headline","text":"Rains return to Kampala","align":"left","color":"#161310","fill":"#ffffff","font":{"family":"serif","weight":700,"size":48,"min":24,"trackingEm":-0.012,"leading":1.16,"maxLines":8}},{"id":"foot","role":"footer","text":"Read the full story on Chameleon News","align":"center","color":"#ffffff","fill":"#0750ad","font":{"family":"sans","weight":600,"size":"auto","min":15,"trackingEm":0.04,"leading":1.22,"maxLines":2}}]})";

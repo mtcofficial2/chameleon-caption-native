@@ -1,0 +1,155 @@
+#include "layout/layout.hpp"
+#include <algorithm>
+#include <cmath>
+
+namespace cc {
+std::vector<LineBox> wrapText(TextShaper& s, const std::string& text, const std::string& family, int weight, float size, float tracking, float maxW) {
+  std::vector<LineBox> lines;
+  auto cps = decodeUtf8(text);
+  size_t i = 0;
+  while (i <= cps.size()) {
+    // honour explicit newlines
+    size_t end = i;
+    while (end < cps.size() && cps[end] != '\n') ++end;
+    std::string para = encodeUtf8(cps, i, end);
+    auto run = s.shape(para, family, weight, size, tracking);
+    size_t start = 0;
+    while (start < run.codepoints.size() || (start == 0 && run.codepoints.empty())) {
+      if (run.codepoints.empty()) { lines.push_back({"", 0}); break; }
+      float w = 0; size_t lastBreak = std::string::npos, j = start;
+      for (; j < run.codepoints.size(); ++j) {
+        if (run.codepoints[j] == ' ') lastBreak = j;
+        if (w + run.advances[j] > maxW && j > start) break;
+        w += run.advances[j];
+      }
+      size_t stop = j;
+      if (j < run.codepoints.size() && lastBreak != std::string::npos && lastBreak > start) stop = lastBreak;
+      float lw = 0;
+      for (size_t k = start; k < stop; ++k) lw += run.advances[k];
+      size_t trimEnd = stop;
+      while (trimEnd > start && run.codepoints[trimEnd - 1] == ' ') { lw -= run.advances[trimEnd - 1]; --trimEnd; }
+      lines.push_back({encodeUtf8(run.codepoints, start, trimEnd), lw});
+      start = stop;
+      while (start < run.codepoints.size() && run.codepoints[start] == ' ') ++start;
+    }
+    if (end >= cps.size()) break;
+    i = end + 1;
+  }
+  return lines;
+}
+
+static float num(const Json& j, const char* k, float fb) { return j.is_object() && j.contains(k) && j[k].is_number() ? j[k].get<float>() : fb; }
+
+Layout computeLayout(const Json& doc, TextShaper& shaper) {
+  Layout L;
+  const Json& canvas = doc["canvas"];
+  const Json& ov = doc["overlay"];
+  bool fixed = canvas["mode"] == "fixed";
+  L.frameW = canvas["width"].get<float>();
+  float capScale = num(ov, "captionScale", 1.f);
+  L.cardW = std::round(L.frameW * num(ov, "widthPercent", 100) / 100.f * (fixed ? capScale : 1.f));
+  L.radius = num(ov, "radius", 0) * (fixed ? capScale : 1.f);
+  bool showFooter = doc.value("showFooter", true);
+  float headlineSize = 48;
+  for (auto& b : doc["blocks"]) if (b["role"] == "headline" && b["font"]["size"].is_number()) headlineSize = b["font"]["size"].get<float>();
+  float pubSize = 60;
+  for (auto& b : doc["blocks"]) if (b["role"] == "masthead" && b["font"]["size"].is_number()) pubSize = b["font"]["size"].get<float>();
+
+  float y = 0;
+  std::vector<BlockLayout> outside;
+  for (auto& b : doc["blocks"]) {
+    std::string role = b["role"];
+    if (role == "footer" && !showFooter) continue;
+    BlockLayout bl;
+    bl.id = b["id"]; bl.role = role; bl.align = b["align"]; bl.color = b["color"]; bl.fill = b["fill"];
+    const Json& f = b["font"];
+    bl.family = f["family"]; bl.weight = f["weight"].get<int>(); bl.tracking = f["trackingEm"].get<float>();
+    float mn = f["min"].get<float>();
+    int maxLines = f["maxLines"].get<int>();
+    float scale = role == "masthead" ? num(ov, "publisherScale", 1) : role == "headline" ? num(ov, "headlineScale", 1) : role == "footer" ? num(ov, "footerScale", 1) : 1;
+    float size = f["size"].is_number() ? f["size"].get<float>() : (role == "footer" ? headlineSize * 0.46f : pubSize * 0.36f);
+    size = std::max(mn, size * scale * (fixed ? capScale : 1.f));
+    bl.insideCard = role != "tagline";
+    bl.w = L.cardW;
+    bl.padX = std::round(L.cardW * 0.055f);
+    std::string text = b["text"];
+    if (role == "headline" && text.empty()) text = "Your headline goes here";
+    float avail = bl.w - 2 * bl.padX;
+    auto lines = wrapText(shaper, text, bl.family, bl.weight, size, bl.tracking, avail);
+    while (static_cast<int>(lines.size()) > maxLines && size > mn) {  // auto-fit down to min
+      size = std::max(mn, size - 2);
+      lines = wrapText(shaper, text, bl.family, bl.weight, size, bl.tracking, avail);
+    }
+    if (static_cast<int>(lines.size()) > maxLines) lines.resize(static_cast<size_t>(maxLines));
+    bl.fontSize = size;
+    bl.lineHeight = std::round(size * f["leading"].get<float>());
+    float padTop = role == "masthead" ? 0.4f : role == "headline" ? 0.7f : role == "footer" ? 0.52f : 0.3f;
+    float padBot = role == "headline" ? 0.58f : padTop;
+    bl.padTop = std::round(size * padTop);
+    bl.h = bl.padTop + bl.lineHeight * static_cast<float>(lines.size()) + std::round(size * padBot);
+    bl.lines = std::move(lines);
+    if (bl.insideCard) { bl.y = y; y += bl.h; L.blocks.push_back(std::move(bl)); }
+    else outside.push_back(std::move(bl));
+  }
+  L.cardH = y;
+  if (!fixed) {
+    L.frameH = L.cardH; L.cardX = 0; L.cardY = 0;
+  } else {
+    L.frameH = canvas["height"].get<float>();
+    float cx, cy;
+    if (doc.contains("video")) {
+      cx = doc["video"]["captionX"].get<float>() * L.frameW; cy = doc["video"]["captionY"].get<float>() * L.frameH;
+    } else {
+      cx = num(ov, "centerX", 0.5f) * L.frameW;
+      cy = ov.contains("centerY") ? ov["centerY"].get<float>() * L.frameH : num(ov, "topPercent", 0) / 100.f * L.frameH + L.cardH / 2;
+    }
+    L.cardX = std::clamp(cx - L.cardW / 2, 0.f, std::max(0.f, L.frameW - L.cardW));
+    L.cardY = std::clamp(cy - L.cardH / 2, 0.f, std::max(0.f, L.frameH - L.cardH));
+  }
+  for (auto& b : L.blocks) { b.x = L.cardX; b.y += L.cardY; }
+  float ty = L.cardY + L.cardH + 8;
+  for (auto& b : outside) { b.x = L.cardX; b.y = ty; ty += b.h; L.blocks.push_back(std::move(b)); }
+  return L;
+}
+
+Json layoutToJson(const Layout& l) {
+  Json j;
+  j["frame"] = {{"width", l.frameW}, {"height", l.frameH}};
+  j["card"] = {{"x", l.cardX}, {"y", l.cardY}, {"width", l.cardW}, {"height", l.cardH}, {"radius", l.radius}};
+  Json bs = Json::array();
+  for (auto& b : l.blocks) {
+    Json lines = Json::array();
+    for (auto& ln : b.lines) lines.push_back({{"text", ln.text}, {"width", ln.width}});
+    bs.push_back({{"id", b.id}, {"role", b.role}, {"x", b.x}, {"y", b.y}, {"width", b.w}, {"height", b.h}, {"fontSize", b.fontSize}, {"lineHeight", b.lineHeight}, {"lines", lines}});
+  }
+  j["blocks"] = bs;
+  return j;
+}
+
+// Mirrors video/settings.ts chromeLayout() header geometry.
+double headerBottom(double width, double height, const std::string& frame) {
+  (void)height;
+  if (frame == "minimal") {
+    double margin = std::round(width * 0.046), chipH = std::round(width * 0.042);
+    return margin + chipH + std::round(width * 0.012);
+  }
+  double margin = std::round(width * 0.04);
+  double brandBottom = margin + std::round(width * 0.012) + std::round(width * 0.11);
+  double dateBottom = margin + std::round(width * 0.02) + std::round(width * 0.2);
+  return std::max(brandBottom, dateBottom) + std::round(width * 0.012);
+}
+
+SnapResult snapCaption(double x, double y, double cardW, double cardH, double frameW, double frameH, const std::string& frame) {
+  double tolX = frameW * 0.018, tolY = frameH * 0.018, safe = frameW * 0.04, topLine = headerBottom(frameW, frameH, frame);
+  double cx = x * frameW, cy = y * frameH, halfW = cardW / 2, halfH = cardH / 2;
+  SnapResult r{0, 0, {}};
+  if (std::abs(cx - frameW / 2) < tolX) { cx = frameW / 2; r.guides.push_back("cx"); }
+  if (std::abs(cy - frameH / 2) < tolY) { cy = frameH / 2; r.guides.push_back("cy"); }
+  if (std::abs(cx - halfW - safe) < tolX) { cx = safe + halfW; r.guides.push_back("left"); }
+  if (std::abs(cx + halfW - (frameW - safe)) < tolX) { cx = frameW - safe - halfW; r.guides.push_back("right"); }
+  if (std::abs(cy - halfH - topLine) < tolY) { cy = topLine + halfH; r.guides.push_back("top"); }
+  if (std::abs(cy + halfH - (frameH - safe)) < tolY) { cy = frameH - safe - halfH; r.guides.push_back("bottom"); }
+  r.x = cx / frameW; r.y = cy / frameH;
+  return r;
+}
+}  // namespace cc

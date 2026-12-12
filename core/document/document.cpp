@@ -1,0 +1,353 @@
+#include "document/document.hpp"
+#include <algorithm>
+#include <cmath>
+#include <regex>
+
+namespace cc {
+const char* const kSocials[6] = {"facebook", "tiktok", "instagram", "x", "youtube", "whatsapp"};
+
+const char* kindName(Kind k) { return k == Kind::Video ? "video" : k == Kind::PhotoGraphic ? "photo-graphic" : "caption-card"; }
+std::optional<Kind> kindFromName(const std::string& s) {
+  if (s == "caption-card") return Kind::CaptionCard;
+  if (s == "photo-graphic") return Kind::PhotoGraphic;
+  if (s == "video") return Kind::Video;
+  return std::nullopt;
+}
+
+const std::vector<FontChoice>& fontCatalog() {
+  static const std::vector<FontChoice> f = {
+      {"sans", "System Sans", "System"}, {"serif", "System Serif", "System"},
+      {"newsreader", "Newsreader", "Serif"}, {"fraunces", "Fraunces", "Serif"}, {"source-serif", "Source Serif", "Serif"},
+      {"playfair", "Playfair Display", "Serif"}, {"literata", "Literata", "Serif"}, {"garamond", "EB Garamond", "Serif"},
+      {"bodoni", "Bodoni Moda", "Serif"}, {"cormorant", "Cormorant", "Serif"}, {"lora", "Lora", "Serif"}, {"crimson", "Crimson Pro", "Serif"},
+      {"outfit", "Outfit", "Sans"}, {"manrope", "Manrope", "Sans"}, {"sora", "Sora", "Sans"}, {"figtree", "Figtree", "Sans"},
+      {"oxygen", "Oxygen", "Sans"}, {"space", "Space Grotesk", "Sans"}, {"archivo", "Archivo", "Sans"}, {"oswald", "Oswald", "Sans"},
+      {"syne", "Syne", "Sans"}, {"dm", "DM Sans", "Sans"}, {"shoulders", "Big Shoulders", "Sans"}};
+  return f;
+}
+bool isFontToken(const std::string& id) {
+  for (auto& f : fontCatalog()) if (id == f.id) return true;
+  return false;
+}
+
+int heightForAspect(const std::string& aspect, double width) {
+  struct A { const char* id; int w, h; };
+  static const A as[] = {{"9/16", 9, 16}, {"4/5", 4, 5}, {"3/4", 3, 4}, {"1/1", 1, 1}, {"16/9", 16, 9}};
+  const A* found = &as[0];
+  for (auto& a : as) if (aspect == a.id) found = &a;
+  return static_cast<int>(std::lround(width * found->h / found->w));
+}
+
+// ---------- helpers mirroring validate.ts ----------
+namespace {
+bool isRecord(const Json& v) { return v.is_object(); }
+std::optional<std::string> text(const Json& v, size_t max) {
+  if (!v.is_string()) return std::nullopt;
+  // slice by UTF-16 units in JS; we slice by code points, never splitting UTF-8 sequences.
+  const std::string& s = v.get_ref<const std::string&>();
+  size_t cps = 0, i = 0;
+  while (i < s.size() && cps < max) {
+    unsigned char c = static_cast<unsigned char>(s[i]);
+    i += c < 0x80 ? 1 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4;
+    ++cps;
+  }
+  return s.substr(0, std::min(i, s.size()));
+}
+std::optional<double> numberIn(const Json& v, double mn, double mx) {
+  if (!v.is_number()) return std::nullopt;
+  double d = v.get<double>();
+  if (!std::isfinite(d) || d < mn || d > mx) return std::nullopt;
+  return d;
+}
+std::optional<double> scaleIn(const Json& v, double mn, double mx) {
+  if (!v.is_number()) return std::nullopt;
+  double d = v.get<double>();
+  if (!std::isfinite(d)) return std::nullopt;
+  d = std::max(mn, std::min(mx, d));
+  return std::round(d * 1000) / 1000;
+}
+const Json& at(const Json& o, const char* k) {
+  static const Json missing;  // null-ish "undefined"
+  if (!o.is_object()) return missing;
+  auto it = o.find(k);
+  return it == o.end() ? missing : *it;
+}
+bool has(const Json& o, const char* k) { return o.is_object() && o.contains(k); }
+
+std::optional<Json> parseBlock(const Json& v) {
+  if (!isRecord(v)) return std::nullopt;
+  const Json& role = at(v, "role"); const Json& align = at(v, "align"); const Json& font = at(v, "font");
+  static const char* roles[] = {"masthead", "headline", "footer", "tagline"};
+  static const char* aligns[] = {"left", "center", "right"};
+  auto in = [](const Json& j, const char* const* list, int n) { if (!j.is_string()) return false; for (int i = 0; i < n; ++i) if (j == list[i]) return true; return false; };
+  if (!in(role, roles, 4) || !in(align, aligns, 3) || !isRecord(font)) return std::nullopt;
+  const Json& family = at(font, "family");
+  if (!family.is_string() || !isFontToken(family.get<std::string>())) return std::nullopt;
+  auto weight = numberIn(at(font, "weight"), 100, 900);
+  auto mn = numberIn(at(font, "min"), 8, 200);
+  auto tracking = numberIn(at(font, "trackingEm"), -0.2, 0.4);
+  auto leading = numberIn(at(font, "leading"), 0.8, 2);
+  auto maxLines = numberIn(at(font, "maxLines"), 1, 12);
+  bool autoSize = at(font, "size") == "auto";
+  auto size = autoSize ? std::optional<double>(0) : numberIn(at(font, "size"), 8, 240);
+  std::string r = role.get<std::string>();
+  auto color = normalizeHex(at(v, "color"));
+  if (!color && r == "tagline") color = text(at(v, "color"), 32);
+  std::optional<std::string> fill = at(v, "fill") == "transparent" ? std::optional<std::string>("transparent") : normalizeHex(at(v, "fill"));
+  auto id = text(at(v, "id"), 80);
+  auto copy = text(at(v, "text"), r == "headline" ? 2000 : 280);
+  if (!weight || !mn || !tracking || !leading || !maxLines || !size || !color || color->empty() || !fill || !id || id->empty() || !copy) return std::nullopt;
+  Json f;
+  f["family"] = family; f["weight"] = num(*weight); f["size"] = autoSize ? Json("auto") : num(*size);
+  f["min"] = num(*mn); f["trackingEm"] = num(*tracking); f["leading"] = num(*leading); f["maxLines"] = num(*maxLines);
+  Json b;
+  b["id"] = *id; b["role"] = r; b["text"] = *copy; b["align"] = align; b["color"] = *color; b["fill"] = *fill; b["font"] = f;
+  return b;
+}
+
+std::optional<Json> parseBackground(const Json& v) {
+  if (!isRecord(v)) return std::nullopt;
+  const Json& type = at(v, "type");
+  if (type == "transparent") return Json{{"type", "transparent"}};
+  if (type == "solid") { auto c = normalizeHex(at(v, "color")); if (!c) return std::nullopt; Json o; o["type"] = "solid"; o["color"] = *c; return o; }
+  const Json& fit = at(v, "fit"); const Json& focus = at(v, "focus");
+  bool fitOk = fit == "cover" || fit == "contain";
+  if (type == "video") {
+    auto fb = normalizeHex(at(v, "fallback")).value_or("#101216");
+    if (!fitOk || !isRecord(focus)) return std::nullopt;
+    auto x = numberIn(at(focus, "x"), 0, 1), y = numberIn(at(focus, "y"), 0, 1);
+    if (!x || !y) return std::nullopt;
+    Json o; o["type"] = "video"; o["fit"] = fit; o["focus"] = Json{{"x", num(*x)}, {"y", num(*y)}}; o["fallback"] = fb; return o;
+  }
+  if (type != "image") return std::nullopt;
+  auto fb = normalizeHex(at(v, "fallback"));
+  if (!fitOk || !fb || !isRecord(focus)) return std::nullopt;
+  auto x = numberIn(at(focus, "x"), 0, 1), y = numberIn(at(focus, "y"), 0, 1);
+  if (!x || !y || !at(v, "scrim").is_boolean()) return std::nullopt;
+  Json asset;
+  if (at(v, "assetId").is_null() && has(v, "assetId")) asset = nullptr;
+  else { auto a = text(at(v, "assetId"), 80); if (!a) return std::nullopt; asset = *a; }
+  Json o; o["type"] = "image"; o["assetId"] = asset; o["fit"] = fit; o["focus"] = Json{{"x", num(*x)}, {"y", num(*y)}};
+  o["fallback"] = *fb; o["scrim"] = at(v, "scrim"); return o;
+}
+bool validDate(const std::string& s) {
+  static const std::regex re(R"(^(\d{4})-(\d{2})-(\d{2})$)");
+  std::smatch m;
+  if (!std::regex_match(s, m, re)) return false;
+  int mo = std::stoi(m[2]), d = std::stoi(m[3]);
+  return mo >= 1 && mo <= 12 && d >= 1 && d <= 31;
+}
+std::string hexColor(const Json& v, const std::string& fb) {
+  static const std::regex re("^#[0-9a-fA-F]{6}$");
+  if (v.is_string() && std::regex_match(v.get<std::string>(), re)) { auto s = v.get<std::string>(); for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c))); return s; }
+  return fb;
+}
+double unit(const Json& v, double fb) { return v.is_number() && v.get<double>() >= 0 && v.get<double>() <= 1 ? v.get<double>() : fb; }
+bool notBlank(const std::string& s) { return s.find_first_not_of(" \t\r\n") != std::string::npos; }
+}  // namespace
+
+Json defaultVideoSettings(const std::string& today) {
+  Json v;
+  v["frame"] = "newsroom"; v["showBrand"] = true; v["brandName"] = "Chameleon"; v["showDate"] = true; v["autoDate"] = true;
+  v["date"] = today; v["dateStrip"] = "#0750ad"; v["dateInk"] = "#141820"; v["showFrame"] = true; v["gradient"] = 78;
+  v["showBug"] = true; v["footerText"] = "Chameleon";
+  Json s; for (auto id : kSocials) s[id] = true; v["socials"] = s;
+  v["captionX"] = 0.5; v["captionY"] = 0.7; v["trimStart"] = 0; v["trimEnd"] = 0; v["sourceDuration"] = 0;
+  v["exportQuality"] = "1080"; v["logoAssetId"] = nullptr;
+  return v;
+}
+
+Json readVideoSettings(const Json& row, const std::string& today) {
+  Json base = defaultVideoSettings(today);
+  if (!row.is_object()) return base;
+  Json socials = base["socials"];
+  if (at(row, "socials").is_object()) for (auto id : kSocials) if (at(at(row, "socials"), id).is_boolean()) socials[id] = at(at(row, "socials"), id);
+  auto str = [&](const char* k) { return at(row, k).is_string() ? std::optional<std::string>(at(row, k).get<std::string>()) : std::nullopt; };
+  auto nonneg = [&](const char* k) { return at(row, k).is_number() && at(row, k).get<double>() >= 0 ? num(at(row, k).get<double>()) : Json(0); };
+  Json o;
+  o["frame"] = at(row, "frame") == "minimal" ? "minimal" : "newsroom";
+  o["showBrand"] = at(row, "showBrand") != false;
+  auto bn = str("brandName");
+  o["brandName"] = bn && notBlank(*bn) ? *text(Json(*bn), 40) : base["brandName"].get<std::string>();
+  o["showDate"] = at(row, "showDate") != false;
+  o["autoDate"] = at(row, "autoDate") != false;
+  auto d = str("date");
+  o["date"] = d && validDate(*d) ? *d : base["date"].get<std::string>();
+  o["dateStrip"] = hexColor(at(row, "dateStrip"), "#0750ad");
+  o["dateInk"] = hexColor(at(row, "dateInk"), "#141820");
+  o["showFrame"] = at(row, "showFrame") != false;
+  o["gradient"] = at(row, "gradient").is_number() && at(row, "gradient").get<double>() >= 0 && at(row, "gradient").get<double>() <= 100 ? num(at(row, "gradient").get<double>()) : Json(78);
+  o["showBug"] = at(row, "showBug") != false;
+  auto ft = str("footerText");
+  o["footerText"] = ft ? *text(Json(*ft), 40) : std::string("Chameleon");
+  o["socials"] = socials;
+  o["captionX"] = num(unit(at(row, "captionX"), 0.5));
+  o["captionY"] = num(unit(at(row, "captionY"), 0.7));
+  o["trimStart"] = nonneg("trimStart"); o["trimEnd"] = nonneg("trimEnd"); o["sourceDuration"] = nonneg("sourceDuration");
+  o["exportQuality"] = at(row, "exportQuality") == "720" ? "720" : "1080";
+  auto logo = str("logoAssetId");
+  o["logoAssetId"] = logo && notBlank(*logo) ? Json(*text(Json(*logo), 80)) : Json(nullptr);
+  return o;
+}
+
+ValidationResult validateDesign(const Json& value) {
+  auto fail = [](const char* e) { return ValidationResult{false, Json(), e}; };
+  if (!isRecord(value)) return fail("This file is not a design.");
+  const Json& sv = at(value, "schemaVersion");
+  if (!(sv.is_number() && sv.get<double>() == 1)) {
+    if (sv.is_number() && sv.get<double>() > 1) return fail("This file was made with a newer version of Chameleon. It was not opened.");
+    return fail("This file is not a Chameleon design.");
+  }
+  const Json& kindJ = at(value, "kind");
+  if (!kindJ.is_string() || !kindFromName(kindJ.get<std::string>())) return fail("The design type is missing.");
+  const Json& canvas = at(value, "canvas"); const Json& overlay = at(value, "overlay"); const Json& exp = at(value, "export");
+  if (!isRecord(canvas) || !isRecord(overlay) || !isRecord(exp)) return fail("The design is missing its canvas.");
+  auto width = numberIn(at(canvas, "width"), 320, 2160);
+  auto radius = numberIn(at(overlay, "radius"), 0, 80);
+  auto widthPercent = numberIn(at(overlay, "widthPercent"), 40, 100);
+  auto topPercent = numberIn(at(overlay, "topPercent"), 0, 70);
+  auto pixelRatio = numberIn(at(exp, "pixelRatio"), 1, 3);
+  auto background = parseBackground(at(canvas, "background"));
+  if (!width || !radius || !widthPercent || !topPercent || !pixelRatio || !background) return fail("Some canvas settings are outside the supported range.");
+  const Json& mode = at(canvas, "mode");
+  if (mode != "content-height" && mode != "fixed") return fail("The canvas mode is not supported.");
+  std::optional<double> height = at(canvas, "height").is_null() ? std::nullopt : numberIn(at(canvas, "height"), 200, 4000);
+  if (mode == "fixed" && !height) return fail("The graphic size is missing.");
+  if (!at(value, "blocks").is_array()) return fail("The design has no text.");
+  Json blocks = Json::array();
+  bool hasHeadline = false;
+  for (auto& b : at(value, "blocks")) {
+    auto pb = parseBlock(b);
+    if (!pb) return fail("A text block could not be read.");
+    if ((*pb)["role"] == "headline") hasHeadline = true;
+    blocks.push_back(*pb);
+  }
+  if (!hasHeadline) return fail("The headline is missing.");
+  Json shadow = nullptr;
+  if (!at(overlay, "shadow").is_null()) {
+    const Json& sh = at(overlay, "shadow");
+    if (!isRecord(sh)) return fail("The shadow settings could not be read.");
+    auto blur = numberIn(at(sh, "blur"), 0, 80); auto oy = numberIn(at(sh, "offsetY"), -40, 40); auto c = text(at(sh, "color"), 40);
+    if (!blur || !oy || !c || c->empty()) return fail("The shadow settings could not be read.");
+    shadow = Json::object(); shadow["color"] = *c; shadow["blur"] = num(*blur); shadow["offsetY"] = num(*oy);
+  }
+  auto id = text(at(value, "id"), 80), name = text(at(value, "name"), 80), starterId = text(at(value, "starterId"), 80);
+  auto createdAt = text(at(value, "createdAt"), 40), updatedAt = text(at(value, "updatedAt"), 40), filename = text(at(exp, "filename"), 80);
+  auto nonEmpty = [](const std::optional<std::string>& s) { return s && !s->empty(); };
+  if (!nonEmpty(id) || !nonEmpty(name) || !nonEmpty(starterId) || !nonEmpty(createdAt) || !nonEmpty(updatedAt) || !nonEmpty(filename) ||
+      (at(exp, "format") != "png" && at(exp, "format") != "mp4"))
+    return fail("The design is missing a name or file setting.");
+  std::string kind = kindJ.get<std::string>();
+  if (kind == "video" && (*background)["type"] != "video") return fail("The video design is missing its frame.");
+  Json templateId;
+  if (at(value, "templateId").is_null() && has(value, "templateId")) templateId = nullptr;
+  else { auto t = text(at(value, "templateId"), 80); if (!t) return fail("The template reference could not be read."); templateId = *t; }
+  Json doc;
+  doc["schemaVersion"] = 1; doc["id"] = *id; doc["name"] = *name; doc["kind"] = kind; doc["starterId"] = *starterId;
+  doc["templateId"] = templateId; doc["createdAt"] = *createdAt; doc["updatedAt"] = *updatedAt;
+  doc["showFooter"] = at(value, "showFooter") != false;
+  Json c;
+  c["mode"] = mode; c["width"] = num(*width); c["height"] = mode == "fixed" ? num(*height) : Json(nullptr);
+  c["aspectRatio"] = at(canvas, "aspectRatio").is_null() ? Json(nullptr) : (text(at(canvas, "aspectRatio"), 16) ? Json(*text(at(canvas, "aspectRatio"), 16)) : Json(nullptr));
+  c["background"] = *background;
+  doc["canvas"] = c;
+  Json o;
+  o["widthPercent"] = num(*widthPercent); o["topPercent"] = num(*topPercent);
+  if (auto v = numberIn(at(overlay, "centerX"), 0, 1)) o["centerX"] = num(*v);
+  if (auto v = numberIn(at(overlay, "centerY"), 0, 1)) o["centerY"] = num(*v);
+  if (auto v = scaleIn(at(overlay, "captionScale"), kCaptionScaleMin, kCaptionScaleMax)) o["captionScale"] = num(*v);
+  if (auto v = scaleIn(at(overlay, "publisherScale"), kTextScaleMin, kTextScaleMax)) o["publisherScale"] = num(*v);
+  if (auto v = scaleIn(at(overlay, "headlineScale"), kTextScaleMin, kTextScaleMax)) o["headlineScale"] = num(*v);
+  if (auto v = scaleIn(at(overlay, "footerScale"), kTextScaleMin, kTextScaleMax)) o["footerScale"] = num(*v);
+  o["radius"] = num(*radius); o["shadow"] = shadow;
+  doc["overlay"] = o;
+  Json e; e["format"] = at(exp, "format") == "mp4" ? "mp4" : "png"; e["pixelRatio"] = num(*pixelRatio); e["filename"] = *filename;
+  doc["export"] = e;
+  doc["blocks"] = blocks;
+  if (kind == "video") doc["video"] = readVideoSettings(at(value, "video"), localDate());
+  return {true, doc, ""};
+}
+
+// ---------- starters (catalog/starters.ts) ----------
+namespace {
+Json block(const char* id, const char* role, const std::string& txt, const char* align, const char* color, const char* fill,
+           const char* family, int weight, Json size, double mn, double tracking, double leading, int maxLines) {
+  Json f; f["family"] = family; f["weight"] = weight; f["size"] = size; f["min"] = num(mn); f["trackingEm"] = num(tracking); f["leading"] = num(leading); f["maxLines"] = maxLines;
+  Json b; b["id"] = id; b["role"] = role; b["text"] = txt; b["align"] = align; b["color"] = color; b["fill"] = fill; b["font"] = f;
+  return b;
+}
+const char* BRAND = "CHAMELEON NEWS";
+const char* FOOTER = "Read the full story on Chameleon News";
+const char* BLUE = "#0750ad";
+constexpr double PUB_T = 0.022, PUB_L = 1.04, HEAD_T = -0.012, HEAD_L = 1.16, FOOT_T = 0.04, FOOT_L = 1.22;
+}  // namespace
+
+Json createDocument(Kind kind, const std::string& today) {
+  std::string stamp = nowIso();
+  Json d;
+  d["schemaVersion"] = 1; d["id"] = createId("prj");
+  d["name"] = kind == Kind::Video ? "Untitled video" : kind == Kind::PhotoGraphic ? "Untitled graphic" : "Untitled caption";
+  d["kind"] = kindName(kind); d["starterId"] = kindName(kind);
+  d["templateId"] = kind == Kind::CaptionCard ? "chameleon-news" : kindName(kind);
+  d["createdAt"] = stamp; d["updatedAt"] = stamp; d["showFooter"] = true;
+  Json canvas, overlay, exp, blocks = Json::array();
+  if (kind == Kind::CaptionCard) {
+    canvas["mode"] = "content-height"; canvas["width"] = 1000; canvas["height"] = nullptr; canvas["aspectRatio"] = nullptr;
+    canvas["background"] = Json{{"type", "transparent"}};
+    overlay["widthPercent"] = 100; overlay["topPercent"] = 0; overlay["radius"] = 16; overlay["shadow"] = nullptr;
+    exp["format"] = "png"; exp["pixelRatio"] = 2; exp["filename"] = "chameleon-caption.png";
+    blocks.push_back(block("mast", "masthead", BRAND, "center", "#ffffff", BLUE, "sans", 700, 60, 18, PUB_T, PUB_L, 2));
+    blocks.push_back(block("head", "headline", "", "left", "#161310", "#ffffff", "serif", 700, 48, 24, HEAD_T, HEAD_L, 8));
+    blocks.push_back(block("foot", "footer", FOOTER, "center", "#ffffff", BLUE, "sans", 600, "auto", 15, FOOT_T, FOOT_L, 2));
+  } else {
+    canvas["mode"] = "fixed"; canvas["width"] = 1080; canvas["height"] = heightForAspect("9/16"); canvas["aspectRatio"] = "9/16";
+    Json bg; bool video = kind == Kind::Video;
+    if (video) { bg["type"] = "video"; bg["fit"] = "cover"; bg["focus"] = Json{{"x", 0.5}, {"y", 0.5}}; bg["fallback"] = "#101216"; }
+    else { bg["type"] = "image"; bg["assetId"] = nullptr; bg["fit"] = "cover"; bg["focus"] = Json{{"x", 0.5}, {"y", 0.5}}; bg["fallback"] = "#242424"; bg["scrim"] = true; }
+    canvas["background"] = bg;
+    overlay["widthPercent"] = video ? 86 : 82; overlay["topPercent"] = video ? 62 : 5; overlay["radius"] = video ? 18 : 20;
+    if (video) overlay["shadow"] = nullptr;
+    else { Json sh; sh["color"] = "rgba(0,0,0,0.28)"; sh["blur"] = 24; sh["offsetY"] = 8; overlay["shadow"] = sh; }
+    exp["format"] = video ? "mp4" : "png"; exp["pixelRatio"] = 1; exp["filename"] = video ? "chameleon-video.mp4" : "chameleon-news-caption.png";
+    blocks.push_back(block("mast", "masthead", BRAND, "center", "#ffffff", BLUE, "sans", 700, 84, 22, PUB_T, PUB_L, 2));
+    blocks.push_back(block("head", "headline", "", "left", "#161310", "#ffffff", "serif", 700, 68, 32, HEAD_T, HEAD_L, video ? 6 : 8));
+    blocks.push_back(block("foot", "footer", FOOTER, "center", "#ffffff", BLUE, "sans", 600, "auto", 15, FOOT_T, FOOT_L, 2));
+    blocks.push_back(block("tag", "tagline", video ? "" : "NEWS-STYLE GRAPHIC \xE2\x80\xA2 Verify claims before sharing", "center",
+                           "rgba(255,255,255,0.9)", "transparent", "sans", 400, "auto", 14, 0, 1.2, 2));
+  }
+  d["canvas"] = canvas; d["overlay"] = overlay; d["export"] = exp;
+  if (kind == Kind::Video) d["video"] = defaultVideoSettings(today);
+  d["blocks"] = blocks;
+  return d;
+}
+
+ParsedFile parseDesignFile(const std::string& textIn) {
+  Json raw = Json::parse(textIn, nullptr, false);
+  if (raw.is_discarded()) return {false, Json(), "That file is not valid JSON."};
+  if (raw.is_object() && raw.contains("document") && raw["document"].is_object()) {
+    auto v = validateDesign(raw["document"]);
+    return {v.ok, v.doc, v.error};
+  }
+  if (raw.is_object() && raw.contains("schemaVersion") && raw["schemaVersion"].is_number() && raw["schemaVersion"].get<double>() > 1)
+    return {false, Json(), "This file was made with a newer version of Chameleon. It was not opened."};
+  auto v = validateDesign(raw);
+  return {v.ok, v.doc, v.error};
+}
+
+Json designFile(const Json& doc) { Json f; f["schemaVersion"] = 1; f["document"] = doc; return f; }
+
+std::string resolvedDate(const Json& video, const std::string& today) {
+  if (video.is_object() && video.value("autoDate", true) == false) return video.value("date", today);
+  return today;
+}
+
+Trim clampTrim(double start, double end, double duration) {
+  double length = std::isfinite(duration) ? std::max(0.0, duration) : 0;
+  double from = std::max(0.0, std::min(start, length));
+  double to = end > 0 ? std::min(end, length > 0 ? length : end) : length;
+  if (to < from) to = from;
+  bool limited = to - from > kMaxExportSeconds;
+  if (limited) to = from + kMaxExportSeconds;
+  return {from, to, limited};
+}
+}  // namespace cc

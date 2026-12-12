@@ -1,0 +1,65 @@
+#include "document/history.hpp"
+
+namespace cc {
+Json makeTemplate(const Json& doc, const std::string& name) {
+  std::string stamp = nowIso();
+  Json d = doc;
+  for (auto& b : d["blocks"]) if (b["role"] == "headline") b["text"] = "";
+  if (d["canvas"]["background"]["type"] == "image") d["canvas"]["background"]["assetId"] = nullptr;
+  if (d.contains("video")) {  // a template is a look: never carry a clip or a trim
+    d["video"]["trimStart"] = 0; d["video"]["trimEnd"] = 0; d["video"]["sourceDuration"] = 0;
+  }
+  Json t;
+  t["schemaVersion"] = 1; t["id"] = createId("tpl"); t["name"] = name.substr(0, 40); t["kind"] = d["kind"];
+  t["document"] = d; t["createdAt"] = stamp; t["updatedAt"] = stamp;
+  return t;
+}
+
+Json projectFromTemplate(const Json& tmpl) {
+  Json doc = tmpl.at("document");
+  std::string stamp = nowIso();
+  doc["id"] = createId("prj"); doc["name"] = tmpl.at("name"); doc["templateId"] = tmpl.at("id");
+  doc["createdAt"] = stamp; doc["updatedAt"] = stamp;
+  for (auto& b : doc["blocks"]) if (b["role"] == "headline") b["text"] = "";
+  if (doc["canvas"]["background"]["type"] == "image") doc["canvas"]["background"]["assetId"] = nullptr;
+  return doc;
+}
+
+static const Json* blockByRole(const Json& doc, const std::string& role) {
+  for (auto& b : doc["blocks"]) if (b["role"] == role) return &b;
+  return nullptr;
+}
+
+// Same format: take the whole look but keep identity, headline, photo, clip and trim.
+// Other format: transfer text styling (texts except headline, colors, fills, fonts) by role.
+Json applyTemplate(const Json& doc, const Json& tmpl) {
+  const Json& src = tmpl.contains("document") ? tmpl.at("document") : tmpl;
+  Json out;
+  std::string headline;
+  if (auto h = blockByRole(doc, "headline")) headline = (*h)["text"];
+  if (src.at("kind") == doc.at("kind")) {
+    out = src;
+    for (auto k : {"id", "name", "createdAt", "kind", "starterId"}) out[k] = doc[k];
+    out["templateId"] = tmpl.contains("id") ? tmpl["id"] : doc["templateId"];
+    for (auto& b : out["blocks"]) if (b["role"] == "headline") b["text"] = headline;
+    if (doc["canvas"]["background"]["type"] == "image" && out["canvas"]["background"]["type"] == "image")
+      out["canvas"]["background"]["assetId"] = doc["canvas"]["background"]["assetId"];
+    if (doc.contains("video") && out.contains("video"))
+      for (auto k : {"trimStart", "trimEnd", "sourceDuration"}) out["video"][k] = doc["video"][k];
+  } else {
+    out = doc;
+    for (auto& b : out["blocks"]) {
+      const Json* s = blockByRole(src, b["role"].get<std::string>());
+      if (!s) continue;
+      if (b["role"] != "headline") b["text"] = (*s)["text"];
+      b["color"] = (*s)["color"]; b["fill"] = (*s)["fill"];
+      b["font"]["family"] = (*s)["font"]["family"]; b["font"]["weight"] = (*s)["font"]["weight"];
+      b["font"]["trackingEm"] = (*s)["font"]["trackingEm"]; b["font"]["leading"] = (*s)["font"]["leading"];
+    }
+    out["overlay"]["radius"] = src["overlay"]["radius"];
+    if (tmpl.contains("id")) out["templateId"] = tmpl["id"];
+  }
+  out["updatedAt"] = nowIso();
+  return out;
+}
+}  // namespace cc

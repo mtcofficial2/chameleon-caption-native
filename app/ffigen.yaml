@@ -1,0 +1,11 @@
+# Regenerate a full binding set from the C ABI (needs: dart pub add --dev ffigen, and LLVM/libclang):
+#   dart run ffigen --config ffigen.yaml
+name: ChameleonCoreBindings
+description: dart:ffi bindings for chameleon_core.h
+output: lib/src/engine/generated_bindings.dart
+headers:
+  entry-points:
+    - ../include/chameleon_core.h
+functions:
+  include:
+    - cc_.*

@@ -1,0 +1,32 @@
+name: native-ci
+on: [push, pull_request]
+jobs:
+  core:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        config:
+          - { name: release, flags: "-DCMAKE_BUILD_TYPE=Release -DCHAMELEON_WITH_FFMPEG=ON -DCHAMELEON_WITH_FREETYPE=ON" }
+          - { name: asan-ubsan, flags: "-DCMAKE_BUILD_TYPE=Debug -DCHAMELEON_WITH_FFMPEG=ON -DCHAMELEON_SANITIZERS=address,undefined" }
+    name: core (${{ matrix.config.name }})
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build ffmpeg libavformat-dev libavcodec-dev libswscale-dev libswresample-dev libavutil-dev libfreetype-dev pkg-config
+      - run: cmake -S . -B build -G Ninja ${{ matrix.config.flags }}
+      - run: cmake --build build -j
+      - run: ctest --test-dir build --output-on-failure
+        env:
+          ASAN_OPTIONS: detect_leaks=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+  flutter:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build ffmpeg libavformat-dev libavcodec-dev libswscale-dev libavutil-dev pkg-config
+      - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCHAMELEON_WITH_FFMPEG=ON -DCHAMELEON_BUILD_TESTS=OFF && cmake --build build -j
+      - uses: subosito/flutter-action@v2
+        with: { channel: stable }
+      - run: flutter pub get && flutter analyze && flutter test
+        working-directory: app
+        env:
+          CHAMELEON_CORE_LIB: ${{ github.workspace }}/build/core/libchameleon_core.so

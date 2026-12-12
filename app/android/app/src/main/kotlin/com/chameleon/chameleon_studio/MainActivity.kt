@@ -1,0 +1,167 @@
+package com.chameleon.chameleon_studio
+
+import android.app.Activity
+import android.content.ContentValues
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+import java.io.File
+import java.io.FileOutputStream
+import java.util.concurrent.Executors
+
+/** Native media access: system photo picker (no storage permission on Android 13+), video picker,
+ *  poster frames, and saving PNG exports into Pictures/Chameleon via MediaStore. */
+class MainActivity : FlutterActivity() {
+    private var pending: MethodChannel.Result? = null
+    private var pendingKind = "image"
+    private val io = Executors.newSingleThreadExecutor()
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        flutterEngine.plugins.add(ChameleonTexturePlugin())
+        flutterEngine.plugins.add(VideoPlayerPlugin())
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "chameleon/media").setMethodCallHandler { call, result ->
+            when (call.method) {
+                "pickImage" -> pick("image", result)
+                "pickVideo" -> pick("video", result)
+                "videoFrame" -> io.execute {
+                    val r = runCatching { posterFrame(call.argument<String>("path")!!, (call.argument<Number>("seconds") ?: 0).toDouble()) }
+                    runOnUiThread { r.fold({ result.success(it) }, { result.error("frame", it.message, null) }) }
+                }
+                "savePng" -> io.execute {
+                    val r = runCatching { savePng(call.argument<String>("path")!!, call.argument<String>("name")!!) }
+                    runOnUiThread { r.fold({ result.success(it) }, { result.error("save", it.message, null) }) }
+                }
+                "saveJson" -> io.execute {
+                    val r = runCatching { saveJson(call.argument<String>("json")!!, call.argument<String>("name")!!) }
+                    runOnUiThread { r.fold({ result.success(it) }, { result.error("save", it.message, null) }) }
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    private fun saveJson(json: String, name: String): String {
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.MIME_TYPE, "application/json")
+            if (Build.VERSION.SDK_INT >= 29) put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Chameleon")
+        }
+        val uri = contentResolver.insert(if (Build.VERSION.SDK_INT >= 29) MediaStore.Downloads.EXTERNAL_CONTENT_URI else MediaStore.Files.getContentUri("external"), values) ?: throw IllegalStateException("MediaStore refused the file")
+        contentResolver.openOutputStream(uri)!!.use { it.write(json.toByteArray()) }
+        return "Download/Chameleon/" + name
+    }
+
+    private fun stamp(prefix: String, ext: String) = prefix + "_" + System.currentTimeMillis() + ext
+
+    private fun pick(kind: String, result: MethodChannel.Result) {
+        if (pending != null) { result.error("busy", "picker already open", null); return }
+        pending = result
+        pendingKind = kind
+        val mime = if (kind == "image") "image/*" else "video/*"
+        val intent = if (Build.VERSION.SDK_INT >= 33) {
+            Intent(MediaStore.ACTION_PICK_IMAGES).apply { type = mime }
+        } else {
+            Intent(Intent.ACTION_OPEN_DOCUMENT).apply { addCategory(Intent.CATEGORY_OPENABLE); type = mime }
+        }
+        startActivityForResult(intent, REQ_PICK)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQ_PICK) return
+        val result = pending ?: return
+        pending = null
+        val uri = data?.data
+        if (resultCode != Activity.RESULT_OK || uri == null) { result.success(null); return }
+        val kind = pendingKind
+        io.execute {
+            val r = runCatching { if (kind == "image") importImage(uri) else importVideo(uri) }
+            runOnUiThread { r.fold({ result.success(it) }, { result.error("import", it.message, null) }) }
+        }
+    }
+
+    /** Decodes with subsampling (long edge <= 2160), applies EXIF rotation, writes a JPEG to cache. */
+    private fun importImage(uri: Uri): Map<String, Any> {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        contentResolver.openInputStream(uri)!!.use { BitmapFactory.decodeStream(it, null, bounds) }
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 2160) sample *= 2
+        var bmp = contentResolver.openInputStream(uri)!!.use { BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample }) }
+            ?: throw IllegalStateException("Could not read that photo")
+        val rotation = runCatching {
+            contentResolver.openInputStream(uri)!!.use {
+                when (ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+                    ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                    ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                    ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                    else -> 0f
+                }
+            }
+        }.getOrDefault(0f)
+        if (rotation != 0f) bmp = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, Matrix().apply { postRotate(rotation) }, true)
+        val out = File(cacheDir, stamp("photo", ".jpg"))
+        FileOutputStream(out).use { bmp.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+        return mapOf("path" to out.absolutePath, "width" to bmp.width, "height" to bmp.height, "contentType" to "image/jpeg")
+    }
+
+    /** Copies the clip into app storage (it never leaves the phone) and extracts a poster frame. */
+    private fun importVideo(uri: Uri): Map<String, Any> {
+        val dir = File(filesDir, "clips").apply { mkdirs() }
+        val out = File(dir, stamp("clip", ".mp4"))
+        contentResolver.openInputStream(uri)!!.use { input -> FileOutputStream(out).use { input.copyTo(it) } }
+        val mmr = MediaMetadataRetriever()
+        try {
+            mmr.setDataSource(out.absolutePath)
+            val dur = (mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L) / 1000.0
+            val w = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+            val h = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+            return mapOf("path" to out.absolutePath, "duration" to dur, "width" to w, "height" to h, "contentType" to "video/mp4",
+                "poster" to posterFrame(out.absolutePath, 0.0))
+        } finally { mmr.release() }
+    }
+
+    private fun posterFrame(path: String, seconds: Double): String {
+        val mmr = MediaMetadataRetriever()
+        try {
+            mmr.setDataSource(path)
+            val us = (seconds * 1_000_000).toLong()
+            val frame = (if (Build.VERSION.SDK_INT >= 27) mmr.getScaledFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 1080, 1920)
+                else mmr.getFrameAtTime(us)) ?: throw IllegalStateException("No frame")
+            val out = File(cacheDir, stamp("poster", ".jpg"))
+            FileOutputStream(out).use { frame.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+            return out.absolutePath
+        } finally { mmr.release() }
+    }
+
+    private fun savePng(path: String, name: String): String {
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, name)
+            put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+            if (Build.VERSION.SDK_INT >= 29) {
+                put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Chameleon")
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+        }
+        val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: throw IllegalStateException("MediaStore refused the file")
+        contentResolver.openOutputStream(uri)!!.use { out -> File(path).inputStream().use { it.copyTo(out) } }
+        if (Build.VERSION.SDK_INT >= 29) {
+            values.clear(); values.put(MediaStore.Images.Media.IS_PENDING, 0)
+            contentResolver.update(uri, values, null, null)
+        }
+        return "Pictures/Chameleon/" + name
+    }
+
+    companion object { private const val REQ_PICK = 4107 }
+}

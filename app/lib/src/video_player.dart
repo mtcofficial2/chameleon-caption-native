@@ -1,0 +1,31 @@
+import 'package:flutter/services.dart';
+
+/// Native MediaPlayer rendering into a Flutter Texture (VideoPlayerPlugin.kt).
+class NativeVideo {
+  NativeVideo._(this.id, this.width, this.height, this.duration);
+  static const _ch = MethodChannel('chameleon/video');
+  final int id;
+  final int width;
+  final int height;
+  final double duration; // seconds
+
+  static Future<NativeVideo> open(String path) async {
+    final m = (await _ch.invokeMethod<Map>('create', {'path': path}))!.cast<String, dynamic>();
+    return NativeVideo._((m['id'] as num).toInt(), (m['width'] as num).toInt(), (m['height'] as num).toInt(), (m['durationMs'] as num).toDouble() / 1000);
+  }
+
+  static Future<List<String>> thumbs(String path, int count) async =>
+      ((await _ch.invokeMethod<List>('thumbs', {'path': path, 'count': count})) ?? const []).cast<String>();
+
+  Future<void> play() => _ch.invokeMethod('play', {'id': id});
+  Future<void> pause() => _ch.invokeMethod('pause', {'id': id});
+  Future<void> seek(double seconds) => _ch.invokeMethod('seek', {'id': id, 'ms': (seconds * 1000).round()});
+  Future<void> setMuted(bool muted) => _ch.invokeMethod('volume', {'id': id, 'v': muted ? 0.0 : 1.0});
+  Future<(double, bool)> state() async {
+    final m = (await _ch.invokeMethod<Map>('state', {'id': id}))?.cast<String, dynamic>();
+    if (m == null) return (0.0, false);
+    return ((m['pos'] as num).toDouble() / 1000, m['playing'] == true);
+  }
+
+  Future<void> dispose() => _ch.invokeMethod('dispose', {'id': id});
+}

@@ -1,0 +1,37 @@
+#pragma once
+#include <string>
+#include <vector>
+#include "common/util.hpp"
+
+namespace cc {
+enum class Kind { CaptionCard = 0, PhotoGraphic = 1, Video = 2 };
+const char* kindName(Kind k);
+std::optional<Kind> kindFromName(const std::string& s);
+
+struct FontChoice { const char* id; const char* name; const char* group; };
+// Accurate labels: "sans" is the system UI face (Segoe UI / Roboto / SF), "figtree" is Figtree.
+const std::vector<FontChoice>& fontCatalog();
+bool isFontToken(const std::string& id);
+
+constexpr double kCaptionScaleMin = 0.45, kCaptionScaleMax = 1.25, kTextScaleMin = 0.5, kTextScaleMax = 1.3;
+constexpr double kMaxExportSeconds = 180.0;
+extern const char* const kSocials[6];
+
+// The validated, normalized DesignDocument v1 is held as ordered JSON whose key order
+// matches the web app's .chameleon.json output byte-for-byte after serialization.
+struct ValidationResult { bool ok; Json doc; std::string error; };
+ValidationResult validateDesign(const Json& value);
+Json readVideoSettings(const Json& value, const std::string& today);
+Json defaultVideoSettings(const std::string& today);
+
+Json createDocument(Kind kind, const std::string& today);
+int heightForAspect(const std::string& aspect, double width = 1080);
+
+struct ParsedFile { bool ok; Json doc; std::string error; };
+ParsedFile parseDesignFile(const std::string& text);
+Json designFile(const Json& doc);
+
+std::string resolvedDate(const Json& video, const std::string& today);
+struct Trim { double start, end; bool limited; };
+Trim clampTrim(double start, double end, double duration);
+}  // namespace cc

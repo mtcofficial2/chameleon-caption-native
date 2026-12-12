@@ -1,0 +1,8 @@
+*.log
+app/.dart_tool/
+app/android/.gradle/
+app/android/app/.cxx/
+app/android/local.properties
+app/build/
+build*/
+qa-shots/
