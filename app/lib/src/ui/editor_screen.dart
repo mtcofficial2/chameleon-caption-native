@@ -13,6 +13,7 @@ import '../app_state.dart';
 import '../engine/engine.dart';
 import '../media.dart';
 import '../video_player.dart';
+import 'caption_drag.dart';
 import 'fonts.dart';
 import 'inspector.dart';
 import 'export_sheet.dart';
@@ -22,7 +23,7 @@ import 'timeline.dart';
 import 'theme.dart';
 
 /// Port of the web editor (src/routes/edit/+page.svelte): top bar, padded live preview with
-/// drag + pinch + snap guides, video play dock with trim filmstrip, headline bar, four tool cards.
+/// zero-lag GPU caption drag + pinch, video play dock with trim filmstrip, headline bar, four tool cards.
 /// Rendering runs off the UI thread in the C++ core; video plays through a native Texture.
 class EditorScreen extends StatefulWidget {
   const EditorScreen({super.key, required this.state});
@@ -37,13 +38,17 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
   final _head = TextEditingController();
   final _headFocus = FocusNode();
   ui.Image? _frame;
-  List<String> _guides = const [];
+  // zero-lag drag: layers rendered once per document revision, card layer moved on the GPU
+  CaptionDrag? _drag;
+  _Layers? _layers;
+  Future<void>? _layersJob;
+  bool _awaitCommitFrame = false;
+  Timer? _warm;
+  final _liveScale = ValueNotifier<int?>(null);
   Timer? _save;
   EditorSession? _bound;
   Size _previewPx = const Size(540, 960);
   bool _busy = false;
-  double _pinchBase = 1;
-  int? _liveScale;
   // video
   NativeVideo? _video;
   List<String> _film = const [];
@@ -58,12 +63,16 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
   void dispose() {
     _ticker.dispose();
     _save?.cancel();
+    _warm?.cancel();
     _poll?.cancel();
     _video?.dispose();
     widget.state.saveCurrent();
     _head.dispose();
     _headFocus.dispose();
     _frame?.dispose();
+    _drag?.dispose();
+    _layers?.dispose();
+    _liveScale.dispose();
     super.dispose();
   }
 
@@ -78,6 +87,11 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     _bound = ss;
     _head.text = _text(ss, 'headline');
     _frame = null;
+    _drag?.dispose();
+    _drag = null;
+    _layers?.dispose();
+    _layers = null;
+    _awaitCommitFrame = false;
     _poll?.cancel();
     _video?.dispose();
     _video = null;
@@ -215,7 +229,14 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
       setState(() {
         _frame?.dispose();
         _frame = img;
+        if (_awaitCommitFrame) {
+          // the single post-release render is here: hand the stage back from the moved layer
+          _awaitCommitFrame = false;
+          _drag?.dispose();
+          _drag = null;
+        }
       });
+      _warmLayers();
     });
   }
 
@@ -393,7 +414,6 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     return LayoutBuilder(builder: (context, c) {
       final layout = ss.layout();
       final frame = layout['frame'] as Map<String, dynamic>;
-      final card = layout['card'] as Map<String, dynamic>;
       final fw = (frame['width'] as num).toDouble(), fh = (frame['height'] as num).toDouble();
       final scale = math.min(c.maxWidth / fw, c.maxHeight / fh).clamp(0.01, 100.0);
       final dw = fw * scale, dh = fh * scale;
@@ -414,45 +434,26 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
           height: dh,
           decoration: BoxDecoration(borderRadius: BorderRadius.circular(6), boxShadow: const [BoxShadow(color: Color(0x55000000), blurRadius: 24, offset: Offset(0, 10))]),
           clipBehavior: Clip.antiAlias,
-          child: GestureDetector(
+          child: Listener(
+            // warm the split layers as soon as a finger lands, before the drag slop is crossed
+            onPointerDown: movable ? (_) => _prepareLayers(ss) : null,
+            child: GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: () => FocusScope.of(context).unfocus(),
-            onScaleStart: movable
-                ? (d) {
-                    ss.beginGroup();
-                    _pinchBase = ((ss.document['overlay']['captionScale'] as num?) ?? 1).toDouble();
-                  }
-                : null,
+            onDoubleTap: movable ? () => _resetPosition(ss) : null,
+            onScaleStart: movable ? (d) => _dragStart(ss, dw / fw) : null,
             onScaleUpdate: movable
                 ? (d) {
+                    final g = _drag;
+                    if (g == null) return;
                     if (d.pointerCount >= 2) {
-                      final sc = (_pinchBase * d.scale).clamp(0.45, 1.25);
-                      ss.set('/overlay/captionScale', (sc * 100).round() / 100);
-                      _liveScale = (sc * 100).round();
+                      g.pinch(d.scale);
+                      _liveScale.value = ((g.captionScale ?? g.startScale) * 100).round();
                     }
-                    final cw = (card['width'] as num).toDouble(), ch = (card['height'] as num).toDouble();
-                    final x = (d.localFocalPoint.dx / dw).clamp(0.0, 1.0), y = (d.localFocalPoint.dy / dh).clamp(0.0, 1.0);
-                    final snap = ss.snap(x, y, cw, ch);
-                    _guides = (snap['guides'] as List).cast<String>();
-                    if (isVideo) {
-                      ss.set('/video/captionX', snap['x']);
-                      ss.set('/video/captionY', snap['y']);
-                    } else {
-                      ss.set('/overlay/centerX', snap['x']);
-                      ss.set('/overlay/centerY', snap['y']);
-                    }
-                    _changed();
+                    g.update(d.focalPointDelta); // GPU transform only: no engine call, no setState
                   }
                 : null,
-            onScaleEnd: movable
-                ? (_) {
-                    ss.endGroup();
-                    setState(() {
-                      _guides = const [];
-                      _liveScale = null;
-                    });
-                  }
-                : null,
+            onScaleEnd: movable ? (_) => _dragEnd(ss, isVideo) : null,
             child: Stack(fit: StackFit.expand, children: [
               if (kind == DesignKind.captionCard) const CustomPaint(painter: _Checker()),
               if (isVideo) const ColoredBox(color: Colors.black),
@@ -485,36 +486,161 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
                     ),
                   ),
                 ),
-              if (_frame != null)
+              if (_showLayers)
+                ..._layerStack()
+              else if (_frame != null)
                 RawImage(image: _frame, fit: BoxFit.fill, filterQuality: FilterQuality.medium)
               else
                 const Center(child: SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2))),
-              if (_guides.contains('cx') || _guides.contains('left') || _guides.contains('right'))
-                Positioned(left: dw * (_guides.contains('left') ? 0.04 : _guides.contains('right') ? 0.96 : 0.5), top: 0, bottom: 0, child: Container(width: 1, color: Pro.accent)),
-              if (_guides.contains('cy') || _guides.contains('top') || _guides.contains('bottom'))
-                Positioned(top: dh * (_guides.contains('top') ? 0.04 : _guides.contains('bottom') ? 0.96 : 0.5), left: 0, right: 0, child: Container(height: 1, color: Pro.accent)),
-              if (_liveScale != null)
-                Positioned(
-                  top: 10,
-                  left: 0,
-                  right: 0,
-                  child: Center(
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                      decoration: BoxDecoration(color: const Color(0xCC000000), borderRadius: BorderRadius.circular(999)),
-                      child: Text('$_liveScale%', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700)),
-                    ),
-                  ),
-                ),
+              ValueListenableBuilder<int?>(
+                valueListenable: _liveScale,
+                builder: (context, pct, _) => pct == null
+                    ? const SizedBox.shrink()
+                    : Positioned(
+                        top: 10,
+                        left: 0,
+                        right: 0,
+                        child: Center(
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                            decoration: BoxDecoration(color: const Color(0xCC000000), borderRadius: BorderRadius.circular(999)),
+                            child: Text('$pct%', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700)),
+                          ),
+                        ),
+                      ),
+              ),
               if (kind == DesignKind.photoGraphic && bg['assetId'] == null)
                 Center(child: FilledButton.tonalIcon(onPressed: _pickMedia, icon: const Icon(Icons.add_photo_alternate_outlined), label: const Text('Choose photo'))),
               if (isVideo && v == null)
                 Center(child: FilledButton.tonalIcon(onPressed: _pickMedia, icon: const Icon(Icons.video_library_outlined), label: const Text('Choose video'))),
             ]),
           ),
+          ),
         ),
       );
     });
+  }
+
+  // ------------------------------------------------------------ zero-lag caption drag
+
+  bool get _showLayers {
+    final d = _drag, l = _layers;
+    return d != null && l != null && l.revision == d.revision;
+  }
+
+  /// base (background + chrome under the card), the moving card layer, top chrome. Each layer is its
+  /// own RepaintBoundary, so a move only re-composites: no repaint, no decode, no rebuild of the editor.
+  /// Deliberately no guide lines, grids or selection borders: the card simply glides.
+  List<Widget> _layerStack() {
+    final l = _layers!, g = _drag!;
+    return [
+      RepaintBoundary(child: RawImage(image: l.base, fit: BoxFit.fill, filterQuality: FilterQuality.medium)),
+      AnimatedBuilder(
+        animation: Listenable.merge([g.offset, g.scale]),
+        builder: (context, child) => Transform(transform: g.transform(), transformHitTests: false, child: child),
+        child: RepaintBoundary(child: RawImage(image: l.card, fit: BoxFit.fill, filterQuality: FilterQuality.medium)),
+      ),
+      RepaintBoundary(child: RawImage(image: l.top, fit: BoxFit.fill, filterQuality: FilterQuality.medium)),
+    ];
+  }
+
+  /// Renders the three layers ONCE for the current revision (off the UI thread) and decodes them.
+  Future<void> _prepareLayers(EditorSession ss) {
+    final rev = ss.revision, px = _previewPx;
+    final have = _layers;
+    if (have != null && have.revision == rev && have.px == px) return Future.value();
+    final running = _layersJob;
+    if (running != null) return running;
+    final job = () async {
+      try {
+        final raw = await ss.renderLayers(px.width.round(), px.height.round());
+        if (raw == null || !mounted || !identical(s, ss)) return;
+        Future<ui.Image> decode(Uint8List rgba) {
+          final c = Completer<ui.Image>();
+          ui.decodeImageFromPixels(rgba, raw.width, raw.height, ui.PixelFormat.rgba8888, c.complete);
+          return c.future;
+        }
+
+        final imgs = await Future.wait([decode(raw.base), decode(raw.card), decode(raw.top)]);
+        if (!mounted || !identical(s, ss)) {
+          for (final i in imgs) {
+            i.dispose();
+          }
+          return;
+        }
+        final old = _layers;
+        _layers = _Layers(rev, px, imgs[0], imgs[1], imgs[2]);
+        final showNow = _drag != null && _drag!.revision == rev;
+        if (showNow) {
+          setState(() => old?.dispose()); // layers arrived mid-drag: swap the stage once
+        } else {
+          old?.dispose();
+        }
+      } on Object catch (e) {
+        debugPrint('[chameleon] CC_DRAG layers failed: $e');
+      }
+    }();
+    _layersJob = job;
+    job.whenComplete(() {
+      if (identical(_layersJob, job)) _layersJob = null;
+    });
+    return job;
+  }
+
+  /// Once the preview settles, pre-render the drag layers in the background so the very first
+  /// touch already has them (the drag starts on the GPU with no wait).
+  void _warmLayers() {
+    _warm?.cancel();
+    _warm = Timer(const Duration(milliseconds: 350), () {
+      final ss = s;
+      if (!mounted || ss == null || _drag != null || ss.document['kind'] == DesignKind.captionCard.id) return;
+      _prepareLayers(ss);
+    });
+  }
+
+  void _dragStart(EditorSession ss, double displayScale) {
+    final old = _drag;
+    _awaitCommitFrame = false;
+    final startScale = ((ss.document['overlay']['captionScale'] as num?) ?? 1).toDouble();
+    _drag = CaptionDrag.fromLayout(ss.layout(), displayScale, startScale: startScale, revision: ss.revision);
+    old?.dispose();
+    _warm?.cancel();
+    _prepareLayers(ss).then((_) {
+      // a warm-up for an older revision may have been in flight: render the current one
+      if (mounted && identical(s, ss) && _drag != null && !_showLayers) _prepareLayers(ss);
+    });
+    setState(() {}); // one rebuild to put the cached layers on stage; moves never rebuild
+  }
+
+  void _dragEnd(EditorSession ss, bool isVideo) {
+    final g = _drag;
+    _liveScale.value = null;
+    if (g == null) return;
+    final moves = g.updates;
+    debugPrint('[chameleon] CC_DRAG $moves moves, 0 engine renders mid-drag');
+    if (g.commit(ss, isVideo: isVideo)) {
+      HapticFeedback.selectionClick();
+      // keep the moved layer on screen until the single final render lands (no jump back)
+      _awaitCommitFrame = _showLayers;
+      if (!_awaitCommitFrame) {
+        _drag = null;
+        g.dispose();
+      }
+      _changed();
+    } else {
+      setState(() => _drag = null);
+      g.dispose();
+    }
+  }
+
+  void _resetPosition(EditorSession ss) {
+    final p = defaultCaptionPosition(ss.document, ss.layout());
+    ss.beginGroup();
+    ss.set(p.px, p.x);
+    ss.set(p.py, p.y);
+    ss.endGroup();
+    HapticFeedback.selectionClick();
+    _changed();
   }
 
   Widget _playDock(EditorSession ss) {
@@ -794,4 +920,17 @@ class _Checker extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
+/// Decoded drag layers for one document revision at one preview size.
+class _Layers {
+  _Layers(this.revision, this.px, this.base, this.card, this.top);
+  final int revision;
+  final Size px;
+  final ui.Image base, card, top;
+  void dispose() {
+    base.dispose();
+    card.dispose();
+    top.dispose();
+  }
 }

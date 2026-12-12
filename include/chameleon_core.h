@@ -84,6 +84,13 @@ CC_API cc_status cc_renderer_set_asset(cc_renderer* r, const char* asset_id, con
 CC_API cc_status cc_render_png(cc_renderer* r, const cc_document* doc, const char* out_path, cc_progress_fn progress, void* user);
 CC_API cc_status cc_render_preview_rgba(cc_renderer* r, const cc_document* doc, uint32_t max_w, uint32_t max_h,
                                         uint8_t* dst, uint32_t dst_stride, uint32_t* out_w, uint32_t* out_h);
+/* Split-layer preview for zero-lag dragging: renders the design ONCE into up to three frame-sized
+ * premultiplied RGBA8 layers at the same scale as cc_render_preview_rgba. Compositing base, card and
+ * top (source-over, in that order) reproduces the full preview. base = background + chrome drawn
+ * under the caption; card = caption card (shadow, fills, quote image, text), transparent elsewhere;
+ * top = chrome drawn over the caption. Any destination may be NULL to skip that layer. */
+CC_API cc_status cc_render_layers_rgba(cc_renderer* r, const cc_document* doc, uint32_t max_w, uint32_t max_h,
+                                       uint8_t* base, uint8_t* card, uint8_t* top, uint32_t dst_stride, uint32_t* out_w, uint32_t* out_h);
 CC_API uint64_t cc_renderer_overlay_rasterizations(const cc_renderer* r);
 /* Non-blocking preview: request snapshots the document and returns immediately; a renderer-owned
    worker thread renders the latest request only (latest-wins, no backlog). cc_preview_copy copies

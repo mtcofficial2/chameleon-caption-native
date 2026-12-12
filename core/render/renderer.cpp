@@ -466,57 +466,69 @@ static void drawChrome(Bitmap& b, const Json& doc, const std::string& today, Tex
   }
 }
 
+void Renderer::drawOverlay(Bitmap& out, const Json& doc, const std::string& today, float scale, unsigned layers) {
+  TextShaper& sh = defaultShaper();
+  Layout L = computeLayout(doc, sh);
+  Bitmap* bmp = &out;
+  std::shared_ptr<const Image> logo;
+  if (doc.contains("video") && (layers & (kLayerChromeUnder | kLayerChromeOver))) {
+    const Json& lid = doc["video"].value("logoAssetId", Json());
+    if (lid.is_string()) logo = loadAsset(lid.get<std::string>(), 512, 512);
+  }
+  if (doc.contains("video") && (layers & kLayerChromeUnder)) drawChrome(*bmp, doc, today, sh, logo.get(), 0);
+  if (layers & kLayerCard) {  // everything that moves with the caption: shadow, card fills, quote, text
+    const Json& sh_ = doc["overlay"]["shadow"];
+    if (sh_.is_object()) {
+      RGBA c = parseColor(sh_["color"]);
+      float blur = sh_["blur"].get<float>() * scale;
+      fillRoundRect(*bmp, L.cardX * scale, (L.cardY + sh_["offsetY"].get<float>()) * scale, L.cardW * scale, L.cardH * scale, L.radius * scale, c, std::max(0.75f, blur / 2));
+    }
+    // Card: clip block fills to the rounded card.
+    Bitmap card; card.resize(bmp->w, bmp->h);
+    for (auto& b : L.blocks) if (b.insideCard) fillRect(card, b.x * scale, b.y * scale, b.w * scale, b.h * scale + 1, parseColor(b.fill));
+    Bitmap mask; mask.resize(bmp->w, bmp->h);
+    fillRoundRect(mask, L.cardX * scale, L.cardY * scale, L.cardW * scale, L.cardH * scale, L.radius * scale, {1, 1, 1, 1});
+    for (size_t i = 0; i < card.px.size(); i += 4) { unsigned m = mask.px[i + 3]; for (int k = 0; k < 4; ++k) card.px[i + k] = static_cast<uint8_t>(card.px[i + k] * m / 255); }
+    composite(*bmp, card);
+    if (L.quote && doc.contains("video")) {  // quote screenshot inside the headline card (preview, PNG and MP4 overlay alike)
+      const Json& qid = doc["video"].value("quoteAssetId", Json());
+      for (auto& b : L.blocks) {
+        if (!b.hasQuote || !qid.is_string()) continue;
+        int tw = std::max(1, static_cast<int>(std::lround(b.quoteW * scale))), th = std::max(1, static_cast<int>(std::lround(b.quoteH * scale)));
+        auto img = loadAsset(qid.get<std::string>(), tw, th);
+        if (!img) continue;
+        RGBA fill = parseColor(b.fill);
+        bool lightCard = (0.2126f * fill.r + 0.7152f * fill.g + 0.0722f * fill.b) > 0.5f || fill.a < 0.5f;
+        RGBA hair = lightCard ? RGBA{0, 0, 0, 0.08f} : RGBA{1, 1, 1, 0.12f};
+        drawQuoteImage(*bmp, *img, (b.x + b.quoteX) * scale, (b.y + b.quoteY) * scale, b.quoteW * scale, b.quoteH * scale, b.quoteRadius * scale, hair, std::max(1.f, scale));
+      }
+    }
+    for (auto& b : L.blocks) {
+      if (!b.insideCard && b.fill != "transparent") fillRect(*bmp, b.x * scale, b.y * scale, b.w * scale, b.h * scale, parseColor(b.fill));
+      drawText(*bmp, sh, b, scale);
+    }
+  }
+  // chrome.ts paints the frame, brand and date over the caption
+  if (doc.contains("video") && (layers & kLayerChromeOver)) drawChrome(*bmp, doc, today, sh, logo.get(), 1);
+}
+
 std::shared_ptr<const Bitmap> Renderer::overlay(const Json& doc, const std::string& today, float scale) {
   uint64_t key = overlayCacheKey(doc, today, scale);
   if (overlay_ && key == overlayKey_) return overlay_;
-  TextShaper& sh = defaultShaper();
-  Layout L = computeLayout(doc, sh);
+  Layout L = computeLayout(doc, defaultShaper());
   auto bmp = std::make_shared<Bitmap>();
   bmp->resize(std::max(1, static_cast<int>(std::lround(L.frameW * scale))), std::max(1, static_cast<int>(std::lround(L.frameH * scale))));
-  if (doc.contains("video")) {
-    std::shared_ptr<const Image> logo;
-    const Json& lid = doc["video"].value("logoAssetId", Json());
-    if (lid.is_string()) logo = loadAsset(lid.get<std::string>(), 512, 512);
-    drawChrome(*bmp, doc, today, sh, logo.get(), 0);
-  }
-  const Json& sh_ = doc["overlay"]["shadow"];
-  if (sh_.is_object()) {
-    RGBA c = parseColor(sh_["color"]);
-    float blur = sh_["blur"].get<float>() * scale;
-    fillRoundRect(*bmp, L.cardX * scale, (L.cardY + sh_["offsetY"].get<float>()) * scale, L.cardW * scale, L.cardH * scale, L.radius * scale, c, std::max(0.75f, blur / 2));
-  }
-  // Card: clip block fills to the rounded card.
-  Bitmap card; card.resize(bmp->w, bmp->h);
-  for (auto& b : L.blocks) if (b.insideCard) fillRect(card, b.x * scale, b.y * scale, b.w * scale, b.h * scale + 1, parseColor(b.fill));
-  Bitmap mask; mask.resize(bmp->w, bmp->h);
-  fillRoundRect(mask, L.cardX * scale, L.cardY * scale, L.cardW * scale, L.cardH * scale, L.radius * scale, {1, 1, 1, 1});
-  for (size_t i = 0; i < card.px.size(); i += 4) { unsigned m = mask.px[i + 3]; for (int k = 0; k < 4; ++k) card.px[i + k] = static_cast<uint8_t>(card.px[i + k] * m / 255); }
-  composite(*bmp, card);
-  if (L.quote && doc.contains("video")) {  // quote screenshot inside the headline card (preview, PNG and MP4 overlay alike)
-    const Json& qid = doc["video"].value("quoteAssetId", Json());
-    for (auto& b : L.blocks) {
-      if (!b.hasQuote || !qid.is_string()) continue;
-      int tw = std::max(1, static_cast<int>(std::lround(b.quoteW * scale))), th = std::max(1, static_cast<int>(std::lround(b.quoteH * scale)));
-      auto img = loadAsset(qid.get<std::string>(), tw, th);
-      if (!img) continue;
-      RGBA fill = parseColor(b.fill);
-      bool lightCard = (0.2126f * fill.r + 0.7152f * fill.g + 0.0722f * fill.b) > 0.5f || fill.a < 0.5f;
-      RGBA hair = lightCard ? RGBA{0, 0, 0, 0.08f} : RGBA{1, 1, 1, 0.12f};
-      drawQuoteImage(*bmp, *img, (b.x + b.quoteX) * scale, (b.y + b.quoteY) * scale, b.quoteW * scale, b.quoteH * scale, b.quoteRadius * scale, hair, std::max(1.f, scale));
-    }
-  }
-  for (auto& b : L.blocks) {
-    if (!b.insideCard && b.fill != "transparent") fillRect(*bmp, b.x * scale, b.y * scale, b.w * scale, b.h * scale, parseColor(b.fill));
-    drawText(*bmp, sh, b, scale);
-  }
-  if (doc.contains("video")) {  // chrome.ts paints the frame, brand and date over the caption
-    std::shared_ptr<const Image> logo;
-    const Json& lid = doc["video"].value("logoAssetId", Json());
-    if (lid.is_string()) logo = loadAsset(lid.get<std::string>(), 512, 512);
-    drawChrome(*bmp, doc, today, sh, logo.get(), 1);
-  }
+  drawOverlay(*bmp, doc, today, scale, kLayerOverlay);
   overlay_ = bmp; overlayKey_ = key; ++rasterizations_;
   return overlay_;
+}
+
+void Renderer::renderLayer(const Json& doc, const std::string& today, float scale, unsigned layers, Bitmap& out) {
+  Layout L = computeLayout(doc, defaultShaper());
+  int w = std::max(1, static_cast<int>(std::lround(L.frameW * scale))), h = std::max(1, static_cast<int>(std::lround(L.frameH * scale)));
+  if (out.w != w || out.h != h) out.resize(w, h); else std::fill(out.px.begin(), out.px.end(), 0);
+  if (layers & kLayerBackground) drawBackground(doc, out);
+  if (layers & kLayerOverlay) drawOverlay(out, doc, today, scale, layers & kLayerOverlay);
 }
 
 void Renderer::renderFull(const Json& doc, const std::string& today, float scale, Bitmap& out) {

@@ -35,6 +35,9 @@ class CoreBindings {
         rendererSetAsset = l.lookupFunction<Int32 Function(H, S, S), int Function(H, S, S)>('cc_renderer_set_asset'),
         renderPreviewRgba = l.lookupFunction<Int32 Function(H, H, Uint32, Uint32, Pointer<Uint8>, Uint32, Pointer<Uint32>, Pointer<Uint32>),
             int Function(H, H, int, int, Pointer<Uint8>, int, Pointer<Uint32>, Pointer<Uint32>)>('cc_render_preview_rgba'),
+        renderLayersRgba = l.lookupFunction<
+            Int32 Function(H, H, Uint32, Uint32, Pointer<Uint8>, Pointer<Uint8>, Pointer<Uint8>, Uint32, Pointer<Uint32>, Pointer<Uint32>),
+            int Function(H, H, int, int, Pointer<Uint8>, Pointer<Uint8>, Pointer<Uint8>, int, Pointer<Uint32>, Pointer<Uint32>)>('cc_render_layers_rgba'),
         previewRequest = l.lookupFunction<Int32 Function(H, H, Uint32, Uint32), int Function(H, H, int, int)>('cc_preview_request'),
         previewCopy = l.lookupFunction<Int32 Function(H, Uint64, Pointer<Uint8>, Size, Pointer<Uint32>, Pointer<Uint32>, Pointer<Uint64>, Pointer<Double>),
             int Function(H, int, Pointer<Uint8>, int, Pointer<Uint32>, Pointer<Uint32>, Pointer<Uint64>, Pointer<Double>)>('cc_preview_copy'),
@@ -75,6 +78,7 @@ class CoreBindings {
   final void Function(H) rendererFree;
   final int Function(H, S, S) rendererSetAsset;
   final int Function(H, H, int, int, Pointer<Uint8>, int, Pointer<Uint32>, Pointer<Uint32>) renderPreviewRgba;
+  final int Function(H, H, int, int, Pointer<Uint8>, Pointer<Uint8>, Pointer<Uint8>, int, Pointer<Uint32>, Pointer<Uint32>) renderLayersRgba;
   final int Function(H, H, int, int) previewRequest;
   final int Function(H, int, Pointer<Uint8>, int, Pointer<Uint32>, Pointer<Uint32>, Pointer<Uint64>, Pointer<Double>) previewCopy;
   final H Function(S) storeOpen;

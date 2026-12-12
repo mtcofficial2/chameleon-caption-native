@@ -11,6 +11,14 @@ struct Image { int w = 0, h = 0; std::vector<uint8_t> px; };  // premultiplied R
 // High-quality scaled "over" blit (box when shrinking, bilinear when enlarging); out(x,y) <- img((x-ox)/sx, (y-oy)/sy).
 void blitResampled(Bitmap& out, const Image& img, float ox, float oy, float sx, float sy);
 
+// Layer bits for split rendering. Drawing order is fixed: background, chrome under the caption,
+// the caption card (shadow, fills, quote image, text), chrome over the caption. Compositing the
+// layers in that order reproduces renderFull(); the editor drags the card layer on the GPU.
+enum : unsigned {
+  kLayerBackground = 1u, kLayerChromeUnder = 2u, kLayerCard = 4u, kLayerChromeOver = 8u,
+  kLayerOverlay = kLayerChromeUnder | kLayerCard | kLayerChromeOver, kLayerAll = kLayerBackground | kLayerOverlay,
+};
+
 class Renderer {
  public:
   explicit Renderer(size_t poolBuffers) : pool_(std::clamp<size_t>(poolBuffers, 2, 4)) {}
@@ -19,12 +27,15 @@ class Renderer {
   // the caption/style changes, never per video frame.
   std::shared_ptr<const Bitmap> overlay(const Json& doc, const std::string& today, float scale);
   void renderFull(const Json& doc, const std::string& today, float scale, Bitmap& out);
+  // Renders only the selected layers (kLayer* bits) into a fresh frame-sized transparent bitmap.
+  void renderLayer(const Json& doc, const std::string& today, float scale, unsigned layers, Bitmap& out);
   bool renderPng(const Json& doc, const std::string& today, const std::string& path);
   uint64_t overlayRasterizations() const { return rasterizations_; }
   BitmapPool& pool() { return pool_; }
   std::mutex& mutex() { return m_; }
  private:
   void drawBackground(const Json& doc, Bitmap& out);
+  void drawOverlay(Bitmap& out, const Json& doc, const std::string& today, float scale, unsigned layers);
   std::shared_ptr<const Image> loadAsset(const std::string& id, int maxW, int maxH);
   BitmapPool pool_;
   std::map<std::string, std::string> assetPaths_;

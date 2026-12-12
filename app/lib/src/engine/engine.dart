@@ -27,6 +27,15 @@ class PreviewFrame {
   final double renderMs;
 }
 
+/// The design split for zero-lag dragging (cc_render_layers_rgba): compositing [base], [card] and
+/// [top] in that order is the full preview; only [card] moves while the caption is dragged.
+class CaptionLayers {
+  CaptionLayers(this.width, this.height, this.base, this.card, this.top);
+  final int width;
+  final int height;
+  final Uint8List base, card, top; // premultiplied RGBA8, tightly packed
+}
+
 DynamicLibrary openCoreLibrary() {
   final override = Platform.environment['CHAMELEON_CORE_LIB'];
   if (override != null && override.isNotEmpty) return DynamicLibrary.open(override);
@@ -83,6 +92,8 @@ abstract class EditorSession {
   /// Synchronous small render (thumbnails).
   PreviewFrame? renderNow(int maxW, int maxH);
   PreviewFrame? takePreview();
+  /// Renders the base / caption card / top layers once, off the UI thread (for dragging).
+  Future<CaptionLayers?> renderLayers(int maxW, int maxH);
   void setAsset(String id, String path);
   Future<String?> exportPng(String path);
   String toJson();
@@ -200,6 +211,33 @@ int _renderPngInIsolate(int renderer, int doc, String path) {
   }
 }
 
+CaptionLayers? _renderLayersInIsolate(int renderer, int doc, int maxW, int maxH) {
+  final b = CoreBindings(openCoreLibrary());
+  final stride = maxW * 4, bytes = stride * (maxH + 1);
+  final base = malloc<Uint8>(bytes), card = malloc<Uint8>(bytes), top = malloc<Uint8>(bytes);
+  final w = malloc<Uint32>(), h = malloc<Uint32>();
+  try {
+    final rc = b.renderLayersRgba(Pointer.fromAddress(renderer), Pointer.fromAddress(doc), maxW, maxH, base, card, top, stride, w, h);
+    if (rc != 0) return null;
+    final ow = w.value, oh = h.value;
+    Uint8List pack(Pointer<Uint8> p) {
+      final src = p.asTypedList(bytes), out = Uint8List(ow * oh * 4);
+      for (var y = 0; y < oh; y++) {
+        out.setRange(y * ow * 4, (y + 1) * ow * 4, src, y * stride);
+      }
+      return out;
+    }
+
+    return CaptionLayers(ow, oh, pack(base), pack(card), pack(top));
+  } finally {
+    malloc.free(base);
+    malloc.free(card);
+    malloc.free(top);
+    malloc.free(w);
+    malloc.free(h);
+  }
+}
+
 class FfiSession implements EditorSession {
   FfiSession(this.e, this.h) : _renderer = e.b.rendererNew(2);
   static const maxPreviewBytes = 720 * 1280 * 4;
@@ -292,6 +330,12 @@ class FfiSession implements EditorSession {
     _lastSeq = _seq.value;
     final n = _w.value * _h.value * 4;
     return PreviewFrame(_w.value, _h.value, Uint8List.fromList(_buf.asTypedList(n)), _ms.value);
+  }
+
+  @override
+  Future<CaptionLayers?> renderLayers(int maxW, int maxH) {
+    final r = _renderer.address, d = h.address, w = maxW.clamp(16, 720), hh = maxH.clamp(16, 1280);
+    return Isolate.run(() => _renderLayersInIsolate(r, d, w, hh));
   }
 
   @override

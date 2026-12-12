@@ -165,12 +165,15 @@ Layout computeLayout(const Json& doc, TextShaper& shaper) {
       cx = num(ov, "centerX", 0.5f) * L.frameW;
       cy = ov.contains("centerY") ? ov["centerY"].get<float>() * L.frameH : num(ov, "topPercent", 0) / 100.f * L.frameH + L.cardH / 2;
     }
-    L.cardX = std::clamp(cx - L.cardW / 2, 0.f, std::max(0.f, L.frameW - L.cardW));
-    L.cardY = std::clamp(cy - L.cardH / 2, 0.f, std::max(0.f, L.frameH - L.cardH));
+    L.minCardX = 0; L.maxCardX = std::max(0.f, L.frameW - L.cardW);
+    L.minCardY = 0; L.maxCardY = std::max(0.f, L.frameH - L.cardH);
+    L.cardX = std::clamp(cx - L.cardW / 2, L.minCardX, L.maxCardX);
+    L.cardY = std::clamp(cy - L.cardH / 2, L.minCardY, L.maxCardY);
     if (quote && doc.contains("video")) {
       float top = static_cast<float>(headerBottom(L.frameW, L.frameH, vid.value("frame", std::string("newsroom"))));
       float bottom = L.frameH - std::round(L.frameW * 0.11f) - outsideH - 8 - L.cardH;
       L.cardY = bottom >= top ? std::clamp(L.cardY, top, bottom) : top;
+      L.minCardY = top; L.maxCardY = std::max(top, bottom);
     }
   }
   for (auto& b : L.blocks) { b.x = L.cardX; b.y += L.cardY; }
@@ -183,6 +186,7 @@ Json layoutToJson(const Layout& l) {
   Json j;
   j["frame"] = {{"width", l.frameW}, {"height", l.frameH}};
   j["card"] = {{"x", l.cardX}, {"y", l.cardY}, {"width", l.cardW}, {"height", l.cardH}, {"radius", l.radius}};
+  j["drag"] = {{"minX", l.minCardX}, {"maxX", l.maxCardX}, {"minY", l.minCardY}, {"maxY", l.maxCardY}};
   Json bs = Json::array();
   for (auto& b : l.blocks) {
     Json lines = Json::array();

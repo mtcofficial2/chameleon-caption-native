@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import '../app_state.dart';
 import '../engine/engine.dart';
 import '../media.dart';
+import 'caption_drag.dart';
 import 'fonts.dart';
 import 'pro_widgets.dart';
 import 'social_icons.dart';
@@ -304,20 +305,32 @@ class _InspectorState extends State<Inspector> {
           ProSection(label: 'Caption placement', child: Column(children: [
             slider('Caption width', ((overlay['widthPercent'] as num?) ?? 92).toDouble(), 40, 100, '%', (p) => put('/overlay/widthPercent', p.round())),
             slider('Caption position', ((overlay['topPercent'] as num?) ?? 60).toDouble(), isVideo ? 8 : 2, isVideo ? 78 : 45, '%', (p) => put('/overlay/topPercent', p.round())),
-            if (isVideo)
-              Align(
-                alignment: Alignment.centerLeft,
-                child: TextButton(
-                  onPressed: () {
-                    s.beginGroup();
-                    s.set('/video/captionX', 0.5);
-                    s.set('/video/captionY', 0.7);
-                    s.endGroup();
-                    _done();
-                  },
-                  child: const Text('Reset position'),
-                ),
+            Row(children: [
+              TextButton(
+                key: const ValueKey('reset-position'),
+                onPressed: () {
+                  final p = defaultCaptionPosition(doc, s.layout());
+                  s.beginGroup();
+                  s.set(p.px, p.x);
+                  s.set(p.py, p.y);
+                  s.endGroup();
+                  _done();
+                },
+                child: const Text('Reset position'),
               ),
+              TextButton(
+                key: const ValueKey('center-caption'),
+                onPressed: () {
+                  s.set(isVideo ? '/video/captionX' : '/overlay/centerX', 0.5);
+                  _done();
+                },
+                child: const Text('Center horizontally'),
+              ),
+            ]),
+            const Padding(
+              padding: EdgeInsets.only(top: 2),
+              child: Align(alignment: Alignment.centerLeft, child: Text('Drag the caption anywhere on the canvas. Double-tap it to reset.', style: Pro.caption)),
+            ),
           ])),
         ],
         ProSection(label: 'Corners', child: slider('Radius', ((overlay['radius'] as num?) ?? 0).toDouble(), 0, 36, ' px', (p) => put('/overlay/radius', p.round()))),

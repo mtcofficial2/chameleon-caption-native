@@ -33,7 +33,7 @@ struct cc_renderer {
         r.renderFull(doc, today, scale, *lease);
         double dt = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         std::lock_guard<std::mutex> l(pm);
-        frame.assign(lease->px.begin(), lease->px.end()); fw = w; fh = h; ms = dt; ++seq;
+        frame.assign(lease->px.begin(), lease->px.end()); fw = lease->w; fh = lease->h; ms = dt; ++seq;  // renderFull sizes the bitmap
       } catch (...) {}
     }
   }
@@ -157,6 +157,26 @@ cc_status cc_render_preview_rgba(cc_renderer* r, const cc_document* d, uint32_t 
     r->r.renderFull(doc, today, scale, *lease);
     if (stride < uint32_t(lease->w) * 4) throw Error(1, "stride too small");
     for (int y = 0; y < lease->h; ++y) std::memcpy(dst + size_t(y) * stride, lease->row(y), size_t(lease->w) * 4);
+    *ow = lease->w; *oh = lease->h;
+  });
+}
+cc_status cc_render_layers_rgba(cc_renderer* r, const cc_document* d, uint32_t maxW, uint32_t maxH, uint8_t* base, uint8_t* card, uint8_t* top, uint32_t stride, uint32_t* ow, uint32_t* oh) {
+  return run([&] {
+    if (!r || !d || !ow || !oh || maxW == 0 || maxH == 0) throw Error(1, "bad argument");
+    Json doc; std::string today;
+    { std::lock_guard<std::mutex> l(d->m); doc = d->ed.json(); today = d->ed.today(); }
+    std::lock_guard<std::mutex> l(r->r.mutex());
+    Layout L = computeLayout(doc, defaultShaper());
+    float scale = std::min(maxW / L.frameW, maxH / std::max(1.f, L.frameH));
+    int w = std::max(1, int(L.frameW * scale)), h = std::max(1, int(L.frameH * scale));
+    struct Out { uint8_t* dst; unsigned layers; } outs[] = {{base, kLayerBackground | kLayerChromeUnder}, {card, kLayerCard}, {top, kLayerChromeOver}};
+    auto lease = r->r.pool().acquire(w, h);
+    for (auto& o : outs) {
+      if (!o.dst) continue;
+      r->r.renderLayer(doc, today, scale, o.layers, *lease);  // sized exactly like renderFull's output
+      if (stride < uint32_t(lease->w) * 4) throw Error(1, "stride too small");
+      for (int y = 0; y < lease->h; ++y) std::memcpy(o.dst + size_t(y) * stride, lease->row(y), size_t(lease->w) * 4);
+    }
     *ow = lease->w; *oh = lease->h;
   });
 }
