@@ -15,7 +15,10 @@ class MediaService {
     _wired = true;
     _ch.setMethodCallHandler((call) async {
       if (call.method == 'exportProgress') exportProgress.value = (call.arguments as num).toDouble();
-      if (call.method == 'authCallback') authLinks.value = call.arguments as String?;
+      if (call.method == 'authCallback') {
+        authLinks.value = null; // re-fires even if the same link arrives twice
+        authLinks.value = call.arguments as String?;
+      }
       return null;
     });
   }

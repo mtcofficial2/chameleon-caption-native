@@ -7,12 +7,14 @@ import 'package:path_provider/path_provider.dart';
 
 import '../engine/engine.dart';
 import '../media.dart';
+import 'google_auth.dart';
 import 'sync_copy.dart';
+
+export 'google_auth.dart' show authRedirect;
 
 /// Native port of caption-maker's src/lib/account (account.svelte.ts, sync.ts, merge.ts, config.ts).
 /// Talks to the user's own Supabase project over plain HTTPS (GoTrue + PostgREST + Storage). No WebView:
-/// magic links and Google sign-in open in the system browser and come back through chameleon://auth/callback.
-const authRedirect = 'chameleon://auth/callback';
+/// magic links and Google sign-in (OAuth + PKCE) open in the system browser and come back through chameleon://auth/callback.
 const assetBucket = 'chameleon-assets';
 
 class AccountConfig {
@@ -79,6 +81,11 @@ class AccountService extends ChangeNotifier {
   final http.Client _http;
   AccountConfig? config;
   String? email, userId, _access, _refresh;
+  /// Profile from the identity provider (Google: full name, avatar) and app_metadata.provider.
+  String? displayName, avatarUrl, provider;
+  /// True while the system browser is open for Continue with Google.
+  bool googlePending = false;
+  String? _pkceVerifier, _lastLink;
   DateTime? _expires;
   SyncState state = SyncState.local;
   String message = '';
@@ -98,11 +105,14 @@ class AccountService extends ChangeNotifier {
       _access = s['access'] as String?;
       _refresh = s['refresh'] as String?;
       _expires = DateTime.tryParse('${s['expires']}');
+      displayName = s['name'] as String?;
+      avatarUrl = s['avatar'] as String?;
+      provider = s['provider'] as String?;
     }
     if (signedIn) state = SyncState.synced;
   }
 
-  void _saveSession() => engine.setPref('account:session', email == null ? null : {'email': email, 'userId': userId, 'access': _access, 'refresh': _refresh, 'expires': _expires?.toIso8601String()});
+  void _saveSession() => engine.setPref('account:session', email == null ? null : {'email': email, 'userId': userId, 'access': _access, 'refresh': _refresh, 'expires': _expires?.toIso8601String(), 'name': displayName, 'avatar': avatarUrl, 'provider': provider});
 
   void _say(String m, [SyncState? s]) {
     message = m;
@@ -120,7 +130,7 @@ class AccountService extends ChangeNotifier {
     final t = body.toLowerCase();
     if (t.contains('rate limit') || code == 429) return 'Too many sign-in emails. Wait a minute and try again.';
     if (t.contains('invalid api key') || t.contains('jwt')) return 'The project URL or public key was rejected.';
-    if (t.contains('provider is not enabled')) return 'Google sign-in is not enabled in this Supabase project.';
+    if (t.contains('provider is not enabled')) return friendlyAuthError(body);
     return 'The account could not be reached ($code). Check the project URL and public key.';
   }
 
@@ -153,48 +163,156 @@ class AccountService extends ChangeNotifier {
     }
   }
 
+  bool get signedInWithGoogle => signedIn && provider == 'google';
+
+  /// Continue with Google: Supabase OAuth + PKCE in the system browser, back through chameleon://auth/callback.
   Future<String?> signInWithGoogle() async {
-    if (config == null) return 'Add your Supabase project first.';
-    final url = '${config!.url}/auth/v1/authorize?provider=google&redirect_to=${Uri.encodeComponent(authRedirect)}';
-    await MediaService.openUrl(url);
-    _say('Finish signing in with Google in the browser.');
-    return null;
+    if (config == null) return 'Add your Supabase project below first, then Continue with Google.';
+    final pkce = PkcePair.generate();
+    // Persisted so the exchange still works if Android kills the app while the browser is open.
+    engine.setPref('account:pkce', {'verifier': pkce.verifier, 'at': DateTime.now().toUtc().toIso8601String()});
+    _pkceVerifier = pkce.verifier;
+    googlePending = true;
+    _say('Finish signing in with Google in the browser…');
+    try {
+      await MediaService.openUrl(googleAuthorizeUrl(config!.url, pkce.challenge).toString());
+      return null;
+    } on Object catch (e) {
+      googlePending = false;
+      _say('Could not open the browser for Google sign-in.', SyncState.local);
+      return 'Could not open the browser: $e';
+    }
   }
 
-  /// auth.ts completeAuthLink: chameleon://auth/callback#access_token=...&refresh_token=...&expires_in=...
+  /// The user came back to the app without a callback (closed the browser / pressed back).
+  void cancelGoogle({bool silent = false}) {
+    if (!googlePending) return;
+    googlePending = false;
+    _say(silent ? '' : 'Google sign-in was cancelled.', signedIn ? state : SyncState.local);
+  }
+
+  String? _takeVerifier() {
+    var v = _pkceVerifier;
+    if (v == null) {
+      final p = engine.getPref('account:pkce');
+      if (p is Map && p['verifier'] is String) v = p['verifier'] as String;
+    }
+    _pkceVerifier = null;
+    engine.setPref('account:pkce', null);
+    return v;
+  }
+
+  /// chameleon://auth/callback?code=... (PKCE), #access_token=... (implicit / magic link) or ?error=...
   Future<bool> handleAuthUrl(String link) async {
-    if (config == null) return false;
-    final u = Uri.parse(link);
-    final q = <String, String>{...u.queryParameters};
-    if (u.fragment.isNotEmpty) q.addAll(Uri.splitQueryString(u.fragment));
-    if (q['error_description'] != null) {
-      _say(q['error_description']!.replaceAll('+', ' '), SyncState.error);
+    if (link == _lastLink) return false;
+    _lastLink = link;
+    final ret = readAuthReturn(link);
+    final wasGoogle = googlePending;
+    googlePending = false;
+    if (ret is AuthEmpty) {
+      notifyListeners();
       return false;
     }
-    final access = q['access_token'];
-    if (access == null) return false;
-    _access = access;
-    _refresh = q['refresh_token'];
-    _expires = DateTime.now().add(Duration(seconds: int.tryParse(q['expires_in'] ?? '') ?? 3600));
-    final r = await _http.get(Uri.parse('${config!.url}/auth/v1/user'), headers: _h(json: false));
-    if (r.statusCode >= 300) {
+    if (config == null) {
+      _say('Add your Supabase project before signing in.', SyncState.error);
+      return false;
+    }
+    if (ret is AuthError) {
+      _takeVerifier();
+      _say(ret.message, ret.cancelled ? SyncState.local : SyncState.error);
+      return false;
+    }
+    busy = true;
+    _say(wasGoogle || ret is AuthCode ? 'Signing in with Google…' : 'Signing in…');
+    try {
+      final AuthSession s;
+      if (ret is AuthCode) {
+        final verifier = _takeVerifier();
+        if (verifier == null) throw const AuthFailure('That sign-in expired. Tap Continue with Google again.');
+        s = await exchangePkceCode(_http, projectUrl: config!.url, anonKey: config!.anonKey, code: ret.code, verifier: verifier);
+      } else {
+        final t = ret as AuthTokens;
+        s = AuthSession(accessToken: t.accessToken, refreshToken: t.refreshToken, expiresAt: DateTime.now().add(Duration(seconds: t.expiresIn)));
+      }
+      await _applySession(s);
+    } on Object catch (e) {
       _access = null;
-      _say(_friendly(r.statusCode, r.body), SyncState.error);
+      busy = false;
+      _say(e is AuthFailure ? e.message : friendlyAuthError('$e'), SyncState.error);
       return false;
     }
-    final user = jsonDecode(r.body) as Map;
-    email = user['email'] as String?;
-    userId = user['id'] as String?;
-    _saveSession();
-    _say('Signed in as $email', SyncState.synced);
+    busy = false;
+    _say(provider == 'google' ? 'Signed in with Google as ${displayName ?? email}' : 'Signed in as $email', SyncState.synced);
     await sync();
     return true;
+  }
+
+  /// Stores tokens, then loads the profile from /auth/v1/user when the token response did not carry it.
+  Future<void> _applySession(AuthSession s) async {
+    _access = s.accessToken;
+    _refresh = s.refreshToken ?? _refresh;
+    _expires = s.expiresAt;
+    AuthUser? u = s.userId == null ? null : (id: s.userId, email: s.email, name: s.name, avatarUrl: s.avatarUrl, provider: s.provider);
+    if (u == null) {
+      final r = await _http.get(Uri.parse('${config!.url}/auth/v1/user'), headers: _h(json: false));
+      if (r.statusCode >= 300) throw AuthFailure(_friendly(r.statusCode, r.body));
+      u = readUser(jsonDecode(r.body) as Map);
+    }
+    userId = u.id;
+    email = u.email ?? u.name ?? 'Signed in';
+    displayName = u.name;
+    avatarUrl = u.avatarUrl;
+    provider = u.provider;
+    _saveSession();
+  }
+
+  /// Email + password sign-in: POST /auth/v1/token?grant_type=password.
+  Future<String?> signInWithPassword(String addr, String password) => _passwordFlow(addr, password, create: false);
+
+  /// Email + password sign-up: POST /auth/v1/signup (returns a session, or a user waiting for email confirmation).
+  Future<String?> signUpWithPassword(String addr, String password) => _passwordFlow(addr, password, create: true);
+
+  Future<String?> _passwordFlow(String addr, String password, {required bool create}) async {
+    if (config == null) return 'Add your Supabase project first.';
+    if (!isEmail(addr)) return 'Enter a valid email address.';
+    if (password.length < (create ? 8 : 1)) return create ? 'Use at least 8 characters for the password.' : 'Enter your password.';
+    busy = true;
+    notifyListeners();
+    try {
+      final uri = create
+          ? Uri.parse('${config!.url}/auth/v1/signup?redirect_to=${Uri.encodeComponent(authRedirect)}')
+          : Uri.parse('${config!.url}/auth/v1/token?grant_type=password');
+      final r = await _http.post(uri, headers: _h(auth: false), body: jsonEncode({'email': addr.trim(), 'password': password}));
+      if (r.statusCode >= 300) return authErrorText(r.body);
+      final m = jsonDecode(r.body) as Map;
+      if (m['access_token'] is! String) {
+        _say('Check ${addr.trim()} to confirm your account, then sign in.');
+        return null;
+      }
+      await _applySession(sessionFromTokenResponse(m));
+      busy = false;
+      _say('Signed in as $email', SyncState.synced);
+      await sync();
+      return null;
+    } on Object catch (e) {
+      _access = null;
+      return e is AuthFailure ? e.message : friendlyAuthError('$e');
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
   }
 
   Future<void> _ensureFresh() async {
     if (_refresh == null || _expires == null || DateTime.now().isBefore(_expires!.subtract(const Duration(minutes: 2)))) return;
     final r = await _http.post(Uri.parse('${config!.url}/auth/v1/token?grant_type=refresh_token'), headers: _h(auth: false), body: jsonEncode({'refresh_token': _refresh}));
-    if (r.statusCode >= 300) throw StateError('Your sign-in expired. Sign in again.');
+    if (r.statusCode >= 300) {
+      if (r.statusCode == 400 || r.statusCode == 401) {
+        await signOut();
+        throw StateError('Your sign-in expired. Sign in again.');
+      }
+      throw StateError(_friendly(r.statusCode, r.body));
+    }
     final m = jsonDecode(r.body) as Map;
     _access = m['access_token'] as String?;
     _refresh = m['refresh_token'] as String? ?? _refresh;
@@ -211,6 +329,9 @@ class AccountService extends ChangeNotifier {
       }
     }
     email = userId = _access = _refresh = null;
+    displayName = avatarUrl = provider = null;
+    googlePending = false;
+    _lastLink = null;
     _expires = null;
     _saveSession();
     _say('Signed out. Designs stay on this phone.', SyncState.local);

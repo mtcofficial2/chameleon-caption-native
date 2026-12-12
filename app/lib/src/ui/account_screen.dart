@@ -7,10 +7,11 @@ import '../app_state.dart';
 import '../media.dart';
 import '../sync/account_service.dart';
 import '../sync/sync_copy.dart';
+import 'google_widgets.dart';
 import 'pro_widgets.dart';
 import 'theme.dart';
 
-/// Screen 8: Account & Cloud Sync. Your own Supabase project, magic link / Google sign-in, Sync now,
+/// Screen 8: Account & Cloud Sync. Your own Supabase project, Continue with Google (OAuth + PKCE), email sign-in, Sync now,
 /// custom server disclosure, setup SQL, and local Backup / Restore / Reset.
 class AccountScreen extends StatefulWidget {
   const AccountScreen({super.key, required this.state});
@@ -47,10 +48,66 @@ class SyncPill extends StatelessWidget {
       );
 }
 
-class _AccountScreenState extends State<AccountScreen> {
+class _AccountScreenState extends State<AccountScreen> with WidgetsBindingObserver {
   final _url = TextEditingController();
   final _key = TextEditingController();
   final _email = TextEditingController();
+  final _password = TextEditingController();
+  bool _hidePw = true;
+  bool _googleTapped = false;
+  bool _wasSignedIn = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _wasSignedIn = a.signedIn;
+    a.addListener(_onAccount);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    a.removeListener(_onAccount);
+    for (final c in [_url, _key, _email, _password]) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  void _onAccount() {
+    if (!_wasSignedIn && a.signedIn && mounted) {
+      HapticFeedback.mediumImpact();
+      _password.clear();
+      _snack(a.signedInWithGoogle ? 'Signed in with Google. Syncing your designs…' : 'Signed in. Syncing your designs…');
+      st.refresh();
+    }
+    _wasSignedIn = a.signedIn;
+  }
+
+  /// Back from the browser without a chameleon://auth/callback: treat as cancelled after a short grace period
+  /// (the deep link usually lands before or right after resume).
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed || !a.googlePending) return;
+    Future<void>.delayed(const Duration(milliseconds: 1800), () {
+      if (mounted && a.googlePending) a.cancelGoogle();
+    });
+  }
+
+  Future<void> _google() async {
+    HapticFeedback.mediumImpact();
+    _googleTapped = true;
+    final err = await a.signInWithGoogle();
+    if (err != null) _googleTapped = false;
+    _snack(err);
+  }
+
+  Future<void> _copyRedirect() async {
+    await Clipboard.setData(const ClipboardData(text: authRedirect));
+    HapticFeedback.selectionClick();
+    _snack('Redirect URL copied: chameleon://auth/callback');
+  }
   AccountService get a => widget.state.account;
   AppState get st => widget.state;
 
@@ -107,18 +164,14 @@ class _AccountScreenState extends State<AccountScreen> {
           const SizedBox(height: 18),
           ProCard(
             child: Row(children: [
-              Container(
-                width: 46,
-                height: 46,
-                alignment: Alignment.center,
-                decoration: BoxDecoration(color: Pro.control, shape: BoxShape.circle, border: Pro.hairlineBox),
-                child: Text(a.signedIn && (a.email ?? '').isNotEmpty ? a.email!.characters.first.toUpperCase() : 'C', style: Pro.heading),
-              ),
+              AccountAvatar(url: a.signedIn ? a.avatarUrl : null, label: a.signedIn ? (a.displayName ?? a.email ?? 'C') : 'C'),
               const SizedBox(width: 14),
               Expanded(
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text(a.signedIn ? (a.email ?? '') : 'Not signed in', style: Pro.bodyStrong, maxLines: 1, overflow: TextOverflow.ellipsis),
-                  Text(a.config?.url ?? 'Works fully offline on this phone', style: Pro.caption, maxLines: 1, overflow: TextOverflow.ellipsis),
+                  Text(a.signedIn ? (a.displayName ?? a.email ?? '') : 'Not signed in', key: const ValueKey('profile-name'), style: Pro.bodyStrong, maxLines: 1, overflow: TextOverflow.ellipsis),
+                  Text(a.signedIn ? (a.displayName != null ? (a.email ?? '') : (a.config?.url ?? '')) : (a.config?.url ?? 'Works fully offline on this phone'),
+                      style: Pro.caption, maxLines: 1, overflow: TextOverflow.ellipsis),
+                  if (a.signedInWithGoogle) const Padding(padding: EdgeInsets.only(top: 6), child: ProviderBadge()),
                 ]),
               ),
               if (a.signedIn) TextButton(onPressed: () async { HapticFeedback.mediumImpact(); await a.signOut(); st.refresh(); }, child: const Text('Sign out')),
@@ -142,18 +195,57 @@ class _AccountScreenState extends State<AccountScreen> {
             _row(Icons.photo_outlined, 'Media', trailing: const Text('Photos · video stays local', style: Pro.caption)),
           ]),
           Padding(padding: const EdgeInsets.fromLTRB(4, 10, 4, 0), child: Text('${SyncCopy.photo(signedIn: a.signedIn)} ${SyncCopy.video}', style: Pro.caption)),
-          if (!a.signedIn && a.config != null) ...[
+          if (!a.signedIn) ...[
             _eyebrow('SIGN IN'),
-            OutlinedButton.icon(
-              onPressed: a.busy ? null : () async { HapticFeedback.mediumImpact(); _snack(await a.signInWithGoogle()); },
-              icon: const Icon(Icons.g_mobiledata, size: 26),
-              label: const Text('Continue with Google'),
+            GoogleSignInButton(
+              loading: a.googlePending || (a.busy && _googleTapped),
+              onPressed: a.busy ? null : _google,
+              onCancel: a.googlePending ? () => a.cancelGoogle() : null,
             ),
+            const OrDivider(),
+            TextField(key: const ValueKey('email-field'), controller: _email, keyboardType: TextInputType.emailAddress, autofillHints: const [AutofillHints.email], decoration: const InputDecoration(labelText: 'Email')),
             const SizedBox(height: 10),
-            TextField(controller: _email, keyboardType: TextInputType.emailAddress, autofillHints: const [AutofillHints.email], decoration: const InputDecoration(labelText: 'Email')),
-            const SizedBox(height: 10),
-            FilledButton(onPressed: a.busy ? null : () async { _snack(await a.sendMagicLink(_email.text)); }, child: Text(a.busy ? 'Sending…' : 'Email me a sign-in link')),
-            if (a.message.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 10), child: Text(a.message, style: Pro.caption)),
+            TextField(
+              key: const ValueKey('password-field'),
+              controller: _password,
+              obscureText: _hidePw,
+              autofillHints: const [AutofillHints.password],
+              decoration: InputDecoration(
+                labelText: 'Password',
+                suffixIcon: IconButton(icon: Icon(_hidePw ? Icons.visibility_outlined : Icons.visibility_off_outlined, size: 18), onPressed: () => setState(() => _hidePw = !_hidePw)),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Row(children: [
+              Expanded(
+                child: FilledButton(
+                  key: const ValueKey('email-sign-in'),
+                  onPressed: a.busy ? null : () async { _googleTapped = false; _snack(await a.signInWithPassword(_email.text, _password.text)); },
+                  child: Text(a.busy && !_googleTapped ? 'Please wait…' : 'Sign in'),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: OutlinedButton(
+                  key: const ValueKey('email-sign-up'),
+                  onPressed: a.busy ? null : () async { _googleTapped = false; _snack(await a.signUpWithPassword(_email.text, _password.text)); },
+                  child: const Text('Create account'),
+                ),
+              ),
+            ]),
+            Align(
+              child: TextButton(
+                onPressed: a.busy ? null : () async { _googleTapped = false; _snack(await a.sendMagicLink(_email.text)); },
+                child: const Text('Email me a sign-in link instead'),
+              ),
+            ),
+            if (a.message.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Text(a.message, key: const ValueKey('auth-message'), textAlign: TextAlign.center, style: Pro.caption.copyWith(color: a.state == SyncState.error ? Pro.red : Pro.text2)),
+              ),
+            if (a.config == null)
+              const Padding(padding: EdgeInsets.only(top: 6), child: Text('Connect your Supabase project under Server below to turn on sign-in and Cloud Sync.', textAlign: TextAlign.center, style: Pro.caption)),
           ],
           _eyebrow('SERVER'),
           Container(
@@ -169,7 +261,7 @@ class _AccountScreenState extends State<AccountScreen> {
               expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 if (a.config == null) ...[
-                  const Text('Sync uses your own free Supabase project. 1) Create a project at supabase.com. 2) Run the setup SQL in its SQL editor. 3) Add chameleon://auth/callback to Auth › URL Configuration › Redirect URLs. 4) Paste the project URL and the anon or publishable key.', style: Pro.caption),
+                  const Text('Sync uses your own free Supabase project. 1) Create a project at supabase.com. 2) Run the setup SQL in its SQL editor. 3) Enable Google and add the redirect URL below in Authentication. 4) Paste the project URL and the anon or publishable key.', style: Pro.caption),
                   const SizedBox(height: 12),
                   TextField(controller: _url, keyboardType: TextInputType.url, decoration: const InputDecoration(labelText: 'Project URL', hintText: 'https://your-project.supabase.co')),
                   const SizedBox(height: 10),
@@ -181,6 +273,27 @@ class _AccountScreenState extends State<AccountScreen> {
                   const SizedBox(height: 10),
                   OutlinedButton(onPressed: () => a.changeProject(), child: const Text('Use a different project')),
                 ],
+                const SizedBox(height: 14),
+                const Text('GOOGLE SIGN-IN REDIRECT URL', style: Pro.eyebrow),
+                const SizedBox(height: 8),
+                Material(
+                  color: Pro.control,
+                  shape: RoundedRectangleBorder(borderRadius: Pro.r12, side: Pro.hairline),
+                  child: InkWell(
+                    key: const ValueKey('copy-redirect'),
+                    customBorder: RoundedRectangleBorder(borderRadius: Pro.r12),
+                    onTap: _copyRedirect,
+                    child: const Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                      child: Row(children: [
+                        Expanded(child: Text(authRedirect, style: Pro.timecode)),
+                        Icon(Icons.copy_rounded, size: 16, color: Pro.text2),
+                      ]),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                const Text('One-time setup in Supabase Dashboard → Authentication: under Sign In / Providers enable Google (paste your Google OAuth client ID and secret), and under URL Configuration add this URL to Redirect URLs.', style: Pro.caption),
                 const SizedBox(height: 10),
                 OutlinedButton.icon(onPressed: _copySql, icon: const Icon(Icons.copy_rounded, size: 16), label: const Text('Copy setup SQL')),
               ],
