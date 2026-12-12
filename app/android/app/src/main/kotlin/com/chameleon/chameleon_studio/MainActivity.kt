@@ -56,7 +56,7 @@ class MainActivity : FlutterActivity() {
         captureShare(intent)
     }
 
-    /** "Share to Chameleon" (ACTION_SEND image/* or video/*) and taps on the "Export complete" notification. */
+    /** "Share to Chameleon" (ACTION_SEND of images or videos) and taps on the "Export complete" notification. */
     private fun captureShare(i: Intent?) {
         if (i == null) return
         i.getStringExtra(EXTRA_OPEN_SAVED)?.let { saved ->
