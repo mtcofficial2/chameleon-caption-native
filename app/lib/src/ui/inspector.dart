@@ -11,6 +11,7 @@ import 'fonts.dart';
 import 'pro_widgets.dart';
 import 'social_icons.dart';
 import 'theme.dart';
+import 'quote_edit.dart';
 
 /// The six editor dock panels (Media, Text, Layout, Style, Brand, Social) as clean dark sheets
 /// that leave the canvas visible. Every control writes through EditorSession.set (C++ document + undo).
@@ -505,9 +506,12 @@ class _InspectorState extends State<Inspector> {
               child: SizedBox(
                 height: 64,
                 child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-                  const Icon(Icons.format_quote_rounded, size: 20, color: Pro.text2),
+                  if (_quoteBusy)
+                    const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                  else
+                    const Icon(Icons.format_quote_rounded, size: 20, color: Pro.text2),
                   const SizedBox(width: 8),
-                  Text('Add a quote screenshot', style: Pro.body.copyWith(color: Pro.text2)),
+                  Text(_quoteBusy ? 'Adding screenshot...' : 'Add a quote screenshot', style: Pro.body.copyWith(color: Pro.text2)),
                 ]),
               ),
             ),
@@ -532,10 +536,8 @@ class _InspectorState extends State<Inspector> {
                 key: const ValueKey('remove-quote'),
                 onPressed: () {
                   HapticFeedback.selectionClick();
-                  s.beginGroup();
-                  s.set('/video/quoteAssetId', null);
-                  s.set('/video/quoteAspect', null);
-                  s.endGroup();
+                  QuoteEdit.clear(s);
+                  _quoteError = null;
                   _done();
                 },
                 icon: const Icon(Icons.delete_outline_rounded, size: 18),
@@ -549,31 +551,54 @@ class _InspectorState extends State<Inspector> {
             child: Text('Fits inside the card without cropping. Clear the headline to use the screenshot as the headline.', style: Pro.caption),
           ),
         ],
+        if (_quoteError != null)
+          Padding(
+            key: const ValueKey('quote-error'),
+            padding: const EdgeInsets.only(top: 8),
+            child: Text(_quoteError!, style: Pro.caption.copyWith(color: const Color(0xFFFF6B6B))),
+          ),
       ]),
     );
   }
 
+  /// Error shown inside the sheet: a SnackBar would sit on the editor Scaffold behind this modal sheet.
+  String? _quoteError;
+  bool _quoteBusy = false;
+
   Future<void> _pickQuote() async {
-    final messenger = ScaffoldMessenger.of(context);
+    if (_quoteBusy) return;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    setState(() {
+      _quoteBusy = true;
+      _quoteError = null;
+    });
+    String? error;
     try {
       final r = await MediaService.pickQuote();
-      if (r == null || !mounted) return;
-      final path = r['path'] as String;
-      final w = (r['width'] as num?)?.toDouble() ?? 0, h = (r['height'] as num?)?.toDouble() ?? 0;
-      if (w <= 0 || h <= 0) throw StateError('That image has no size');
-      final id = 'ast_quote_${DateTime.now().millisecondsSinceEpoch}';
-      widget.state.engine.registerAsset(id, 'image/png', path);
-      widget.state.engine.setPref('asset:$id', path);
-      s.setAsset(id, path);
-      HapticFeedback.selectionClick();
-      s.beginGroup();
-      s.set('/video/quoteAspect', (w / h).clamp(0.2, 8.0));
-      s.set('/video/quoteAssetId', id);
-      s.endGroup();
-      _done();
+      if (!mounted) return;
+      if (r != null) {
+        final path = r['path'] as String?;
+        if (path == null || !File(path).existsSync()) throw StateError('The picked image could not be saved on this phone');
+        final w = (r['width'] as num?)?.toDouble() ?? 0, h = (r['height'] as num?)?.toDouble() ?? 0;
+        final id = 'ast_quote_${DateTime.now().millisecondsSinceEpoch}';
+        widget.state.engine.registerAsset(id, 'image/png', path);
+        widget.state.engine.setPref('asset:$id', path);
+        s.setAsset(id, path);
+        error = QuoteEdit.apply(s, id: id, width: w, height: h);
+        if (error == null) HapticFeedback.selectionClick();
+      }
+    } on PlatformException catch (e) {
+      error = e.message ?? e.code;
     } on Object catch (e) {
-      messenger.showSnackBar(SnackBar(content: Text('Could not open that image: $e')));
+      error = '$e';
     }
+    if (!mounted) return;
+    setState(() {
+      _quoteBusy = false;
+      _quoteError = error == null ? null : 'Could not add that image: $error';
+    });
+    _done();
+    if (error != null) messenger?.showSnackBar(SnackBar(content: Text('Could not add that image: $error')));
   }
 
   String? _logoPath() {

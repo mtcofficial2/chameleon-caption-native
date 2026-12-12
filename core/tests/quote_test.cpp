@@ -167,3 +167,25 @@ TEST_F(Quote, PreviewPng) {
   Json png = d; png["export"]["pixelRatio"] = 1;
   ASSERT_TRUE(r.renderPng(png, "2026-12-12", path));
 }
+
+// Regression (AQUOS R7, Dec 12): the Flutter sheet used to write quoteAspect then quoteAssetId as two set() calls.
+// Each set() re-validates, so the pair is wiped one by one; the app now writes the whole /video object at once.
+TEST(QuoteEdit, PairMustBeWrittenInOneSet) {
+  Json base = createDocument(Kind::Video, "2026-12-12");
+  base["video"].erase("quoteAssetId"); base["video"].erase("quoteAspect");  // a design saved before quotes existed
+  auto v0 = validateDesign(base); ASSERT_TRUE(v0.ok) << v0.error;
+  EditableDocument split(v0.doc);
+  split.beginGroup(); split.set("/video/quoteAspect", 1.8); split.set("/video/quoteAssetId", "ast_quote_1"); split.endGroup();
+  EXPECT_TRUE(split.json()["video"]["quoteAssetId"].is_null());
+
+  EditableDocument atomic(v0.doc);
+  Json vid = atomic.json()["video"]; vid["quoteAssetId"] = "ast_quote_1"; vid["quoteAspect"] = 1080.0 / 2400.0;
+  atomic.set("/video", vid);
+  EXPECT_EQ(atomic.json()["video"]["quoteAssetId"], "ast_quote_1");
+  EXPECT_NEAR(atomic.json()["video"]["quoteAspect"].get<double>(), 0.45, 1e-9);
+  ASSERT_TRUE(atomic.undo());
+  EXPECT_TRUE(atomic.json()["video"]["quoteAssetId"].is_null());
+  ASSERT_TRUE(atomic.redo());
+  EXPECT_EQ(atomic.json()["video"]["quoteAssetId"], "ast_quote_1");
+}
+
