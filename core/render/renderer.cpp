@@ -206,6 +206,27 @@ static void drawText(Bitmap& b, TextShaper& sh, const BlockLayout& bl, float s) 
   }
 }
 
+// Corner watermark: crisp, subtle semi-transparent Figtree 700 with a faint shadow for legibility.
+static void drawWatermark(Bitmap& b, const Json& doc, TextShaper& sh, float scale) {
+  Layout dims = computeLayout(doc, sh);
+  WatermarkBox wb = watermarkBox(doc, dims.frameW, dims.frameH, sh);
+  if (wb.w <= 0) return;
+  float size = wb.size * scale;
+  auto run = sh.shape(wb.text, "figtree", 700, size, 0.04f);
+  float base = (wb.y + wb.h / 2) * scale + size * 0.35f;
+  auto pass = [&](float ox, float oy, RGBA c) {
+    float px = wb.x * scale;
+    for (size_t i = 0; i < run.codepoints.size(); ++i) {
+      auto m = sh.rasterize(run.codepoints[i], "figtree", 700, size);
+      if (m->w > 0) blendMask(b, static_cast<int>(std::lround(px + ox)) + m->left, static_cast<int>(std::lround(base + oy)) - m->top, m->w, m->h, m->coverage.data(), c);
+      px += run.advances[i];
+    }
+  };
+  float d = std::max(1.f, size * 0.06f);
+  pass(0, d, {0, 0, 0, wb.opacity * 0.45f});
+  pass(0, 0, {1, 1, 1, wb.opacity});
+}
+
 // Separable resampling weights for one axis: area-averaging (box) when shrinking, bilinear when enlarging.
 // Keeps small screenshot text crisp at 1080p without stretching or ringing.
 namespace {
@@ -551,6 +572,7 @@ void Renderer::drawOverlay(Bitmap& out, const Json& doc, const std::string& toda
   }
   // chrome.ts paints the frame, brand and date over the caption
   if (doc.contains("video") && (layers & kLayerChromeOver)) drawChrome(*bmp, doc, today, sh, logo.get(), 1);
+  if (layers & kLayerChromeOver) drawWatermark(*bmp, doc, sh, scale);  // stationary: never moves with the dragged card
 }
 
 std::shared_ptr<const Bitmap> Renderer::overlay(const Json& doc, const std::string& today, float scale) {

@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -6,6 +7,8 @@ import 'package:flutter/services.dart';
 import '../app_state.dart';
 import '../engine/engine.dart';
 import '../media.dart';
+import '../phase2.dart';
+import 'phase2_widgets.dart';
 import '../sync/account_service.dart';
 import 'pro_widgets.dart';
 import 'theme.dart';
@@ -31,6 +34,24 @@ class _HomeScreenState extends State<HomeScreen> {
   static final Map<String, _Meta> _cache = {};
   final _search = TextEditingController();
   String _q = '';
+  String _tag = 'All';
+  static final Map<String, (String, List<String>)> _tagCache = {};
+
+  /// Tags of a saved project (read from its document once per updatedAt).
+  List<String> _tagsOf(Map<String, dynamic> p) {
+    final id = '${p['id']}', stamp = '${p['updatedAt']}';
+    final hit = _tagCache[id];
+    if (hit != null && hit.$1 == stamp) return hit.$2;
+    var tags = const <String>[];
+    try {
+      final json = state.engine.loadDesign(id);
+      if (json != null) tags = projectTags(Map<String, dynamic>.from(jsonDecode(json) as Map));
+    } on Object {
+      tags = const [];
+    }
+    _tagCache[id] = (stamp, tags);
+    return tags;
+  }
 
   AppState get state => widget.state;
 
@@ -145,7 +166,13 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   Widget build(BuildContext context) {
     final all = state.engine.listDesigns();
-    final projects = _q.isEmpty ? all : all.where((p) => '${p['name']}'.toLowerCase().contains(_q.toLowerCase())).toList();
+    final custom = state.engine.getPref('tags:custom');
+    final filters = tagFilters([for (final p in all) _tagsOf(p)], custom: custom is List ? custom.whereType<String>() : const []);
+    if (!filters.contains(_tag)) _tag = 'All';
+    final projects = all
+        .where((p) => _q.isEmpty || '${p['name']}'.toLowerCase().contains(_q.toLowerCase()))
+        .where((p) => matchesTag(_tagsOf(p), _tag))
+        .toList();
     return Stack(children: [
       CustomScrollView(slivers: [
         SliverPadding(
@@ -153,6 +180,7 @@ class _HomeScreenState extends State<HomeScreen> {
           sliver: SliverList.list(children: [
             Row(children: [
               const Expanded(child: Text('Projects', style: Pro.title)),
+              ExportQueuePill(queue: state.exports),
               _SyncIcon(account: state.account, onTap: () => state.selectTab(AppTab.account)),
               const SizedBox(width: 8),
               ProIconButton(key: const ValueKey('open-settings'), icon: Icons.settings_outlined, tooltip: 'Settings & account', onTap: () => state.selectTab(AppTab.account)),
@@ -164,6 +192,8 @@ class _HomeScreenState extends State<HomeScreen> {
               onChanged: (v) => setState(() => _q = v.trim()),
               decoration: const InputDecoration(hintText: 'Search projects', prefixIcon: Icon(Icons.search_rounded, size: 20, color: Pro.text2)),
             ),
+            const SizedBox(height: 10),
+            TagFilterRow(tags: filters, selected: _tag, onSelect: (t) => setState(() => _tag = t)),
             const SizedBox(height: 12),
             Row(children: [
               ProPill(dense: true, label: 'Projects', on: true, onTap: () {}),
@@ -277,6 +307,7 @@ class _HomeScreenState extends State<HomeScreen> {
       builder: (c) => Column(mainAxisSize: MainAxisSize.min, children: [
         ProSheetHeader(title: '${p['name']}'),
         ListTile(leading: const Icon(Icons.open_in_new_rounded), title: const Text('Open'), onTap: () => Navigator.pop(c, 'open')),
+        ListTile(leading: const Icon(Icons.sell_outlined), title: const Text('Manage tags / folder'), onTap: () => Navigator.pop(c, 'tags')),
         ListTile(leading: const Icon(Icons.ios_share_rounded), title: const Text('Download .chameleon.json'), onTap: () => Navigator.pop(c, 'export')),
         ListTile(leading: const Icon(Icons.delete_outline_rounded, color: Pro.red), title: const Text('Remove from this device', style: TextStyle(color: Pro.red)), onTap: () => Navigator.pop(c, 'delete')),
         const SizedBox(height: 12),
@@ -287,6 +318,24 @@ class _HomeScreenState extends State<HomeScreen> {
     switch (a) {
       case 'open':
         state.openDesign(id);
+      case 'tags':
+        final json = state.engine.loadDesign(id);
+        if (json == null) return;
+        final doc = Map<String, dynamic>.from(jsonDecode(json) as Map);
+        await showTagsSheet(context, state, doc, (tags) {
+          final open = state.session;
+          if (open != null && open.document['id'] == id) {
+            setProjectTags(open, tags);
+            state.saveCurrent();
+          } else {
+            final s = state.engine.openDocument(json);
+            setProjectTags(s, tags);
+            state.engine.saveDesign(s.toJson());
+            s.dispose();
+          }
+          _tagCache.remove(id);
+          if (mounted) setState(() {});
+        });
       case 'export':
         final json = state.engine.loadDesign(id);
         if (json == null) return;

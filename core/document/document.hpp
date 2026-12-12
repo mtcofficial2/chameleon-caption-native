@@ -29,6 +29,13 @@ Json defaultVideoSettings(const std::string& today);
 // Only written when the design carries a "card" object, so older files serialize unchanged.
 Json defaultCardSettings();
 Json readCardSettings(const Json& value);
+// Phase 2 corner watermark (lives in the optional "card" object, off by default).
+constexpr double kWatermarkOpacityMin = 0.15, kWatermarkOpacityMax = 0.8, kWatermarkOpacityDefault = 0.35;
+constexpr size_t kMaxTags = 12, kMaxTagLength = 24, kMaxPostCaption = 2200;
+// Optional per-project metadata (folders / tags and the companion social post text + hashtags).
+// Only written when the design carries a "meta" object, so older files serialize unchanged.
+Json defaultMetaSettings();
+Json readMetaSettings(const Json& value);
 
 Json createDocument(Kind kind, const std::string& today);
 int heightForAspect(const std::string& aspect, double width = 1080);

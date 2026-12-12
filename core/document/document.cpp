@@ -204,6 +204,7 @@ Json defaultCardSettings() {
   c["quoteAssetId"] = nullptr; c["quoteAspect"] = nullptr; c["quoteScale"] = 1;
   c["tagPillEnabled"] = false; c["tagPillText"] = ""; c["tagPillColor"] = "#e5484d";
   c["highlightColor"] = "#facc15"; c["highlightStyle"] = "marker";
+  c["watermarkEnabled"] = false; c["watermarkText"] = ""; c["watermarkCorner"] = "bottom-right"; c["watermarkOpacity"] = kWatermarkOpacityDefault;
   return c;
 }
 
@@ -223,6 +224,46 @@ Json readCardSettings(const Json& row) {
   o["tagPillColor"] = hexColor(at(row, "tagPillColor"), "#e5484d");
   o["highlightColor"] = hexColor(at(row, "highlightColor"), "#facc15");
   o["highlightStyle"] = at(row, "highlightStyle") == "text" ? "text" : "marker";
+  o["watermarkEnabled"] = at(row, "watermarkEnabled").is_boolean() && at(row, "watermarkEnabled").get<bool>();
+  auto wm = text(at(row, "watermarkText"), 40);
+  o["watermarkText"] = wm ? *wm : std::string();
+  const Json& corner = at(row, "watermarkCorner");
+  o["watermarkCorner"] = corner == "top-left" || corner == "top-right" || corner == "bottom-left" ? corner.get<std::string>() : std::string("bottom-right");
+  const Json& op = at(row, "watermarkOpacity");
+  o["watermarkOpacity"] = op.is_number() ? num(std::clamp(op.get<double>(), kWatermarkOpacityMin, kWatermarkOpacityMax)) : Json(kWatermarkOpacityDefault);
+  return o;
+}
+
+Json defaultMetaSettings() {
+  Json m;
+  m["tags"] = Json::array(); m["postCaption"] = "";
+  return m;
+}
+
+Json readMetaSettings(const Json& row) {
+  Json o = defaultMetaSettings();
+  if (!row.is_object()) return o;
+  if (at(row, "tags").is_array()) {
+    for (auto& t : at(row, "tags")) {
+      if (!t.is_string()) continue;
+      std::string s = t.get<std::string>();
+      auto b = s.find_first_not_of(" \t\r\n"), e = s.find_last_not_of(" \t\r\n");
+      if (b == std::string::npos) continue;
+      s = s.substr(b, e - b + 1);
+      auto clipped = text(Json(s), kMaxTagLength);
+      if (!clipped || clipped->empty()) continue;
+      bool dup = false;
+      for (auto& x : o["tags"]) {
+        std::string a = x.get<std::string>(), c = *clipped;
+        for (auto& ch : a) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        for (auto& ch : c) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        if (a == c) dup = true;
+      }
+      if (!dup && o["tags"].size() < kMaxTags) o["tags"].push_back(*clipped);
+    }
+  }
+  auto pc = text(at(row, "postCaption"), kMaxPostCaption);
+  o["postCaption"] = pc ? *pc : std::string();
   return o;
 }
 
@@ -302,6 +343,7 @@ ValidationResult validateDesign(const Json& value) {
   doc["blocks"] = blocks;
   if (kind == "video") doc["video"] = readVideoSettings(at(value, "video"), localDate());
   if (has(value, "card") && !at(value, "card").is_null()) doc["card"] = readCardSettings(at(value, "card"));
+  if (has(value, "meta") && !at(value, "meta").is_null()) doc["meta"] = readMetaSettings(at(value, "meta"));
   return {true, doc, ""};
 }
 

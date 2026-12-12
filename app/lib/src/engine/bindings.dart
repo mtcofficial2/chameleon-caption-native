@@ -29,6 +29,7 @@ class CoreBindings {
         documentApplyTemplate = l.lookupFunction<Int32 Function(H, S), int Function(H, S)>('cc_document_apply_template'),
         documentMakeTemplate = l.lookupFunction<S Function(H, S), S Function(H, S)>('cc_document_make_template'),
         layoutJson = l.lookupFunction<S Function(H), S Function(H)>('cc_layout_json'),
+        retargetJson = l.lookupFunction<S Function(H, S), S Function(H, S)>('cc_document_retarget_json'),
         snapCaptionJson = l.lookupFunction<S Function(H, Double, Double, Double, Double), S Function(H, double, double, double, double)>('cc_snap_caption_json'),
         rendererNew = l.lookupFunction<H Function(Uint32), H Function(int)>('cc_renderer_new'),
         rendererFree = l.lookupFunction<Void Function(H), void Function(H)>('cc_renderer_free'),
@@ -73,6 +74,7 @@ class CoreBindings {
   final int Function(H, S) documentApplyTemplate;
   final S Function(H, S) documentMakeTemplate;
   final S Function(H) layoutJson;
+  final S Function(H, S) retargetJson;
   final S Function(H, double, double, double, double) snapCaptionJson;
   final H Function(int) rendererNew;
   final void Function(H) rendererFree;

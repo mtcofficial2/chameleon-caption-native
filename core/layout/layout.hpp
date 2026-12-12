@@ -42,4 +42,11 @@ const Json& quoteSettings(const Json& doc);
 const Json& cardSettings(const Json& doc);
 SnapResult snapCaption(double x, double y, double cardW, double cardH, double frameW, double frameH, const std::string& frame);
 double headerBottom(double w, double h, const std::string& frame);
+// Multi-ratio export: a validated copy of a fixed-size design (photo graphic / video post) at another
+// aspect ratio ("9/16", "4/5", "1/1"...). The caption keeps its relative position but its centre is
+// clamped into the new frame's drag bounds so the card never clips. Text cards come back unchanged.
+Json retargetAspect(const Json& doc, const std::string& aspect, TextShaper& shaper);
+// Corner watermark box (frame units) for a design whose "card" enables it; w == 0 when it is off.
+struct WatermarkBox { float x = 0, y = 0, w = 0, h = 0, size = 0, opacity = 0; std::string text, corner; };
+WatermarkBox watermarkBox(const Json& doc, float frameW, float frameH, TextShaper& shaper);
 }  // namespace cc

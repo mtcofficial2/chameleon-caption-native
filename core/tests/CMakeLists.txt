@@ -3,7 +3,7 @@ set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
 set(BUILD_GMOCK OFF CACHE BOOL "" FORCE)
 add_subdirectory(${PROJECT_SOURCE_DIR}/third_party/googletest ${CMAKE_BINARY_DIR}/googletest EXCLUDE_FROM_ALL)
 add_executable(chameleon_tests
-  document_test.cpp history_test.cpp layout_test.cpp render_test.cpp video_test.cpp storage_test.cpp capi_test.cpp text_test.cpp quote_test.cpp drag_test.cpp phase1_test.cpp)
+  document_test.cpp history_test.cpp layout_test.cpp render_test.cpp video_test.cpp storage_test.cpp capi_test.cpp text_test.cpp quote_test.cpp drag_test.cpp phase1_test.cpp phase2_test.cpp)
 target_link_libraries(chameleon_tests PRIVATE chameleon_core_static GTest::gtest_main)
 target_compile_definitions(chameleon_tests PRIVATE CC_TEST_TMP="${CMAKE_CURRENT_BINARY_DIR}" CC_FONT_DIR="${PROJECT_SOURCE_DIR}/app/assets/fonts")
 find_program(FFMPEG_EXE ffmpeg)

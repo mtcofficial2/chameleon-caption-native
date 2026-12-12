@@ -12,6 +12,8 @@ import 'package:path_provider/path_provider.dart';
 import '../app_state.dart';
 import '../engine/engine.dart';
 import '../media.dart';
+import '../phase2.dart';
+import 'phase2_widgets.dart';
 import '../video_player.dart';
 import 'caption_drag.dart';
 import 'fonts.dart';
@@ -107,6 +109,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
         widget.state.pendingPick = false;
         _pickMedia();
       }
+      if (widget.state.sharedForEditor != null) _consumeShared();
     });
   }
 
@@ -265,6 +268,9 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
 
   @override
   Widget build(BuildContext context) {
+    if (widget.state.sharedForEditor != null && identical(_bound, widget.state.session)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) { if (mounted) _consumeShared(); });
+    }
     final ss = s;
     if (ss == null) {
       return Center(
@@ -326,6 +332,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
             ),
           ),
         ),
+        ExportQueuePill(queue: widget.state.exports),
         PopupMenuButton<String>(
           key: const ValueKey('editor-more'),
           tooltip: 'More',
@@ -333,6 +340,9 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
           onSelected: (v) => _menu(ss, v),
           itemBuilder: (_) => const [
             PopupMenuItem(value: 'templates', child: Text('Templates')),
+            PopupMenuItem(value: 'post-caption', child: Text('Post caption & hashtags')),
+            PopupMenuItem(value: 'tags', child: Text('Manage tags / folder')),
+            PopupMenuItem(value: 'cover', child: Text('Cover frame (video thumbnail)')),
             PopupMenuItem(value: 'save-template', child: Text('Save as template')),
             PopupMenuItem(value: 'rename', child: Text('Rename')),
             PopupMenuItem(value: 'open', child: Text('Open design (.chameleon.json)')),
@@ -366,6 +376,18 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     switch (v) {
       case 'templates':
         await showTemplatesSheet(context, widget.state, ss, () { _syncHead(ss); _changed(); });
+      case 'post-caption':
+        await showPostCaptionSheet(context, ss, onChanged: _changed);
+      case 'tags':
+        await showTagsSheet(context, widget.state, ss.document, (tags) { setProjectTags(ss, tags); _changed(); });
+      case 'cover':
+        if (ss.document['kind'] != 'video') { messenger.showSnackBar(const SnackBar(content: Text('Cover frames are for Video posts.'))); return; }
+        try {
+          final saved = await _exportCover(ss);
+          messenger.showSnackBar(SnackBar(content: Text('Cover saved to $saved'), action: SnackBarAction(label: 'Share', onPressed: () => MediaService.share(saved))));
+        } on Object catch (e) {
+          messenger.showSnackBar(SnackBar(content: Text('Cover failed: $e')));
+        }
       case 'save-template':
         await _saveTemplate(ss);
       case 'rename':
@@ -398,7 +420,12 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     if (!mounted) return;
     setState(() => _busy = true);
     try {
-      await showExportSheet(context, session: ss, onChanged: _changed, run: (mp4) => mp4 && kind == DesignKind.video ? _exportVideo(ss) : _exportPng(ss));
+      await showExportSheet(context, session: ss, onChanged: _changed, actions: ExportActions(
+        single: (mp4, preset) => mp4 && kind == DesignKind.video ? _exportVideo(ss, preset: preset) : _exportPng(ss),
+        batch: (mp4, preset, ratios, status) => _exportBatch(ss, mp4 && kind == DesignKind.video, preset, ratios, status),
+        cover: kind == DesignKind.video ? () async { final saved = await _exportCover(ss); return ExportOutcome(saved, 'Saved cover PNG to $saved'); } : null,
+        background: kind == DesignKind.video ? (preset, ratios) => _enqueueBackground(ss, preset, ratios) : null,
+      ));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -836,13 +863,34 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     _flash('Template saved');
   }
 
-  Future<void> _pickMedia() async {
+  /// Share to Chameleon: attaches media imported by MainActivity to the project AppState opened for it.
+  Future<void> _consumeShared() async {
+    final m = widget.state.sharedForEditor;
+    final ss = s;
+    if (m == null || ss == null) return;
+    widget.state.sharedForEditor = null;
+    final as_ = m['as'];
+    if (as_ == 'quote') {
+      final path = m['path'] as String;
+      final id = 'ast_quote_${DateTime.now().millisecondsSinceEpoch}';
+      widget.state.engine.registerAsset(id, '${m['contentType'] ?? 'image/png'}', path);
+      widget.state.engine.setPref('asset:$id', path);
+      ss.setAsset(id, path);
+      final err = QuoteEdit.apply(ss, id: id, width: (m['width'] as num).toDouble(), height: (m['height'] as num).toDouble());
+      _flash(err == null ? 'Quote screenshot added' : 'Could not add that image: $err');
+      _changed();
+    } else {
+      await _pickMedia(preset: m);
+    }
+  }
+
+  Future<void> _pickMedia({Map<String, dynamic>? preset}) async {
     final ss = s;
     if (ss == null) return;
     final kind = DesignKind.fromId(ss.document['kind'] as String);
     try {
       if (kind == DesignKind.photoGraphic) {
-        final r = await MediaService.pickImage();
+        final r = preset ?? await MediaService.pickImage();
         if (r == null || !mounted || !identical(s, ss)) return;
         final path = r['path'] as String;
         final id = 'ast_${DateTime.now().millisecondsSinceEpoch}';
@@ -852,7 +900,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
         ss.set('/canvas/background/assetId', id);
         _changed();
       } else if (kind == DesignKind.video) {
-        final r = await MediaService.pickVideo();
+        final r = preset ?? await MediaService.pickVideo();
         if (r == null || !mounted || !identical(s, ss)) return;
         final poster = r['poster'] as String;
         final path = r['path'] as String;
@@ -875,44 +923,156 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
 
   /// Hardware MP4 export: the C++ core renders the caption + frame chrome once (transparent where the
   /// clip shows), then VideoExporter.kt decodes, composites in GLES and encodes with MediaCodec.
-  Future<ExportOutcome> _exportVideo(EditorSession ss) async {
-    final clip = widget.state.engine.getPref('clip:${ss.document['id']}');
-    if (_video == null || clip is! String) throw StateError('Choose a video first (Media).');
+  Future<ExportOutcome> _exportVideo(EditorSession ss, {ExportPreset preset = ExportPreset.pro1080, String? name, bool notify = false}) async {
+    final clip = widget.state.engine.getPref('clip:${widget.state.session?.document['id'] ?? ss.document['id']}');
+    if (clip is! String) throw StateError('Choose a video first (Media).');
     widget.state.saveCurrent();
     final doc = ss.document;
     final layout = ss.layout();
     final fw = (layout['frame']['width'] as num).toDouble(), fh = (layout['frame']['height'] as num).toDouble();
-    final quality = (doc['video']?['exportQuality'] ?? '1080') == '720' ? 720.0 : 1080.0;
-    final scale = quality / math.min(fw, fh);
-    int even(double x) => (x.round() ~/ 2) * 2;
     final dir = await getTemporaryDirectory();
-    final overlay = '${dir.path}/overlay_${DateTime.now().millisecondsSinceEpoch}.png';
+    final overlay = '${dir.path}/overlay_${DateTime.now().microsecondsSinceEpoch}.png';
     final err = await ss.exportPng(overlay);
     if (err != null) throw StateError(err);
-    final (start, end) = _trim(ss);
+    final (start, end0) = _trim(ss);
+    final end = math.min(end0, start + maxExportSeconds);
+    final plan = presetPlan(preset, fw, fh, end - start);
     final bg = doc['canvas']['background'] as Map<String, dynamic>;
     final sw = Stopwatch()..start();
     final r = await MediaService.exportVideo({
       'src': clip,
       'overlay': overlay,
-      'width': even(fw * scale),
-      'height': even(fh * scale),
+      'width': plan.width,
+      'height': plan.height,
       'fit': bg['fit'] ?? 'cover',
       'focusX': (bg['focus']?['x'] as num?)?.toDouble() ?? 0.5,
       'focusY': (bg['focus']?['y'] as num?)?.toDouble() ?? 0.5,
       'trimStart': start,
-      'trimEnd': math.min(end, start + maxExportSeconds),
+      'trimEnd': end,
       'audio': true,
+      'bitrate': plan.videoBps,
+      if (name != null) 'name': name,
+      'notify': notify,
+      'title': '${doc['name']} · ${preset.label}',
     });
-    debugPrint('[chameleon] CC_EXPORT_MP4 $r in ${sw.elapsedMilliseconds} ms');
+    debugPrint('[chameleon] CC_EXPORT_MP4 $r preset=${preset.id} in ${sw.elapsedMilliseconds} ms');
     final mb = ((r['bytes'] as num) / (1024 * 1024)).toStringAsFixed(1);
-    return ExportOutcome(r['saved'] as String?, 'Saved MP4 · $mb MB · ${((r['durationMs'] as num) / 1000).toStringAsFixed(1)} s');
+    return ExportOutcome(r['saved'] as String?, 'Saved MP4 · ${preset.label} · $mb MB · ${((r['durationMs'] as num) / 1000).toStringAsFixed(1)} s');
   }
 
-  Future<ExportOutcome> _exportPng(EditorSession ss) async {
+  /// A validated clone of [ss] at [ratio] (caption clamped by the C++ core) with the same assets registered.
+  EditorSession _cloneAt(EditorSession ss, String ratio) {
+    final json = retargetJson(ss, ratio) ?? ss.toJson();
+    final c = widget.state.engine.openDocument(json);
+    if (ss is FfiSession) ss.assets.forEach(c.setAsset);
+    if (ss.document['kind'] == 'video') c.setAsset('__video_frame', 'live');
+    return c;
+  }
+
+  Future<List<ExportOutcome>> _exportBatch(EditorSession ss, bool mp4, ExportPreset preset, List<String> ratios, void Function(String) status) async {
+    final list = normalizeBatch(ratios);
+    final base = '${safeBaseName('${ss.document['name']}')}_${DateTime.now().millisecondsSinceEpoch}';
+    final out = <ExportOutcome>[];
+    for (var i = 0; i < list.length; i++) {
+      status(batchProgressLabel(i, list.length, list[i]));
+      final c = _cloneAt(ss, list[i]);
+      try {
+        out.add(mp4 ? await _exportVideo(c, preset: preset, name: batchFileName(base, list[i], 'mp4')) : await _exportPng(c, name: batchFileName(base, list[i], 'png')));
+      } finally {
+        c.dispose();
+      }
+    }
+    return out;
+  }
+
+  /// Background queue: each MP4 runs one after another with an Android progress notification.
+  Future<void> _enqueueBackground(EditorSession ss, ExportPreset preset, List<String> ratios) async {
+    try { await MediaService.requestNotifications(); } on Object { /* notifications optional */ }
+    widget.state.saveCurrent();
+    final list = ratios.isEmpty ? <String>[] : normalizeBatch(ratios);
+    final base = '${safeBaseName('${ss.document['name']}')}_${DateTime.now().millisecondsSinceEpoch}';
+    final targets = list.isEmpty ? <String?>[null] : list;
+    for (final r in targets) {
+      final c = r == null ? widget.state.engine.openDocument(ss.toJson()) : _cloneAt(ss, r);
+      if (r == null) {
+        if (ss is FfiSession) ss.assets.forEach(c.setAsset);
+        c.setAsset('__video_frame', 'live');
+      }
+      final clipKey = 'clip:${ss.document['id']}';
+      widget.state.exports.add('${ss.document['name']}${r == null ? '' : ' ${ratioLabel(r)}'}', (progress) async {
+        void listen() => progress(MediaService.exportProgress.value);
+        MediaService.exportProgress.addListener(listen);
+        try {
+          final clip = widget.state.engine.getPref(clipKey);
+          if (clip is! String) throw StateError('Choose a video first (Media).');
+          final o = await _exportVideoDetached(c, clip, preset, r == null ? null : batchFileName(base, r, 'mp4'));
+          return o;
+        } finally {
+          MediaService.exportProgress.removeListener(listen);
+          c.dispose();
+        }
+      });
+    }
+  }
+
+  /// Same as _exportVideo but independent of this screen's state (keeps running after the editor changes project).
+  Future<String?> _exportVideoDetached(EditorSession c, String clip, ExportPreset preset, String? name) async {
+    final doc = c.document;
+    final layout = c.layout();
+    final fw = (layout['frame']['width'] as num).toDouble(), fh = (layout['frame']['height'] as num).toDouble();
+    final dir = await getTemporaryDirectory();
+    final overlay = '${dir.path}/overlay_bg_${DateTime.now().microsecondsSinceEpoch}.png';
+    final err = await c.exportPng(overlay);
+    if (err != null) throw StateError(err);
+    final v = doc['video'] as Map<String, dynamic>;
+    final dur = ((v['sourceDuration'] as num?) ?? 0).toDouble();
+    final start = ((v['trimStart'] as num?) ?? 0).toDouble();
+    var end = ((v['trimEnd'] as num?) ?? 0).toDouble();
+    if (end <= start) end = dur;
+    end = math.min(end, start + maxExportSeconds);
+    final plan = presetPlan(preset, fw, fh, end - start);
+    final bg = doc['canvas']['background'] as Map<String, dynamic>;
+    final r = await MediaService.exportVideo({
+      'src': clip, 'overlay': overlay, 'width': plan.width, 'height': plan.height,
+      'fit': bg['fit'] ?? 'cover',
+      'focusX': (bg['focus']?['x'] as num?)?.toDouble() ?? 0.5,
+      'focusY': (bg['focus']?['y'] as num?)?.toDouble() ?? 0.5,
+      'trimStart': start, 'trimEnd': end, 'audio': true, 'bitrate': plan.videoBps,
+      if (name != null) 'name': name, 'notify': true, 'title': '${doc['name']} · ${preset.label}',
+    });
+    return r['saved'] as String?;
+  }
+
+  /// Cover frame: exact frame at the playhead + the C++ overlay, saved as a lossless PNG.
+  Future<String> _exportCover(EditorSession ss) async {
+    final clip = widget.state.engine.getPref('clip:${ss.document['id']}');
+    if (clip is! String) throw StateError('Choose a video first (Media).');
+    if (_playing) await _togglePlay();
+    final layout = ss.layout();
+    final fw = (layout['frame']['width'] as num).toDouble(), fh = (layout['frame']['height'] as num).toDouble();
+    final dir = await getTemporaryDirectory();
+    final overlay = '${dir.path}/cover_overlay_${DateTime.now().microsecondsSinceEpoch}.png';
+    final err = await ss.exportPng(overlay);
+    if (err != null) throw StateError(err);
+    final (start, end) = _trim(ss);
+    final t = _pos.value.clamp(start, end);
+    final plan = presetPlan(ExportPreset.pro1080, fw, fh, 1);
+    final bg = ss.document['canvas']['background'] as Map<String, dynamic>;
+    final saved = await MediaService.coverFrame({
+      'path': clip, 'seconds': t, 'overlay': overlay, 'width': plan.width, 'height': plan.height,
+      'fit': bg['fit'] ?? 'cover',
+      'focusX': (bg['focus']?['x'] as num?)?.toDouble() ?? 0.5,
+      'focusY': (bg['focus']?['y'] as num?)?.toDouble() ?? 0.5,
+      'name': '${safeBaseName('${ss.document['name']}')}_${DateTime.now().millisecondsSinceEpoch}_cover.png',
+    });
+    if (saved == null) throw StateError('No frame');
+    return saved;
+  }
+
+  Future<ExportOutcome> _exportPng(EditorSession ss, {String? name}) async {
     widget.state.saveCurrent();
     final dir = await getTemporaryDirectory();
-    final name = 'chameleon-${DateTime.now().millisecondsSinceEpoch}.png';
+    name ??= 'chameleon-${DateTime.now().millisecondsSinceEpoch}.png';
     final path = '${dir.path}/$name';
     final sw = Stopwatch()..start();
     final err = await ss.exportPng(path);

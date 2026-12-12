@@ -76,6 +76,9 @@ CC_API char* cc_document_make_template(const cc_document* doc, const char* name)
 CC_API void cc_document_set_today(cc_document* doc, const char* iso_date);
 /* layout */
 CC_API char* cc_layout_json(const cc_document* doc);
+/* Multi-ratio export: validated document JSON of a copy at another aspect ratio ("9/16", "4/5", "1/1"),
+   caption clamped inside the new frame. Caller frees. Text cards come back unchanged. */
+CC_API char* cc_document_retarget_json(const cc_document* doc, const char* aspect);
 CC_API char* cc_snap_caption_json(const cc_document* doc, double x, double y, double card_w, double card_h);
 /* render */
 CC_API cc_renderer* cc_renderer_new(uint32_t pool_buffers);

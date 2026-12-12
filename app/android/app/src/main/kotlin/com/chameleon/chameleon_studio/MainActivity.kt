@@ -1,6 +1,13 @@
 package com.chameleon.chameleon_studio
 
 import android.app.Activity
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
 import android.content.ContentValues
 import android.content.Intent
 import android.graphics.Bitmap
@@ -33,14 +40,106 @@ class MainActivity : FlutterActivity() {
     private var mediaChannelRef: MethodChannel? = null
     private var pendingAuthUrl: String? = null
 
+    private var pendingShared: Map<String, Any>? = null
+    private var pendingOpenSaved: String? = null
+
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
         super.onCreate(savedInstanceState)
         captureAuth(intent)
+        captureShare(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         captureAuth(intent)
+        captureShare(intent)
+    }
+
+    /** "Share to Chameleon" (ACTION_SEND image/* or video/*) and taps on the "Export complete" notification. */
+    private fun captureShare(i: Intent?) {
+        if (i == null) return
+        i.getStringExtra(EXTRA_OPEN_SAVED)?.let { saved ->
+            i.removeExtra(EXTRA_OPEN_SAVED)
+            val hit = savedUris[saved]
+            if (hit != null) {
+                val send = Intent(Intent.ACTION_SEND).apply { type = hit.second; putExtra(Intent.EXTRA_STREAM, hit.first); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+                runCatching { startActivity(Intent.createChooser(send, "Share")) }
+            }
+            return
+        }
+        if (i.action != Intent.ACTION_SEND) return
+        @Suppress("DEPRECATION")
+        val uri = (if (Build.VERSION.SDK_INT >= 33) i.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java) else i.getParcelableExtra(Intent.EXTRA_STREAM) as? Uri)
+            ?: i.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri ?: return
+        val mime = i.type ?: contentResolver.getType(uri) ?: ""
+        val kind = if (mime.startsWith("video/")) "video" else if (mime.startsWith("image/")) "image" else return
+        i.action = Intent.ACTION_MAIN  // consume once (config changes re-deliver the same intent)
+        io.execute {
+            val r = runCatching { if (kind == "video") importVideo(uri) else importImage(uri) }
+            runOnUiThread {
+                r.onSuccess { m ->
+                    val payload = m + mapOf("type" to kind)
+                    android.util.Log.i("ChameleonMedia", "shared " + kind + " -> " + m["path"])
+                    pendingShared = payload
+                    mediaChannelRef?.invokeMethod("sharedMedia", payload)
+                }.onFailure { android.util.Log.w("ChameleonMedia", "share import failed", it) }
+            }
+        }
+    }
+
+    private fun notifier(): NotificationManager {
+        val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(EXPORT_CHANNEL) == null) {
+            nm.createNotificationChannel(NotificationChannel(EXPORT_CHANNEL, "Exports", NotificationManager.IMPORTANCE_LOW).apply { description = "MP4 export progress" })
+        }
+        return nm
+    }
+
+    @Suppress("DEPRECATION")
+    private fun builder(): Notification.Builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, EXPORT_CHANNEL) else Notification.Builder(this)
+
+    private fun notifyProgress(title: String, p: Double) = runCatching {
+        notifier().notify(NOTIF_PROGRESS, builder().setSmallIcon(android.R.drawable.stat_sys_upload).setContentTitle(title)
+            .setContentText("Exporting " + (p * 100).toInt() + "%").setOnlyAlertOnce(true).setOngoing(true)
+            .setProgress(100, (p * 100).toInt(), false).build())
+    }
+
+    private fun notifyDone(title: String, saved: String?, error: String?) = runCatching {
+        val nm = notifier()
+        nm.cancel(NOTIF_PROGRESS)
+        val open = Intent(this, MainActivity::class.java).apply { addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP); if (saved != null) putExtra(EXTRA_OPEN_SAVED, saved) }
+        val pi = PendingIntent.getActivity(this, (System.currentTimeMillis() % 100000).toInt(), open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        nm.notify(NOTIF_DONE + (System.currentTimeMillis() % 1000).toInt(), builder().setSmallIcon(android.R.drawable.stat_sys_upload_done)
+            .setContentTitle(if (error == null) "Export complete — Tap to open/share" else "Export failed")
+            .setContentText(if (error == null) title + " · " + (saved ?: "") else error).setAutoCancel(true).setContentIntent(pi).build())
+    }
+
+    /** Cover frame: the exact frame at [seconds] (OPTION_CLOSEST, full resolution) fitted like the export,
+     *  with the C++ caption/chrome overlay PNG composited on top, saved as a lossless PNG. */
+    private fun coverFrame(a: Map<*, *>): String {
+        val path = a["path"] as String
+        val seconds = (a["seconds"] as Number).toDouble()
+        val outW = (a["width"] as Number).toInt(); val outH = (a["height"] as Number).toInt()
+        val mmr = MediaMetadataRetriever()
+        val frame = try {
+            mmr.setDataSource(path)
+            mmr.getFrameAtTime((seconds * 1_000_000).toLong(), MediaMetadataRetriever.OPTION_CLOSEST) ?: throw IllegalStateException("No frame at that time")
+        } finally { mmr.release() }
+        val out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+        val c = Canvas(out)
+        c.drawColor(android.graphics.Color.BLACK)
+        val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+        val cover = a["fit"] != "contain"
+        val fx = ((a["focusX"] as Number?) ?: 0.5).toFloat(); val fy = ((a["focusY"] as Number?) ?: 0.5).toFloat()
+        val s = if (cover) maxOf(outW.toFloat() / frame.width, outH.toFloat() / frame.height) else minOf(outW.toFloat() / frame.width, outH.toFloat() / frame.height)
+        val dw = frame.width * s; val dh = frame.height * s
+        val dx = if (cover) (outW - dw) * fx else (outW - dw) / 2; val dy = if (cover) (outH - dh) * fy else (outH - dh) / 2
+        c.drawBitmap(frame, null, RectF(dx, dy, dx + dw, dy + dh), paint)
+        (a["overlay"] as String?)?.let { op -> BitmapFactory.decodeFile(op)?.let { ov -> c.drawBitmap(ov, null, RectF(0f, 0f, outW.toFloat(), outH.toFloat()), paint) } }
+        val tmp = File(cacheDir, stamp("cover", ".png"))
+        FileOutputStream(tmp).use { out.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        return savePng(tmp.absolutePath, a["name"] as String)
     }
 
     /** chameleon://auth/callback#access_token=... from magic link or Google sign-in in the system browser. */
@@ -77,6 +176,31 @@ class MainActivity : FlutterActivity() {
                         .fold({ result.success(true) }, { result.error("open", it.message, null) })
                 }
                 "consumeAuthUrl" -> { result.success(pendingAuthUrl); pendingAuthUrl = null }
+                "consumeShared" -> { result.success(pendingShared); pendingShared = null }
+                "requestNotifications" -> {
+                    if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                        requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIF)
+                        result.success(false)
+                    } else result.success(true)
+                }
+                "shareMany" -> {
+                    val keys = call.argument<List<String>>("saved") ?: emptyList()
+                    val hits = keys.mapNotNull { savedUris[it] }
+                    if (hits.isEmpty()) { result.error("share", "Nothing to share yet", null) } else {
+                        val send = if (hits.size == 1) Intent(Intent.ACTION_SEND).apply { type = hits[0].second; putExtra(Intent.EXTRA_STREAM, hits[0].first) }
+                            else Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                                type = if (hits.all { it.second == hits[0].second }) hits[0].second else "*/*"
+                                putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(hits.map { it.first }))
+                            }
+                        send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        startActivity(Intent.createChooser(send, "Share"))
+                        result.success(true)
+                    }
+                }
+                "coverFrame" -> io.execute {
+                    val r = runCatching { coverFrame(call.arguments as Map<*, *>) }
+                    runOnUiThread { r.fold({ result.success(it) }, { result.error("cover", it.message, null) }) }
+                }
                 "videoFrame" -> io.execute {
                     val r = runCatching { posterFrame(call.argument<String>("path")!!, (call.argument<Number>("seconds") ?: 0).toDouble()) }
                     runOnUiThread { r.fold({ result.success(it) }, { result.error("frame", it.message, null) }) }
@@ -97,6 +221,8 @@ class MainActivity : FlutterActivity() {
                     if (exportBusy) { result.error("busy", "an export is already running", null) } else {
                         exportBusy = true; exportCancel = false
                         val a = call.arguments as Map<*, *>
+                        val notify = a["notify"] == true
+                        val notifyTitle = (a["title"] as String?) ?: "Chameleon export"
                         exportIo.execute {
                             val out = File(cacheDir, stamp("export", ".mp4"))
                             var last = -1
@@ -106,13 +232,15 @@ class MainActivity : FlutterActivity() {
                                     outW = (a["width"] as Number).toInt(), outH = (a["height"] as Number).toInt(),
                                     fitCover = a["fit"] != "contain", focusX = ((a["focusX"] as Number?) ?: 0.5).toFloat(), focusY = ((a["focusY"] as Number?) ?: 0.5).toFloat(),
                                     trimStart = (a["trimStart"] as Number).toDouble(), trimEnd = (a["trimEnd"] as Number).toDouble(), withAudio = a["audio"] != false,
-                                    progress = { p -> val pc = (p * 100).toInt(); if (pc != last) { last = pc; runOnUiThread { mediaChannel.invokeMethod("exportProgress", p) } } },
+                                    progress = { p -> val pc = (p * 100).toInt(); if (pc != last) { last = pc; if (notify) notifyProgress(notifyTitle, p); runOnUiThread { mediaChannel.invokeMethod("exportProgress", p) } } },
                                     cancelled = { exportCancel },
+                                    bitrate = ((a["bitrate"] as Number?) ?: 0).toInt(),
                                 ).run()
-                                val name = "chameleon_" + System.currentTimeMillis() + ".mp4"
+                                val name = (a["name"] as String?)?.takeIf { it.isNotBlank() } ?: ("chameleon_" + System.currentTimeMillis() + ".mp4")
                                 val saved = saveVideo(out, name)
                                 info + mapOf("saved" to saved, "bytes" to out.length(), "cachePath" to out.absolutePath)
                             }
+                            if (notify) notifyDone(notifyTitle, r.getOrNull()?.get("saved") as String?, r.exceptionOrNull()?.let { if (it is VideoExporter.Cancelled) "Export cancelled" else (it.message ?: it.toString()) })
                             runOnUiThread {
                                 exportBusy = false
                                 r.fold({ result.success(it) }, { e ->
@@ -315,5 +443,10 @@ class MainActivity : FlutterActivity() {
         return "Pictures/Chameleon/" + name
     }
 
-    companion object { private const val REQ_PICK = 4107; private const val REQ_JSON = 4108 }
+    companion object {
+        private const val REQ_PICK = 4107; private const val REQ_JSON = 4108; private const val REQ_NOTIF = 4109
+        private const val EXPORT_CHANNEL = "chameleon_exports"
+        private const val NOTIF_PROGRESS = 7101; private const val NOTIF_DONE = 7200
+        private const val EXTRA_OPEN_SAVED = "chameleon_open_saved"
+    }
 }

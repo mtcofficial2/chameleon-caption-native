@@ -9,12 +9,18 @@ class MediaService {
   static bool _wired = false;
   /// Deep links (chameleon://auth/callback...) delivered while the app is running.
   static final authLinks = ValueNotifier<String?>(null);
+  /// "Share to Chameleon" media imported by MainActivity while the app is running ({type, path, ...}).
+  static final sharedMedia = ValueNotifier<Map<String, dynamic>?>(null);
 
   static void _wire() {
     if (_wired) return;
     _wired = true;
     _ch.setMethodCallHandler((call) async {
       if (call.method == 'exportProgress') exportProgress.value = (call.arguments as num).toDouble();
+      if (call.method == 'sharedMedia') {
+        sharedMedia.value = null;
+        sharedMedia.value = (call.arguments as Map?)?.cast<String, dynamic>();
+      }
       if (call.method == 'authCallback') {
         authLinks.value = null; // re-fires even if the same link arrives twice
         authLinks.value = call.arguments as String?;
@@ -40,6 +46,16 @@ class MediaService {
     return _ch.invokeMethod<String>('consumeAuthUrl');
   }
   static void wire() => _wire();
+  static Future<Map<String, dynamic>?> consumeShared() async {
+    _wire();
+    return (await _ch.invokeMethod<Map>('consumeShared'))?.cast<String, dynamic>();
+  }
+  /// Android 13+: asks for POST_NOTIFICATIONS once (background export progress). True when allowed.
+  static Future<bool> requestNotifications() async => (await _ch.invokeMethod<bool>('requestNotifications')) ?? false;
+  /// Shares several exported files together (ACTION_SEND_MULTIPLE).
+  static Future<void> shareMany(List<String> saved) => _ch.invokeMethod('shareMany', {'saved': saved});
+  /// Exact video frame (OPTION_CLOSEST) + C++ overlay composited natively, saved as a lossless PNG.
+  static Future<String?> coverFrame(Map<String, Object?> args) => _ch.invokeMethod<String>('coverFrame', args);
 
   static Future<Map<String, dynamic>> exportVideo(Map<String, Object?> args) async {
     _wire();

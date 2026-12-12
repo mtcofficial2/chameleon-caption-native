@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import '../engine/engine.dart';
 import '../media.dart';
+import '../phase2.dart';
 import 'pro_widgets.dart';
 import 'theme.dart';
 
@@ -13,16 +14,25 @@ class ExportOutcome {
   final String summary;
 }
 
-/// Screen 7: Export & Share. PNG (C++ renderer) or MP4 (hardware MediaCodec via VideoExporter.kt),
-/// live progress with Cancel, then Share through the Android share sheet (FileProvider/MediaStore URI).
-Future<void> showExportSheet(BuildContext context, {required EditorSession session, required Future<ExportOutcome> Function(bool mp4) run, required VoidCallback onChanged}) {
-  return showProSheet(context, heightFactor: 0.82, builder: (_) => _ExportSheet(session: session, run: run, onChanged: onChanged));
+/// What the Export & Share sheet can ask the editor to do.
+class ExportActions {
+  const ExportActions({required this.single, required this.batch, this.cover, this.background});
+  final Future<ExportOutcome> Function(bool mp4, ExportPreset preset) single;
+  final Future<List<ExportOutcome>> Function(bool mp4, ExportPreset preset, List<String> ratios, void Function(String) status) batch;
+  final Future<ExportOutcome> Function()? cover;
+  final Future<void> Function(ExportPreset preset, List<String> ratios)? background;
+}
+
+/// Screen 7: Export & Share. PNG (C++ renderer) or MP4 (hardware MediaCodec via VideoExporter.kt) with
+/// platform presets, multi-ratio batch, cover frame, background queue and the companion post caption.
+Future<void> showExportSheet(BuildContext context, {required EditorSession session, required ExportActions actions, required VoidCallback onChanged}) {
+  return showProSheet(context, heightFactor: 0.9, builder: (_) => _ExportSheet(session: session, actions: actions, onChanged: onChanged));
 }
 
 class _ExportSheet extends StatefulWidget {
-  const _ExportSheet({required this.session, required this.run, required this.onChanged});
+  const _ExportSheet({required this.session, required this.actions, required this.onChanged});
   final EditorSession session;
-  final Future<ExportOutcome> Function(bool mp4) run;
+  final ExportActions actions;
   final VoidCallback onChanged;
   @override
   State<_ExportSheet> createState() => _ExportSheetState();
@@ -31,11 +41,34 @@ class _ExportSheet extends StatefulWidget {
 class _ExportSheetState extends State<_ExportSheet> {
   late bool _mp4 = _isVideo;
   bool _busy = false;
-  ExportOutcome? _done;
-  String? _error;
+  bool _batch = false;
+  final Set<String> _ratios = {'9/16', '4/5', '1/1'};
+  List<ExportOutcome> _done = const [];
+  String? _error, _status;
+  late final _caption = TextEditingController(text: postCaption(doc));
 
   Map<String, dynamic> get doc => widget.session.document;
   bool get _isVideo => doc['kind'] == 'video';
+  bool get _fixed => doc['kind'] != 'caption-card';
+  ExportPreset get _preset {
+    final v = doc['video'] as Map<String, dynamic>?;
+    final p = v?['exportPreset'];
+    if (p != null) return ExportPreset.fromId(p);
+    return '${v?['exportQuality'] ?? '1080'}' == '720' ? ExportPreset.fast720 : ExportPreset.pro1080;
+  }
+  ExportPreset _chosen = ExportPreset.pro1080;
+
+  @override
+  void initState() {
+    super.initState();
+    _chosen = _preset;
+  }
+
+  @override
+  void dispose() {
+    _caption.dispose();
+    super.dispose();
+  }
 
   Widget _row(String k, String v) => Padding(
         padding: const EdgeInsets.symmetric(vertical: 7),
@@ -45,14 +78,10 @@ class _ExportSheetState extends State<_ExportSheet> {
         ]),
       );
 
-  Future<void> _go() async {
-    setState(() {
-      _busy = true;
-      _error = null;
-      _done = null;
-    });
+  Future<void> _run(Future<List<ExportOutcome>> Function() job) async {
+    setState(() { _busy = true; _error = null; _done = const []; _status = null; });
     try {
-      final r = await widget.run(_mp4);
+      final r = await job();
       HapticFeedback.mediumImpact();
       if (mounted) setState(() => _done = r);
     } on PlatformException catch (e) {
@@ -60,7 +89,26 @@ class _ExportSheetState extends State<_ExportSheet> {
     } on Object catch (e) {
       if (mounted) setState(() => _error = 'Export failed: $e');
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) setState(() { _busy = false; _status = null; });
+    }
+  }
+
+  void _go() {
+    final a = widget.actions;
+    if (_batch && _fixed && _ratios.isNotEmpty) {
+      _run(() => a.batch(_mp4, _chosen, _ratios.toList(), (s) { if (mounted) setState(() => _status = s); }));
+    } else {
+      _run(() async => [await a.single(_mp4, _chosen)]);
+    }
+  }
+
+  Future<void> _background() async {
+    final bg = widget.actions.background;
+    if (bg == null) return;
+    await bg(_chosen, _batch ? _ratios.toList() : const []);
+    if (mounted) {
+      proToast(context, 'Exporting in background — keep editing');
+      Navigator.of(context).maybePop();
     }
   }
 
@@ -69,20 +117,18 @@ class _ExportSheetState extends State<_ExportSheet> {
     final layout = widget.session.layout();
     final fw = (layout['frame']['width'] as num).toDouble(), fh = (layout['frame']['height'] as num).toDouble();
     final v = doc['video'] as Map<String, dynamic>?;
-    final quality = '${v?['exportQuality'] ?? '1080'}';
-    final q = quality == '720' ? 720.0 : 1080.0;
-    final scale = _mp4 ? q / (fw < fh ? fw : fh) : 1.0;
-    int even(double x) => (x.round() ~/ 2) * 2;
-    final outW = _mp4 ? even(fw * scale) : fw.round(), outH = _mp4 ? even(fh * scale) : fh.round();
     final start = ((v?['trimStart'] as num?) ?? 0).toDouble();
     var end = ((v?['trimEnd'] as num?) ?? 0).toDouble();
     if (end <= start) end = ((v?['sourceDuration'] as num?) ?? 0).toDouble();
     final dur = (end - start).clamp(0.0, 180.0);
+    final plan = presetPlan(_chosen, fw, fh, dur);
+    final outW = _mp4 ? plan.width : fw.round(), outH = _mp4 ? plan.height : fh.round();
     final aspect = doc['kind'] == 'caption-card' ? 'Card' : '${doc['canvas']['aspectRatio'] ?? '9/16'}'.replaceAll('/', ':');
+    final count = _batch && _fixed ? _ratios.length : 1;
     return PopScope(
       canPop: !_busy,
       child: Column(mainAxisSize: MainAxisSize.min, children: [
-        ProSheetHeader(title: 'Export', onClose: _busy ? () {} : null),
+        ProSheetHeader(title: 'Export & Share', onClose: _busy ? () {} : null),
         Flexible(
           child: ListView(shrinkWrap: true, padding: const EdgeInsets.only(bottom: 8), children: [
             ProSection(
@@ -100,49 +146,95 @@ class _ExportSheetState extends State<_ExportSheet> {
             ),
             if (_mp4)
               ProSection(
-                label: 'Resolution',
-                child: SegmentedButton<String>(
-                  key: const ValueKey('export-quality'),
-                  showSelectedIcon: false,
-                  segments: const [ButtonSegment(value: '1080', label: Text('1080p')), ButtonSegment(value: '720', label: Text('720p'))],
-                  selected: {quality},
-                  onSelectionChanged: _busy
-                      ? null
-                      : (s) {
-                          widget.session.set('/video/exportQuality', s.first);
-                          widget.onChanged();
-                          setState(() {});
-                        },
-                ),
+                label: 'Preset',
+                child: Column(children: [
+                  for (final p in ExportPreset.values)
+                    RadioListTile<ExportPreset>(
+                      key: ValueKey('preset-${p.id}'),
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                      value: p,
+                      // ignore: deprecated_member_use
+                      groupValue: _chosen,
+                      title: Text(p.label, style: Pro.bodyStrong),
+                      subtitle: Text(p.blurb, style: Pro.caption),
+                      // ignore: deprecated_member_use
+                      onChanged: _busy ? null : (x) {
+                        if (x == null) return;
+                        setState(() => _chosen = x);
+                        widget.session.set('/video/exportQuality', x == ExportPreset.fast720 ? '720' : '1080');
+                        widget.onChanged();
+                      },
+                    ),
+                ]),
+              ),
+            if (_fixed)
+              ProSection(
+                label: 'Multi-ratio batch',
+                trailing: Switch(key: const ValueKey('batch-toggle'), value: _batch, onChanged: _busy ? null : (b) => setState(() => _batch = b)),
+                child: _batch
+                    ? Wrap(spacing: 8, children: [
+                        for (final r in batchRatios)
+                          ProPill(key: ValueKey('ratio-$r'), label: ratioLabel(r), on: _ratios.contains(r), onTap: _busy ? null : () => setState(() => _ratios.contains(r) ? _ratios.remove(r) : _ratios.add(r))),
+                      ])
+                    : Text('Export 9:16, 4:5 and 1:1 in one tap', style: Pro.caption),
               ),
             ProSection(label: 'Summary', child: Column(children: [
-              _row('Aspect ratio', aspect),
-              _row('Dimensions', '$outW × $outH'),
+              _row('Aspect ratio', count > 1 ? normalizeBatch(_ratios).map(ratioLabel).join(' · ') : aspect),
+              if (count == 1) _row('Dimensions', '$outW × $outH'),
               if (_mp4) _row('Duration', clock(dur)),
+              if (_mp4) _row('Bitrate', '${(plan.videoBps / 1e6).toStringAsFixed(1)} Mbps'),
+              if (_mp4) _row('Estimated size', '~${plan.estimatedMb.toStringAsFixed(1)} MB${count > 1 ? ' each' : ''}'),
               _row(_mp4 ? 'Encoder' : 'Renderer', _mp4 ? 'Hardware H.264' : (_isVideo ? 'C++ core · transparent overlay' : 'C++ core · PNG')),
             ])),
+            ProSection(
+              label: 'Post caption',
+              child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                TextField(
+                  key: const ValueKey('export-post-caption'),
+                  controller: _caption,
+                  minLines: 2,
+                  maxLines: 4,
+                  decoration: const InputDecoration(hintText: 'Social post text & #hashtags (saved with the project)'),
+                  onChanged: (t) { setPostCaption(widget.session, t); widget.onChanged(); },
+                ),
+                const SizedBox(height: 8),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: OutlinedButton.icon(
+                    key: const ValueKey('export-copy-caption'),
+                    onPressed: () { Clipboard.setData(ClipboardData(text: _caption.text)); HapticFeedback.selectionClick(); proToast(context, 'Caption copied'); },
+                    icon: const Icon(Icons.copy_rounded, size: 16),
+                    label: const Text('Copy caption'),
+                  ),
+                ),
+              ]),
+            ),
             if (_busy)
               Padding(
                 padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
-                child: _mp4
-                    ? ValueListenableBuilder<double>(
-                        valueListenable: MediaService.exportProgress,
-                        builder: (_, p, child) => Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                          LinearProgressIndicator(key: const ValueKey('export-progress'), value: p, minHeight: 4, borderRadius: BorderRadius.circular(2)),
-                          const SizedBox(height: 8),
-                          Text('${(p * 100).round()}% · encoding on this phone', style: Pro.mono),
-                        ]),
-                      )
-                    : const LinearProgressIndicator(minHeight: 4),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                  if (_status != null) Padding(padding: const EdgeInsets.only(bottom: 6), child: Text(_status!, key: const ValueKey('batch-status'), style: Pro.caption)),
+                  _mp4
+                      ? ValueListenableBuilder<double>(
+                          valueListenable: MediaService.exportProgress,
+                          builder: (_, p, child) => Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                            LinearProgressIndicator(key: const ValueKey('export-progress'), value: p, minHeight: 4, borderRadius: BorderRadius.circular(2)),
+                            const SizedBox(height: 8),
+                            Text('${(p * 100).round()}% · encoding on this phone', style: Pro.mono),
+                          ]),
+                        )
+                      : const LinearProgressIndicator(minHeight: 4),
+                ]),
               ),
             if (_error != null) Padding(padding: const EdgeInsets.fromLTRB(20, 4, 20, 4), child: Text(_error!, style: Pro.caption.copyWith(color: Pro.red))),
-            if (_done != null)
+            for (final d in _done)
               Padding(
                 padding: const EdgeInsets.fromLTRB(20, 4, 20, 4),
                 child: Row(children: [
                   const Icon(Icons.check_circle_outline, size: 18, color: Pro.ok),
                   const SizedBox(width: 8),
-                  Expanded(child: Text(_done!.summary, style: Pro.caption)),
+                  Expanded(child: Text(d.summary, style: Pro.caption)),
                 ]),
               ),
           ]),
@@ -152,28 +244,55 @@ class _ExportSheetState extends State<_ExportSheet> {
           decoration: const BoxDecoration(border: Border(top: Pro.hairline)),
           child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             if (_busy && _mp4)
-              OutlinedButton(key: const ValueKey('export-cancel'), onPressed: MediaService.cancelExport, child: const Text('Cancel'))
+              Row(children: [
+                Expanded(child: OutlinedButton(key: const ValueKey('export-cancel'), onPressed: MediaService.cancelExport, child: const Text('Cancel'))),
+              ])
             else
               FilledButton.icon(
                 key: const ValueKey('export-save'),
-                onPressed: _busy ? null : _go,
+                onPressed: _busy || (_batch && _fixed && _ratios.isEmpty) ? null : _go,
                 icon: _busy ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)) : const Icon(Icons.download_rounded, size: 18),
-                label: const Text('Export & Save'),
+                label: Text(count > 1 ? 'Export $count ratios & Save' : 'Export & Save'),
               ),
             const SizedBox(height: 10),
-            OutlinedButton.icon(
-              key: const ValueKey('export-share'),
-              onPressed: _done?.saved == null || _busy
-                  ? null
-                  : () {
-                      HapticFeedback.selectionClick();
-                      MediaService.share(_done!.saved!).catchError((Object e) {
-                        if (mounted) setState(() => _error = 'Could not share: $e');
-                      });
-                    },
-              icon: const Icon(Icons.ios_share_rounded, size: 18),
-              label: const Text('Share'),
-            ),
+            Row(children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  key: const ValueKey('export-share'),
+                  onPressed: _done.where((d) => d.saved != null).isEmpty || _busy
+                      ? null
+                      : () {
+                          HapticFeedback.selectionClick();
+                          final saved = [for (final d in _done) if (d.saved != null) d.saved!];
+                          (saved.length == 1 ? MediaService.share(saved.first) : MediaService.shareMany(saved)).catchError((Object e) {
+                            if (mounted) setState(() => _error = 'Could not share: $e');
+                          });
+                        },
+                  icon: const Icon(Icons.ios_share_rounded, size: 18),
+                  label: Text(_done.length > 1 ? 'Share all' : 'Share'),
+                ),
+              ),
+              if (widget.actions.cover != null) ...[
+                const SizedBox(width: 10),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    key: const ValueKey('export-cover'),
+                    onPressed: _busy ? null : () => _run(() async => [await widget.actions.cover!()]),
+                    icon: const Icon(Icons.photo_size_select_actual_outlined, size: 18),
+                    label: const Text('Cover frame'),
+                  ),
+                ),
+              ],
+            ]),
+            if (_mp4 && widget.actions.background != null) ...[
+              const SizedBox(height: 8),
+              TextButton.icon(
+                key: const ValueKey('export-background'),
+                onPressed: _busy ? null : _background,
+                icon: const Icon(Icons.layers_outlined, size: 18),
+                label: const Text('Export in background'),
+              ),
+            ],
           ]),
         ),
       ]),

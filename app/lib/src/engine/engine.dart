@@ -338,8 +338,17 @@ class FfiSession implements EditorSession {
     return Isolate.run(() => _renderLayersInIsolate(r, d, w, hh));
   }
 
+  /// Every asset registered on this session's renderer (copied onto multi-ratio clones).
+  final Map<String, String> assets = {};
+
   @override
-  void setAsset(String id, String path) => e.withStr(id, (a) => e.withStr(path, (p) => e.b.rendererSetAsset(_renderer, a, p)));
+  void setAsset(String id, String path) {
+    assets[id] = path;
+    e.withStr(id, (a) => e.withStr(path, (p) => e.b.rendererSetAsset(_renderer, a, p)));
+  }
+
+  /// Phase 2 multi-ratio export: validated JSON of this design at [aspect], caption clamped by the C++ core.
+  String? retargetJson(String aspect) => e.withStr(aspect, (a) => e.take(e.b.retargetJson(h, a)));
 
   @override
   Future<String?> exportPng(String path) async {

@@ -257,6 +257,65 @@ Layout computeLayout(const Json& doc, TextShaper& shaper) {
   return L;
 }
 
+Json retargetAspect(const Json& doc, const std::string& aspect, TextShaper& shaper) {
+  if (!doc.contains("canvas") || doc["canvas"].value("mode", std::string()) != "fixed" || doc.value("kind", std::string()) == "caption-card") return doc;
+  Layout before = computeLayout(doc, shaper);
+  const double ncx = (before.cardX + before.cardW / 2) / std::max(1.f, before.frameW);
+  const double ncy = (before.cardY + before.cardH / 2) / std::max(1.f, before.frameH);
+  Json d = doc;
+  d["canvas"]["aspectRatio"] = aspect;
+  d["canvas"]["height"] = heightForAspect(aspect, d["canvas"]["width"].get<double>());
+  const bool isVideo = d.contains("video") && d["video"].is_object();
+  auto place = [&](double cx, double cy) {
+    if (isVideo) { d["video"]["captionX"] = num(cx); d["video"]["captionY"] = num(cy); }
+    else { d["overlay"]["centerX"] = num(cx); d["overlay"]["centerY"] = num(cy); }
+  };
+  place(ncx, ncy);
+  for (int pass = 0; pass < 2; ++pass) {  // card height can change with the frame (auto-fit), so settle twice
+    Layout L = computeLayout(d, shaper);
+    double fw = std::max(1.f, L.frameW), fh = std::max(1.f, L.frameH);
+    double minX = (L.minCardX + L.cardW / 2) / fw, maxX = (L.maxCardX + L.cardW / 2) / fw;
+    double minY = (L.minCardY + L.cardH / 2) / fh, maxY = (L.maxCardY + L.cardH / 2) / fh;
+    double cx = std::clamp(ncx, std::min(minX, maxX), std::max(minX, maxX));
+    double cy = std::clamp(ncy, std::min(minY, maxY), std::max(minY, maxY));
+    place(std::clamp(cx, 0.0, 1.0), std::clamp(cy, 0.0, 1.0));
+  }
+  auto v = validateDesign(d);
+  if (!v.ok) throw std::runtime_error(v.error);
+  return v.doc;
+}
+
+WatermarkBox watermarkBox(const Json& doc, float W, float H, TextShaper& sh) {
+  WatermarkBox box;
+  const Json& c = cardSettings(doc);
+  if (!c.is_object() || !c.value("watermarkEnabled", false)) return box;
+  std::string t = c.value("watermarkText", std::string());
+  if (t.find_first_not_of(" \t\r\n") == std::string::npos) return box;
+  box.text = t;
+  box.corner = c.value("watermarkCorner", std::string("bottom-right"));
+  box.opacity = std::clamp(c.value("watermarkOpacity", static_cast<float>(kWatermarkOpacityDefault)), static_cast<float>(kWatermarkOpacityMin), static_cast<float>(kWatermarkOpacityMax));
+  const float base = std::min(W, H);
+  box.size = std::max(12.f, std::round(base * 0.028f));
+  const float margin = std::round(W * 0.04f);
+  auto run = sh.shape(t, "figtree", 700, box.size, 0.04f);
+  box.w = std::max(1.f, run.width - 0.04f * box.size);
+  box.h = std::round(box.size * 1.2f);
+  const bool left = box.corner == "top-left" || box.corner == "bottom-left";
+  const bool top = box.corner == "top-left" || box.corner == "top-right";
+  float topY = margin, bottomY = H - margin - box.h;
+  if (doc.contains("video") && doc["video"].is_object()) {  // stay clear of the brand / date header and the footer bug
+    const Json& v = doc["video"];
+    topY = static_cast<float>(headerBottom(W, H, v.value("frame", std::string("newsroom")))) + std::round(margin * 0.25f);
+    bottomY = H - std::round(W * 0.11f) - box.h;
+  }
+  if (doc["canvas"].value("mode", std::string()) != "fixed") { topY = std::round(box.size * 0.6f); bottomY = H - box.h - std::round(box.size * 0.6f); }
+  box.x = left ? margin : W - margin - box.w;
+  box.y = top ? topY : bottomY;
+  box.x = std::clamp(box.x, 0.f, std::max(0.f, W - box.w));
+  box.y = std::clamp(box.y, 0.f, std::max(0.f, H - box.h));
+  return box;
+}
+
 Json layoutToJson(const Layout& l) {
   Json j;
   j["frame"] = {{"width", l.frameW}, {"height", l.frameH}};

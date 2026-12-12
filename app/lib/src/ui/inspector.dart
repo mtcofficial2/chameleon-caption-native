@@ -451,10 +451,49 @@ class _InspectorState extends State<Inspector> {
     ];
   }
 
+  /// Corner watermark (C++ renderer: preview, PNG and MP4 alike).
+  Widget _watermark() {
+    final c = CardEdit.card(doc);
+    final on = c['watermarkEnabled'] == true;
+    void upd(Map<String, Object?> ch) { if (CardEdit.update(s, ch)) _done(); }
+    return ProSection(
+      label: 'Watermark',
+      trailing: Switch(key: const ValueKey('watermark-toggle'), value: on, onChanged: (b) {
+        final text = '${c['watermarkText'] ?? ''}'.trim();
+        final fallback = (video?['brandName'] as String?) ?? '${doc['name']}';
+        upd({'watermarkEnabled': b, if (b && text.isEmpty) 'watermarkText': fallback.isEmpty ? 'Chameleon' : fallback});
+      }),
+      child: !on
+          ? Text('Subtle corner text on every export', style: Pro.caption)
+          : Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              TextFormField(
+                key: const ValueKey('watermark-text'),
+                initialValue: '${c['watermarkText'] ?? ''}',
+                maxLength: 40,
+                decoration: const InputDecoration(hintText: '@yourpage', counterText: ''),
+                onChanged: (t) => upd({'watermarkText': t}),
+              ),
+              const SizedBox(height: 10),
+              Wrap(spacing: 8, runSpacing: 8, children: [
+                for (final k in const [('top-left', 'Top left'), ('top-right', 'Top right'), ('bottom-left', 'Bottom left'), ('bottom-right', 'Bottom right')])
+                  ProPill(key: ValueKey('wm-${k.$1}'), dense: true, label: k.$2, on: c['watermarkCorner'] == k.$1, onTap: () => upd({'watermarkCorner': k.$1})),
+              ]),
+              ProSlider(
+                label: 'Opacity',
+                value: ((c['watermarkOpacity'] as num?) ?? 0.35).toDouble().clamp(0.15, 0.8),
+                min: 0.15,
+                max: 0.8,
+                format: (x) => '${(x * 100).round()}%',
+                onChanged: (x) => upd({'watermarkOpacity': double.parse(x.toStringAsFixed(2))}),
+              ),
+            ]),
+    );
+  }
+
   // ---------------------------------------------------------------- Brand (Screen 5, middle)
   List<Widget> _brand() {
     final v = video;
-    if (!isVideo || v == null) return [_brandKitsBar(), _videoOnly('Brand logo and date badge')];
+    if (!isVideo || v == null) return [_brandKitsBar(), _watermark(), _videoOnly('Brand logo and date badge')];
     final date = DateTime.tryParse('${v['date'] ?? ''}') ?? DateTime.now();
     const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
     final shown = v['autoDate'] != false ? DateTime.now() : date;
@@ -462,6 +501,7 @@ class _InspectorState extends State<Inspector> {
     final brandName = '${v['brandName'] ?? ''}';
     return [
       _brandKitsBar(),
+      _watermark(),
       ProSection(label: 'Date badge', trailing: Switch(value: v['showDate'] == true, onChanged: (b) => put('/video/showDate', b)), child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         ProCard(
           color: Pro.control,

@@ -120,6 +120,15 @@ void cc_document_set_today(cc_document* d, const char* iso) { std::lock_guard<st
 char* cc_layout_json(const cc_document* d) {
   return guard([&]() -> char* { std::lock_guard<std::mutex> l(d->m); return dup(layoutToJson(computeLayout(d->ed.json(), defaultShaper())).dump()); }, nullptr);
 }
+char* cc_document_retarget_json(const cc_document* d, const char* aspect) {
+  return guard([&]() -> char* {
+    if (!d || !aspect) throw Error(1, "null argument");
+    std::string a = aspect;
+    if (a != "9/16" && a != "4/5" && a != "1/1" && a != "3/4" && a != "16/9") throw Error(1, "unsupported aspect ratio");
+    std::lock_guard<std::mutex> l(d->m);
+    return dup(retargetAspect(d->ed.json(), a, defaultShaper()).dump());
+  }, nullptr);
+}
 char* cc_snap_caption_json(const cc_document* d, double x, double y, double cw, double ch) {
   return guard([&]() -> char* {
     std::lock_guard<std::mutex> l(d->m);

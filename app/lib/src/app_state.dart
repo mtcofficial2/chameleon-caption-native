@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 
 import 'engine/engine.dart';
 import 'media.dart';
+import 'phase2.dart';
 import 'sync/account_service.dart';
 
 enum AppTab { home, studio, designs, account }
@@ -17,6 +18,12 @@ class AppState extends ChangeNotifier {
   EditorSession? session;
   late final AccountService account = AccountService(engine)..onPulled = notifyListeners;
   bool get signedIn => account.signedIn;
+  /// Background MP4 exports (one at a time, Android progress notification); shown as a pill in the top bars.
+  final ExportQueue exports = ExportQueue();
+  /// Shared media waiting for the user's choice ("New Photo Post" vs "Use as Quote Screenshot").
+  final pendingShare = ValueNotifier<Map<String, dynamic>?>(null);
+  /// Media to load into the next opened editor (Share to Chameleon), consumed by EditorScreen.
+  Map<String, dynamic>? sharedForEditor;
 
   /// chameleon://auth/callback deep links (cold start and while running) finish magic-link / Google sign-in.
   Future<void> listenForAuth() async {
@@ -25,6 +32,16 @@ class AppState extends ChangeNotifier {
       final l = MediaService.authLinks.value;
       if (l != null) account.handleAuthUrl(l).then((_) => notifyListeners());
     });
+    MediaService.sharedMedia.addListener(() {
+      final m = MediaService.sharedMedia.value;
+      if (m != null) handleShared(m);
+    });
+    try {
+      final shared = await MediaService.consumeShared();
+      if (shared != null) handleShared(shared);
+    } on Object {
+      // No platform channel in tests.
+    }
     try {
       final first = await MediaService.consumeAuthUrl();
       if (first != null) await account.handleAuthUrl(first);
@@ -111,6 +128,40 @@ class AppState extends ChangeNotifier {
   }
 
   void refresh() => notifyListeners();
+
+  /// Share to Chameleon: videos open a new Video post; images open a Photo post, or ask when a project is open.
+  ShareRoute handleShared(Map<String, dynamic> m) {
+    final route = routeShared(m, hasOpenProject: session != null && tab == AppTab.studio);
+    switch (route) {
+      case ShareRoute.videoPost:
+        openShared(m, DesignKind.video);
+      case ShareRoute.photoPost:
+        openShared(m, DesignKind.photoGraphic);
+      case ShareRoute.askImage:
+        pendingShare.value = m;
+        notifyListeners();
+      case ShareRoute.ignore:
+        break;
+    }
+    return route;
+  }
+
+  /// Creates a project of [kind] pre-loaded with shared media (the editor attaches it on open).
+  void openShared(Map<String, dynamic> m, DesignKind kind) {
+    pendingShare.value = null;
+    startDesign(kind);
+    pendingPick = false;
+    sharedForEditor = {...m, 'as': kind == DesignKind.video ? 'video' : 'photo'};
+    notifyListeners();
+  }
+
+  /// Uses a shared image as the open project's quote screenshot.
+  void useSharedAsQuote(Map<String, dynamic> m) {
+    pendingShare.value = null;
+    sharedForEditor = {...m, 'as': 'quote'};
+    tab = AppTab.studio;
+    notifyListeners();
+  }
 
   /// Cloud Sync switch on the Account screen (automatic sync at launch). Defaults to on.
   bool get syncEnabled => engine.getPref('sync:enabled') != false;

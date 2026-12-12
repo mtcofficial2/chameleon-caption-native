@@ -11,6 +11,7 @@ Json makeTemplate(const Json& doc, const std::string& name) {
     d["video"]["quoteAssetId"] = nullptr; d["video"]["quoteAspect"] = nullptr;  // the quote is content, like the headline
   }
   if (d.contains("card") && d["card"].is_object()) { d["card"]["quoteAssetId"] = nullptr; d["card"]["quoteAspect"] = nullptr; }
+  d.erase("meta");  // tags and the post caption belong to the project, not the look
   Json t;
   t["schemaVersion"] = 1; t["id"] = createId("tpl"); t["name"] = name.substr(0, 40); t["kind"] = d["kind"];
   t["document"] = d; t["createdAt"] = stamp; t["updatedAt"] = stamp;
@@ -26,6 +27,7 @@ Json projectFromTemplate(const Json& tmpl) {
   if (doc["canvas"]["background"]["type"] == "image") doc["canvas"]["background"]["assetId"] = nullptr;
   if (doc.contains("video") && doc["video"].is_object()) { doc["video"]["quoteAssetId"] = nullptr; doc["video"]["quoteAspect"] = nullptr; }
   if (doc.contains("card") && doc["card"].is_object()) { doc["card"]["quoteAssetId"] = nullptr; doc["card"]["quoteAspect"] = nullptr; }
+  doc.erase("meta");
   return doc;
 }
 
@@ -55,6 +57,7 @@ Json applyTemplate(const Json& doc, const Json& tmpl) {
       if (!out.contains("card") || !out["card"].is_object()) out["card"] = defaultCardSettings();
       for (auto k : {"quoteAssetId", "quoteAspect", "quoteScale"}) if (doc["card"].contains(k)) out["card"][k] = doc["card"][k];
     }
+    if (doc.contains("meta")) out["meta"] = doc["meta"]; else out.erase("meta");  // keep the project's tags / post caption
   } else {
     out = doc;
     for (auto& b : out["blocks"]) {
