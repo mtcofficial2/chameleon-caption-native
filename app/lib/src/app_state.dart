@@ -87,4 +87,18 @@ class AppState extends ChangeNotifier {
   }
 
   void refresh() => notifyListeners();
+
+  /// Validates a .chameleon.json in the C++ core, stores it locally and opens it. Returns an error message or null.
+  String? importDesign(String json) {
+    try {
+      final probe = engine.openDocument(json);
+      final id = probe.document['id'] as String;
+      engine.saveDesign(probe.toJson());
+      probe.dispose();
+      openDesign(id);
+      return null;
+    } on Object catch (e) {
+      return 'Not a valid Chameleon design: $e';
+    }
+  }
 }

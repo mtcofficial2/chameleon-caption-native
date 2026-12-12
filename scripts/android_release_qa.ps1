@@ -5,7 +5,7 @@ $adb = Join-Path $env:LOCALAPPDATA 'Android\Sdk\platform-tools\adb.exe'
 $pkg = 'com.chameleon.chameleon_studio'
 $shots = Join-Path $Root 'qa-shots'
 New-Item -ItemType Directory -Force $shots | Out-Null
-Get-ChildItem $shots -Filter *.png | Remove-Item -Force
+Get-ChildItem $shots -Include *.png,*.mp4 -Recurse | Remove-Item -Force
 & $adb start-server 2>&1 | Out-Null
 "PHONE=$((& $adb shell getprop ro.product.model).Trim()) SERIAL=$((& $adb get-serialno).Trim())"
 $env:PATH = 'C:\src\flutter\bin;' + $env:PATH
@@ -72,7 +72,7 @@ function Finish {
   $rend = @($log | Select-String -Pattern 'render=([\d\.]+)ms' | ForEach-Object { [double]$_.Matches[0].Groups[1].Value })
   if ($vals.Count) { $q = $vals | Sort-Object; "PREVIEW_N=$($vals.Count) EDIT_TO_FRAME_MEDIAN=$($q[[int]($q.Count/2)]) P90=$($q[[int]($q.Count*0.9)]) MAX=$($q[-1])" }
   if ($rend.Count) { $r = $rend | Sort-Object; "RENDER_MEDIAN=$($r[[int]($r.Count/2)]) P90=$($r[[int]($r.Count*0.9)])" }
-  $log | Select-String -Pattern 'CC_EXPORT|fonts loaded|Could not|Export failed|player error' | ForEach-Object { $_.Line }
+  $log | Select-String -Pattern 'CC_EXPORT|fonts loaded|Could not|Export failed|player error|ChameleonVideo|ChameleonExport' | ForEach-Object { $_.Line }
   $log | Select-String -Pattern 'FATAL|E/flutter|Unhandled Exception|SIGSEGV|E/AndroidRuntime' | Select-Object -Last 15 | ForEach-Object { $_.Line }
   "ERROR_LINES=$(@($log | Select-String -Pattern 'FATAL EXCEPTION|Unhandled Exception|SIGSEGV').Count)"
 }
@@ -144,6 +144,16 @@ Start-Sleep -Seconds 2
 Shot 'p14-video-inspector'
 Tap '^Done' | Out-String
 Start-Sleep -Seconds 1
+Tap '^Export' | Out-String
+Start-Sleep -Seconds 2
+Shot 'p14b-video-exporting'
+$done = $false
+for ($i = 0; $i -lt 60 -and -not $done; $i++) { Start-Sleep -Seconds 2; if (& $adb logcat -d -s flutter:I | Select-String 'CC_EXPORT_MP4') { $done = $true } }
+Start-Sleep -Seconds 1
+Shot 'p14c-video-exported'
+"MP4_LOG=$((& $adb logcat -d | Select-String 'CC_EXPORT_MP4|ChameleonExport' | ForEach-Object { $_.Line }) -join ' || ')"
+$newest = (& $adb shell 'ls -t /sdcard/Movies/Chameleon/ 2>/dev/null | head -1').Trim()
+if ($newest) { & $adb pull "/sdcard/Movies/Chameleon/$newest" (Join-Path $shots 'export.mp4') 2>&1 | Out-Null; "MP4_PULLED=$newest" } else { 'MP4_PULLED=none' }
 Tap '^Back' | Out-String
 Start-Sleep -Seconds 1
 Tap '^Designs' | Out-String

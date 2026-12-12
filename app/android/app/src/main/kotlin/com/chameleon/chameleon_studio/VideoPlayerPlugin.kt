@@ -1,12 +1,13 @@
 package com.chameleon.chameleon_studio
 
 import android.graphics.Bitmap
+import android.media.AudioAttributes
 import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.view.Surface
+import android.util.Log
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.view.TextureRegistry
@@ -14,10 +15,10 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.Executors
 
-/** Native clip playback into a Flutter Texture (MediaPlayer -> SurfaceTexture), with sound,
- *  plus filmstrip thumbnails for the trim bar. The C++ caption overlay is drawn above it. */
+/** Native clip playback into a Flutter texture with sound. Uses SurfaceProducer, which works with
+ *  Impeller (the old SurfaceTexture entry shows nothing under Impeller/Vulkan). */
 class VideoPlayerPlugin : FlutterPlugin {
-    private class Player(val entry: TextureRegistry.SurfaceTextureEntry, val surface: Surface, val mp: MediaPlayer)
+    private class Player(val producer: TextureRegistry.SurfaceProducer, val mp: MediaPlayer)
     private var registry: TextureRegistry? = null
     private var channel: MethodChannel? = null
     private val players = HashMap<Long, Player>()
@@ -32,20 +33,25 @@ class VideoPlayerPlugin : FlutterPlugin {
             ch.setMethodCallHandler { call, result ->
                 val id = (call.argument<Number>("id") ?: -1).toLong()
                 val p = players[id]
-                when (call.method) {
-                    "create" -> create(call.argument<String>("path")!!, result)
-                    "play" -> { p?.mp?.start(); result.success(null) }
-                    "pause" -> { if (p?.mp?.isPlaying == true) p.mp.pause(); result.success(null) }
-                    "seek" -> {
-                        val ms = (call.argument<Number>("ms") ?: 0).toLong()
-                        if (p != null) { if (Build.VERSION.SDK_INT >= 26) p.mp.seekTo(ms, MediaPlayer.SEEK_CLOSEST) else p.mp.seekTo(ms.toInt()) }
-                        result.success(null)
+                try {
+                    when (call.method) {
+                        "create" -> create(call.argument<String>("path")!!, result)
+                        "play" -> { p?.mp?.start(); result.success(null) }
+                        "pause" -> { if (p?.mp?.isPlaying == true) p.mp.pause(); result.success(null) }
+                        "seek" -> {
+                            val ms = (call.argument<Number>("ms") ?: 0).toLong()
+                            if (p != null) { if (Build.VERSION.SDK_INT >= 26) p.mp.seekTo(ms, MediaPlayer.SEEK_CLOSEST) else p.mp.seekTo(ms.toInt()) }
+                            result.success(null)
+                        }
+                        "volume" -> { val v = (call.argument<Number>("v") ?: 1).toFloat(); p?.mp?.setVolume(v, v); result.success(null) }
+                        "state" -> result.success(if (p == null) null else mapOf("pos" to p.mp.currentPosition, "playing" to p.mp.isPlaying))
+                        "dispose" -> { dispose(id); result.success(null) }
+                        "thumbs" -> thumbs(call.argument<String>("path")!!, (call.argument<Number>("count") ?: 8).toInt(), result)
+                        else -> result.notImplemented()
                     }
-                    "volume" -> { val v = (call.argument<Number>("v") ?: 1).toFloat(); p?.mp?.setVolume(v, v); result.success(null) }
-                    "state" -> result.success(if (p == null) null else mapOf("pos" to p.mp.currentPosition, "playing" to p.mp.isPlaying))
-                    "dispose" -> { dispose(id); result.success(null) }
-                    "thumbs" -> thumbs(call.argument<String>("path")!!, (call.argument<Number>("count") ?: 8).toInt(), result)
-                    else -> result.notImplemented()
+                } catch (e: Exception) {
+                    Log.e(TAG, "video call " + call.method + " failed", e)
+                    result.error("video", e.message, null)
                 }
             }
         }
@@ -53,23 +59,44 @@ class VideoPlayerPlugin : FlutterPlugin {
 
     private fun create(path: String, result: MethodChannel.Result) {
         val reg = registry ?: return result.error("video", "no texture registry", null)
-        val entry = reg.createSurfaceTexture()
-        val surface = Surface(entry.surfaceTexture())
+        var rotation = 0
+        runCatching {
+            val mmr = MediaMetadataRetriever()
+            mmr.setDataSource(path)
+            rotation = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+            mmr.release()
+        }
+        val producer = reg.createSurfaceProducer()
         val mp = MediaPlayer()
+        var answered = false
         try {
+            mp.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MOVIE).build())
             mp.setDataSource(path)
-            mp.setSurface(surface)
-            mp.isLooping = false
+            producer.setCallback(object : TextureRegistry.SurfaceProducer.Callback {
+                override fun onSurfaceAvailable() { runCatching { mp.setSurface(producer.surface) } }
+                override fun onSurfaceCleanup() { runCatching { mp.setSurface(null) } }
+            })
+            mp.setOnVideoSizeChangedListener { _, w, h -> if (w > 0 && h > 0) producer.setSize(w, h) }
             mp.setOnPreparedListener {
-                entry.surfaceTexture().setDefaultBufferSize(it.videoWidth.coerceAtLeast(1), it.videoHeight.coerceAtLeast(1))
-                players[entry.id()] = Player(entry, surface, mp)
+                val w = it.videoWidth.coerceAtLeast(1); val h = it.videoHeight.coerceAtLeast(1)
+                producer.setSize(w, h)
+                mp.setSurface(producer.surface)
+                players[producer.id()] = Player(producer, mp)
                 it.seekTo(1)
-                result.success(mapOf("id" to entry.id(), "width" to it.videoWidth, "height" to it.videoHeight, "durationMs" to it.duration))
+                Log.i(TAG, "prepared " + w + "x" + h + " rot=" + rotation + " dur=" + it.duration + " cropRot=" + producer.handlesCropAndRotation())
+                answered = true
+                result.success(mapOf("id" to producer.id(), "width" to w, "height" to h, "durationMs" to it.duration,
+                    "rotation" to rotation, "handlesRotation" to producer.handlesCropAndRotation()))
             }
-            mp.setOnErrorListener { _, what, extra -> main.post { runCatching { result.error("video", "player error $what/$extra", null) } }; true }
+            mp.setOnErrorListener { _, what, extra ->
+                Log.e(TAG, "MediaPlayer error " + what + "/" + extra + " for " + path)
+                if (!answered) { answered = true; main.post { runCatching { result.error("video", "player error $what/$extra", null) } } }
+                true
+            }
             mp.prepareAsync()
         } catch (e: Exception) {
-            mp.release(); surface.release(); entry.release()
+            Log.e(TAG, "create failed", e)
+            mp.release(); producer.release()
             result.error("video", e.message, null)
         }
     }
@@ -90,18 +117,20 @@ class VideoPlayerPlugin : FlutterPlugin {
                         out.add(f.absolutePath)
                     }
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) { Log.w(TAG, "thumbs failed", e)
             } finally { mmr.release() }
             main.post { result.success(out) }
         }
     }
 
     private fun dispose(id: Long) {
-        players.remove(id)?.let { runCatching { it.mp.stop() }; it.mp.release(); it.surface.release(); it.entry.release() }
+        players.remove(id)?.let { runCatching { it.mp.stop() }; it.mp.release(); it.producer.release() }
     }
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         players.keys.toList().forEach { dispose(it) }
         channel?.setMethodCallHandler(null)
     }
+
+    companion object { private const val TAG = "ChameleonVideo" }
 }

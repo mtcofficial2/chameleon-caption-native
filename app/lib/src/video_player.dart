@@ -2,7 +2,13 @@ import 'package:flutter/services.dart';
 
 /// Native MediaPlayer rendering into a Flutter Texture (VideoPlayerPlugin.kt).
 class NativeVideo {
-  NativeVideo._(this.id, this.width, this.height, this.duration);
+  NativeVideo._(this.id, this.width, this.height, this.duration, this.rotation, this.handlesRotation);
+  final int rotation;
+  final bool handlesRotation;
+  /// Quarter turns Flutter must apply (SurfaceProducer backed by ImageReader drops the transform).
+  int get quarterTurns => handlesRotation ? 0 : (rotation ~/ 90) % 4;
+  double get displayWidth => (quarterTurns.isOdd ? height : width).toDouble();
+  double get displayHeight => (quarterTurns.isOdd ? width : height).toDouble();
   static const _ch = MethodChannel('chameleon/video');
   final int id;
   final int width;
@@ -11,7 +17,7 @@ class NativeVideo {
 
   static Future<NativeVideo> open(String path) async {
     final m = (await _ch.invokeMethod<Map>('create', {'path': path}))!.cast<String, dynamic>();
-    return NativeVideo._((m['id'] as num).toInt(), (m['width'] as num).toInt(), (m['height'] as num).toInt(), (m['durationMs'] as num).toDouble() / 1000);
+    return NativeVideo._((m['id'] as num).toInt(), (m['width'] as num).toInt(), (m['height'] as num).toInt(), (m['durationMs'] as num).toDouble() / 1000, (m['rotation'] as num?)?.toInt() ?? 0, m['handlesRotation'] == true);
   }
 
   static Future<List<String>> thumbs(String path, int count) async =>

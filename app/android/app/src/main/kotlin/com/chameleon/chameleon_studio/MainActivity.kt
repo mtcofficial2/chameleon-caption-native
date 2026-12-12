@@ -23,6 +23,10 @@ import java.util.concurrent.Executors
  *  poster frames, and saving PNG exports into Pictures/Chameleon via MediaStore. */
 class MainActivity : FlutterActivity() {
     private var pending: MethodChannel.Result? = null
+    private var pendingJson: MethodChannel.Result? = null
+    @Volatile private var exportCancel = false
+    private var exportBusy = false
+    private val exportIo = Executors.newSingleThreadExecutor()
     private var pendingKind = "image"
     private val io = Executors.newSingleThreadExecutor()
 
@@ -30,7 +34,8 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         flutterEngine.plugins.add(ChameleonTexturePlugin())
         flutterEngine.plugins.add(VideoPlayerPlugin())
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "chameleon/media").setMethodCallHandler { call, result ->
+        val mediaChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "chameleon/media")
+        mediaChannel.setMethodCallHandler { call, result ->
             when (call.method) {
                 "pickImage" -> pick("image", result)
                 "pickVideo" -> pick("video", result)
@@ -42,6 +47,44 @@ class MainActivity : FlutterActivity() {
                     val r = runCatching { savePng(call.argument<String>("path")!!, call.argument<String>("name")!!) }
                     runOnUiThread { r.fold({ result.success(it) }, { result.error("save", it.message, null) }) }
                 }
+                "pickJson" -> {
+                    if (pendingJson != null) { result.error("busy", "picker already open", null) } else {
+                        pendingJson = result
+                        startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply { addCategory(Intent.CATEGORY_OPENABLE); type = "*/*"
+                            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/json", "application/octet-stream", "text/plain")) }, REQ_JSON)
+                    }
+                }
+                "cancelExport" -> { exportCancel = true; result.success(null) }
+                "exportVideo" -> {
+                    if (exportBusy) { result.error("busy", "an export is already running", null) } else {
+                        exportBusy = true; exportCancel = false
+                        val a = call.arguments as Map<*, *>
+                        exportIo.execute {
+                            val out = File(cacheDir, stamp("export", ".mp4"))
+                            var last = -1
+                            val r = runCatching {
+                                val info = VideoExporter(
+                                    src = a["src"] as String, overlayPng = a["overlay"] as String?, outPath = out.absolutePath,
+                                    outW = (a["width"] as Number).toInt(), outH = (a["height"] as Number).toInt(),
+                                    fitCover = a["fit"] != "contain", focusX = ((a["focusX"] as Number?) ?: 0.5).toFloat(), focusY = ((a["focusY"] as Number?) ?: 0.5).toFloat(),
+                                    trimStart = (a["trimStart"] as Number).toDouble(), trimEnd = (a["trimEnd"] as Number).toDouble(), withAudio = a["audio"] != false,
+                                    progress = { p -> val pc = (p * 100).toInt(); if (pc != last) { last = pc; runOnUiThread { mediaChannel.invokeMethod("exportProgress", p) } } },
+                                    cancelled = { exportCancel },
+                                ).run()
+                                val name = "chameleon_" + System.currentTimeMillis() + ".mp4"
+                                val saved = saveVideo(out, name)
+                                info + mapOf("saved" to saved, "bytes" to out.length(), "cachePath" to out.absolutePath)
+                            }
+                            runOnUiThread {
+                                exportBusy = false
+                                r.fold({ result.success(it) }, { e ->
+                                    out.delete()
+                                    if (e is VideoExporter.Cancelled) result.error("cancelled", "Export cancelled", null) else result.error("export", e.message ?: e.toString(), null)
+                                })
+                            }
+                        }
+                    }
+                }
                 "saveJson" -> io.execute {
                     val r = runCatching { saveJson(call.argument<String>("json")!!, call.argument<String>("name")!!) }
                     runOnUiThread { r.fold({ result.success(it) }, { result.error("save", it.message, null) }) }
@@ -49,6 +92,21 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+    }
+
+    private fun saveVideo(file: File, name: String): String {
+        val values = ContentValues().apply {
+            put(MediaStore.Video.Media.DISPLAY_NAME, name)
+            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+            if (Build.VERSION.SDK_INT >= 29) {
+                put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/Chameleon")
+                put(MediaStore.Video.Media.IS_PENDING, 1)
+            }
+        }
+        val uri = contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: throw IllegalStateException("MediaStore refused the video")
+        contentResolver.openOutputStream(uri)!!.use { out -> file.inputStream().use { it.copyTo(out) } }
+        if (Build.VERSION.SDK_INT >= 29) { values.clear(); values.put(MediaStore.Video.Media.IS_PENDING, 0); contentResolver.update(uri, values, null, null) }
+        return "Movies/Chameleon/" + name
     }
 
     private fun saveJson(json: String, name: String): String {
@@ -80,6 +138,17 @@ class MainActivity : FlutterActivity() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_JSON) {
+            val res = pendingJson ?: return
+            pendingJson = null
+            val u = data?.data
+            if (resultCode != Activity.RESULT_OK || u == null) { res.success(null); return }
+            io.execute {
+                val r = runCatching { contentResolver.openInputStream(u)!!.use { it.readBytes().toString(Charsets.UTF_8) } }
+                runOnUiThread { r.fold({ res.success(it) }, { res.error("import", it.message, null) }) }
+            }
+            return
+        }
         if (requestCode != REQ_PICK) return
         val result = pending ?: return
         pending = null
@@ -163,5 +232,5 @@ class MainActivity : FlutterActivity() {
         return "Pictures/Chameleon/" + name
     }
 
-    companion object { private const val REQ_PICK = 4107 }
+    companion object { private const val REQ_PICK = 4107; private const val REQ_JSON = 4108 }
 }

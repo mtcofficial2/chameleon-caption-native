@@ -44,3 +44,18 @@ TEST(Layout, VideoCaptionClampedInsideFrame) {
   auto L = computeLayout(validateDesign(v).doc, defaultShaper());
   EXPECT_LE(L.cardY + L.cardH, L.frameH + 0.01f);
 }
+
+TEST(Layout, TypographyControlsWeightLeadingAlign) {
+  Json d = validateDesign(Json::parse(kWebCaptionCard)).doc;
+  d["blocks"][1]["text"] = "Kampala floods ease as rains stop across the city tonight";
+  d["blocks"][1]["font"]["leading"] = 1.0;
+  auto tight = computeLayout(d, defaultShaper());
+  d["blocks"][1]["font"]["leading"] = 1.5;
+  d["blocks"][1]["font"]["weight"] = 800;
+  d["blocks"][1]["align"] = "right";
+  auto loose = computeLayout(d, defaultShaper());
+  EXPECT_GT(loose.blocks[1].lineHeight, tight.blocks[1].lineHeight * 1.3f);
+  EXPECT_GE(loose.blocks[1].h, tight.blocks[1].h);
+  EXPECT_EQ(loose.blocks[1].weight, 800);
+  EXPECT_EQ(loose.blocks[1].align, "right");
+}

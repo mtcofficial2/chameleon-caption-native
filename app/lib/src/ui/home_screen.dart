@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../app_state.dart';
 import '../engine/engine.dart';
+import '../media.dart';
 import 'theme.dart';
 
 /// Port of the web app's src/routes/+page.svelte: "Create a post", two hero format cards,
@@ -78,6 +79,26 @@ class _HomeScreenState extends State<HomeScreen> {
       children: [
         Text(designs ? 'Designs' : 'Chameleon Studio', style: t.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
         const SizedBox(height: 16),
+        if (designs)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: FilledButton.tonalIcon(
+              key: const ValueKey('import-design'),
+              icon: const Icon(Icons.file_open_outlined),
+              label: const Text('Import design (.chameleon.json)'),
+              onPressed: () async {
+                final messenger = ScaffoldMessenger.of(context);
+                try {
+                  final json = await MediaService.pickJson();
+                  if (json == null) return;
+                  final err = state.importDesign(json);
+                  if (err != null) messenger.showSnackBar(SnackBar(content: Text(err)));
+                } on Object catch (e) {
+                  messenger.showSnackBar(SnackBar(content: Text('Could not open: $e')));
+                }
+              },
+            ),
+          ),
         if (!designs)
           for (final k in [DesignKind.photoGraphic, DesignKind.video, DesignKind.captionCard])
             Padding(

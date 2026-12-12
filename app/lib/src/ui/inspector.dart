@@ -218,6 +218,22 @@ class _InspectorState extends State<Inspector> {
                   ),
                 ),
             ]),
+            if (head != null) ...[
+              field('Headline alignment', SegmentedButton<String>(
+                segments: const [
+                  ButtonSegment(value: 'left', icon: Icon(Icons.format_align_left)),
+                  ButtonSegment(value: 'center', icon: Icon(Icons.format_align_center)),
+                  ButtonSegment(value: 'right', icon: Icon(Icons.format_align_right)),
+                ],
+                selected: {head['align'] as String? ?? 'left'},
+                onSelectionChanged: (v) => put('/blocks/${idx('headline')}/align', v.first),
+              )),
+              field('Headline weight', Wrap(spacing: 6, runSpacing: 6, children: [
+                for (final wgt in const [400, 500, 600, 700, 800])
+                  ChoiceChip(label: Text('$wgt'), selected: head['font']['weight'] == wgt, onSelected: (_) => put('/blocks/${idx('headline')}/font/weight', wgt)),
+              ])),
+              slider('Headline line height', (((head['font']['leading'] as num?) ?? 1.16).toDouble() * 100), 90, 160, '%', (p) => put('/blocks/${idx('headline')}/font/leading', p / 100)),
+            ],
             slider('Caption size', scaleOf('captionScale') * 100, 45, 125, '%', (p) => put('/overlay/captionScale', p / 100)),
             slider('Publisher size', scaleOf('publisherScale') * 100, 50, 130, '%', (p) => put('/overlay/publisherScale', p / 100)),
             slider('Headline size', scaleOf('headlineScale') * 100, 50, 130, '%', (p) => put('/overlay/headlineScale', p / 100)),
@@ -342,6 +358,22 @@ class _InspectorState extends State<Inspector> {
             ]),
           Wrap(spacing: 8, runSpacing: 8, children: [
             OutlinedButton(onPressed: () => setText('headline', ''), child: const Text('Clear headline')),
+            OutlinedButton(
+              onPressed: () async {
+                final messenger = ScaffoldMessenger.of(context);
+                final nav = Navigator.of(context);
+                final json = await MediaService.pickJson();
+                if (json == null) return;
+                final err = widget.state.importDesign(json);
+                if (err != null) {
+                  messenger.showSnackBar(SnackBar(content: Text(err)));
+                } else {
+                  nav.pop();
+                  messenger.showSnackBar(const SnackBar(content: Text('Design imported')));
+                }
+              },
+              child: const Text('Open design'),
+            ),
             OutlinedButton(
               onPressed: () async {
                 final messenger = ScaffoldMessenger.of(context);

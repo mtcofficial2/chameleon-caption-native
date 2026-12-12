@@ -358,7 +358,11 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
                 ClipRect(
                   child: FittedBox(
                     fit: bg['fit'] == 'contain' ? BoxFit.contain : BoxFit.cover,
-                    child: SizedBox(width: v.width.toDouble().clamp(1, 8000), height: v.height.toDouble().clamp(1, 8000), child: Texture(textureId: v.id)),
+                    child: SizedBox(
+                      width: v.displayWidth.clamp(1, 8000),
+                      height: v.displayHeight.clamp(1, 8000),
+                      child: RotatedBox(quarterTurns: v.quarterTurns, child: SizedBox(width: v.width.toDouble(), height: v.height.toDouble(), child: Texture(textureId: v.id))),
+                    ),
                   ),
                 ),
               if (_frame != null)
@@ -599,9 +603,81 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     }
   }
 
+  /// Hardware MP4 export: the C++ core renders the caption + frame chrome once (transparent where the
+  /// clip shows), then VideoExporter.kt decodes, composites in GLES and encodes with MediaCodec.
+  Future<void> _exportVideo(EditorSession ss) async {
+    final clip = widget.state.engine.getPref('clip:${ss.document['id']}');
+    if (_video == null || clip is! String) {
+      _flash('Choose a video first (Media).');
+      return;
+    }
+    if (_playing) await _togglePlay();
+    if (!mounted) return;
+    setState(() => _busy = true);
+    final navigator = Navigator.of(context);
+    var dialogOpen = true;
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Exporting MP4'),
+        content: ValueListenableBuilder<double>(
+          valueListenable: MediaService.exportProgress,
+          builder: (_, p, child) => Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            LinearProgressIndicator(value: p),
+            const SizedBox(height: 8),
+            Text('${(p * 100).round()}% · encoding on this phone'),
+          ]),
+        ),
+        actions: [TextButton(onPressed: MediaService.cancelExport, child: const Text('Cancel'))],
+      ),
+    ).whenComplete(() => dialogOpen = false);
+    try {
+      widget.state.saveCurrent();
+      final doc = ss.document;
+      final layout = ss.layout();
+      final fw = (layout['frame']['width'] as num).toDouble(), fh = (layout['frame']['height'] as num).toDouble();
+      final quality = (doc['video']?['exportQuality'] ?? '1080') == '720' ? 720.0 : 1080.0;
+      final scale = quality / math.min(fw, fh);
+      int even(double x) => (x.round() ~/ 2) * 2;
+      final dir = await getTemporaryDirectory();
+      final overlay = '${dir.path}/overlay_${DateTime.now().millisecondsSinceEpoch}.png';
+      final err = await ss.exportPng(overlay);
+      if (err != null) throw StateError(err);
+      final (start, end) = _trim(ss);
+      final bg = doc['canvas']['background'] as Map<String, dynamic>;
+      final sw = Stopwatch()..start();
+      final r = await MediaService.exportVideo({
+        'src': clip,
+        'overlay': overlay,
+        'width': even(fw * scale),
+        'height': even(fh * scale),
+        'fit': bg['fit'] ?? 'cover',
+        'focusX': (bg['focus']?['x'] as num?)?.toDouble() ?? 0.5,
+        'focusY': (bg['focus']?['y'] as num?)?.toDouble() ?? 0.5,
+        'trimStart': start,
+        'trimEnd': math.min(end, start + maxExportSeconds),
+        'audio': true,
+      });
+      debugPrint('[chameleon] CC_EXPORT_MP4 $r in ${sw.elapsedMilliseconds} ms');
+      if (dialogOpen) navigator.pop();
+      final mb = ((r['bytes'] as num) / (1024 * 1024)).toStringAsFixed(1);
+      _flash('Saved to ${r['saved']} ($mb MB, ${((r['durationMs'] as num) / 1000).toStringAsFixed(1)} s)');
+    } on PlatformException catch (e) {
+      if (dialogOpen) navigator.pop();
+      debugPrint('[chameleon] CC_EXPORT_MP4 failed ${e.code} ${e.message}');
+      _flash(e.code == 'cancelled' ? 'Export cancelled' : 'Export failed: ${e.message}');
+    } on Object catch (e) {
+      if (dialogOpen) navigator.pop();
+      _flash('Export failed: $e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _export(EditorSession ss, DesignKind kind) async {
     if (kind == DesignKind.video) {
-      _flash('MP4 export needs the on-device video encoder (FFmpeg for Android), which is not in this build yet. Your edit and trim are saved.');
+      await _exportVideo(ss);
       return;
     }
     setState(() => _busy = true);
