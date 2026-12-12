@@ -1,7 +1,13 @@
 package com.chameleon.chameleon_studio
 
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.SurfaceTexture
+import android.graphics.Typeface
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaExtractor
@@ -19,21 +25,35 @@ import android.opengl.GLES20
 import android.opengl.GLUtils
 import android.os.Handler
 import android.os.HandlerThread
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
 import android.util.Log
 import android.view.Surface
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
+import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.roundToLong
+
+/** One piece of the edit: [startUs, endUs] of a source clip. */
+data class Segment(val path: String, val startUs: Long, val endUs: Long)
+data class Cue(val startMs: Long, val endMs: Long, val text: String)
 
 /**
- * Hardware MP4 export: MediaExtractor -> MediaCodec H.264 decoder -> SurfaceTexture (OES) ->
- * GLES2 composite (video fitted cover/contain with rotation, then the C++ caption/chrome overlay
- * PNG alpha-blended on top) -> encoder input Surface -> MediaCodec H.264 encoder -> MediaMuxer,
- * plus the source AAC track remuxed for [trimStart, trimEnd] with shifted timestamps.
+ * Hardware MP4 export: for each ordered segment, MediaExtractor -> MediaCodec decoder -> SurfaceTexture (OES) ->
+ * GLES2 composite (video fitted cover/contain with rotation, C++ caption overlay on top, optionally split into
+ * base / animated card / top layers, plus the active timed subtitle) -> one H.264 encoder -> MediaMuxer.
+ * Audio: untouched single clips keep the AAC passthrough; volume / fades / speed / music / multi-clip are decoded
+ * to PCM, mixed in Kotlin (44.1 kHz stereo, soft limiter) and re-encoded to AAC.
  */
 class VideoExporter(
-    private val src: String,
+    private val segments: List<Segment>,
     private val overlayPng: String?,
     private val outPath: String,
     outW: Int,
@@ -41,18 +61,28 @@ class VideoExporter(
     private val fitCover: Boolean,
     private val focusX: Float,
     private val focusY: Float,
-    trimStart: Double,
-    trimEnd: Double,
     private val withAudio: Boolean,
     private val progress: (Double) -> Unit,
     private val cancelled: () -> Boolean,
-    /** Target H.264 bitrate in bits/s from the export preset (0 = automatic). */
     private val bitrate: Int = 0,
+    private val speed: Double = 1.0,
+    private val clipVolume: Double = 1.0,
+    private val fadeInSec: Double = 0.0,
+    private val fadeOutSec: Double = 0.0,
+    private val bgAudio: String? = null,
+    private val bgVolume: Double = 0.25,
+    /** Raw premultiplied RGBA layers (base, card, top) + size, used for the card entrance animation. */
+    private val layers: List<String>? = null,
+    private val layerW: Int = 0,
+    private val layerH: Int = 0,
+    private val animation: String = "none",
+    private val cues: List<Cue> = emptyList(),
+    private val subStyle: String = "boxed",
+    private val subSize: Double = 1.0,
+    private val subY: Double = 0.82,
 ) {
     private val w = outW and 1.inv()
     private val h = outH and 1.inv()
-    private val startUs = (trimStart * 1_000_000).toLong()
-    private val endUs = (trimEnd * 1_000_000).toLong()
 
     private var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
     private var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
@@ -62,29 +92,47 @@ class VideoExporter(
     private var blurProgram = 0
     private var oesTex = 0
     private var overlayTex = 0
+    private val layerTex = IntArray(3)
+    private var subTex = 0
+    private var subCue: Cue? = null
+    private var subVisible = false
     private val frameLock = Object()
     private var frameAvailable = false
 
     class Cancelled : Exception("cancelled")
 
+    private val passthrough: Boolean get() = segments.size == 1 && speed == 1.0 && abs(clipVolume - 1.0) < 1e-6 && fadeInSec <= 0 && fadeOutSec <= 0 && bgAudio.isNullOrEmpty()
+
+    private fun rotationOf(path: String): Int = runCatching {
+        val m = MediaMetadataRetriever(); m.setDataSource(path)
+        val r = m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+        m.release(); r
+    }.getOrDefault(0)
+
     fun run(): Map<String, Any> {
-        val rotation = runCatching {
-            val m = MediaMetadataRetriever(); m.setDataSource(src)
-            val r = m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
-            m.release(); r
-        }.getOrDefault(0)
-        val vEx = MediaExtractor().apply { setDataSource(src) }
-        val vTrack = (0 until vEx.trackCount).firstOrNull { vEx.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true }
-            ?: throw IllegalStateException("No video track in this clip")
-        vEx.selectTrack(vTrack)
-        val inFormat = vEx.getTrackFormat(vTrack)
-        val srcW = inFormat.getInteger(MediaFormat.KEY_WIDTH)
-        val srcH = inFormat.getInteger(MediaFormat.KEY_HEIGHT)
+        if (segments.isEmpty()) throw IllegalStateException("Choose a video first")
+        val totalOutUs = segments.sumOf { ((it.endUs - it.startUs) / speed).roundToLong() }.coerceAtLeast(1)
+
+        // ---- audio first (encoded packets kept in memory: <= 3 min of AAC is a few MB)
+        var audioFormat: MediaFormat? = null
+        var passEx: MediaExtractor? = null
+        var packets: List<AudioMixer.Packet> = emptyList()
+        if (withAudio) {
+            if (passthrough) {
+                val ex = MediaExtractor().apply { setDataSource(segments[0].path) }
+                val at = (0 until ex.trackCount).firstOrNull { ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/mp4a") == true }
+                if (at != null) { ex.selectTrack(at); passEx = ex; audioFormat = ex.getTrackFormat(at) } else ex.release()
+            } else {
+                val r = AudioMixer(segments, speed, clipVolume, fadeInSec, fadeOutSec, bgAudio, bgVolume, cancelled) { p -> progress(p * 0.15) }.run()
+                if (r != null) { audioFormat = r.first; packets = r.second }
+            }
+        }
+        val vBase = if (withAudio && !passthrough) 0.15 else 0.0
 
         val outFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, if (bitrate > 0) bitrate.coerceIn(300_000, 20_000_000) else if (w * h >= 1080 * 1080) 10_000_000 else 6_000_000)
-            if (bitrate > 0 && android.os.Build.VERSION.SDK_INT >= 21) setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
+            if (bitrate > 0) setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
             setInteger(MediaFormat.KEY_FRAME_RATE, 30)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
         }
@@ -99,20 +147,6 @@ class VideoExporter(
         val st = SurfaceTexture(oesTex)
         st.setOnFrameAvailableListener({ synchronized(frameLock) { frameAvailable = true; frameLock.notifyAll() } }, Handler(glThread.looper))
         val decSurface = Surface(st)
-        val decoder = MediaCodec.createDecoderByType(inFormat.getString(MediaFormat.KEY_MIME)!!)
-        // We apply rotation ourselves in the GL pass, so stop the codec from rotating the surface output.
-        if (android.os.Build.VERSION.SDK_INT >= 23) inFormat.setInteger(MediaFormat.KEY_ROTATION, 0)
-        decoder.configure(inFormat, decSurface, null, 0)
-        decoder.start()
-
-        // Audio track (optional)
-        var aEx: MediaExtractor? = null
-        var aTrackFormat: MediaFormat? = null
-        if (withAudio) {
-            val ex = MediaExtractor().apply { setDataSource(src) }
-            val at = (0 until ex.trackCount).firstOrNull { ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/mp4a") == true }
-            if (at != null) { ex.selectTrack(at); aEx = ex; aTrackFormat = ex.getTrackFormat(at) } else ex.release()
-        }
 
         val muxer = MediaMuxer(outPath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
         var muxVideo = -1
@@ -120,98 +154,133 @@ class VideoExporter(
         var muxStarted = false
         val info = MediaCodec.BufferInfo()
         val st16 = FloatArray(16)
-        var inputDone = false
-        var decodeDone = false
-        var encodeDone = false
         var frames = 0
-        val spanUs = (endUs - startUs).coerceAtLeast(1)
-        vEx.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
-        try {
-            while (!encodeDone) {
-                if (cancelled()) throw Cancelled()
-                if (!inputDone) {
-                    val ix = decoder.dequeueInputBuffer(10_000)
-                    if (ix >= 0) {
-                        val buf = decoder.getInputBuffer(ix)!!
-                        val n = vEx.readSampleData(buf, 0)
-                        if (n < 0 || vEx.sampleTime > endUs) {
-                            decoder.queueInputBuffer(ix, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM); inputDone = true
-                        } else { decoder.queueInputBuffer(ix, 0, n, vEx.sampleTime, 0); vEx.advance() }
-                    }
+        var lastOutUs = -1L
+        var offsetUs = 0L
+
+        fun drain(endOfStream: Boolean) {
+            while (true) {
+                val ex = encoder.dequeueOutputBuffer(info, if (endOfStream) 10_000 else 0)
+                if (ex == MediaCodec.INFO_TRY_AGAIN_LATER) { if (endOfStream) continue else break }
+                if (ex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    muxVideo = muxer.addTrack(encoder.outputFormat)
+                    val af = audioFormat
+                    if (af != null) muxAudio = muxer.addTrack(af)
+                    muxer.start(); muxStarted = true
+                    continue
                 }
-                if (!decodeDone) {
-                    val ox = decoder.dequeueOutputBuffer(info, 10_000)
-                    if (ox >= 0) {
-                        val eos = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
-                        val pts = info.presentationTimeUs
-                        val keep = info.size > 0 && pts >= startUs && pts <= endUs
-                        decoder.releaseOutputBuffer(ox, keep)
-                        if (keep) {
-                            synchronized(frameLock) {
-                                val t0 = System.currentTimeMillis()
-                                while (!frameAvailable) { frameLock.wait(500); if (System.currentTimeMillis() - t0 > 2500) throw IllegalStateException("decoder frame timeout") }
-                                frameAvailable = false
-                            }
-                            st.updateTexImage()
-                            st.getTransformMatrix(st16)
-                            drawFrame(st16, srcW, srcH, rotation)
-                            EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, (pts - startUs) * 1000)
-                            EGL14.eglSwapBuffers(eglDisplay, eglSurface)
-                            frames++
-                            progress(((pts - startUs).toDouble() / spanUs).coerceIn(0.0, 0.97))
-                        }
-                        if (eos) { encoder.signalEndOfInputStream(); decodeDone = true }
-                    }
-                }
-                // drain encoder
-                while (true) {
-                    val ex = encoder.dequeueOutputBuffer(info, if (decodeDone) 10_000 else 0)
-                    if (ex == MediaCodec.INFO_TRY_AGAIN_LATER) break
-                    if (ex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                        muxVideo = muxer.addTrack(encoder.outputFormat)
-                        if (aTrackFormat != null) muxAudio = muxer.addTrack(aTrackFormat)
-                        if (rotation == 0) { /* frames are already upright: the GL pass applied rotation */ }
-                        muxer.start(); muxStarted = true
-                        continue
-                    }
-                    if (ex < 0) continue
-                    val out = encoder.getOutputBuffer(ex)!!
-                    if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) info.size = 0
-                    if (info.size > 0 && muxStarted) { out.position(info.offset); out.limit(info.offset + info.size); muxer.writeSampleData(muxVideo, out, info) }
-                    encoder.releaseOutputBuffer(ex, false)
-                    if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) { encodeDone = true; break }
-                }
+                if (ex < 0) continue
+                val out = encoder.getOutputBuffer(ex)!!
+                if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) info.size = 0
+                if (info.size > 0 && muxStarted) { out.position(info.offset); out.limit(info.offset + info.size); muxer.writeSampleData(muxVideo, out, info) }
+                encoder.releaseOutputBuffer(ex, false)
+                if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) return
             }
-            // audio remux with shifted timestamps
-            val ae = aEx
-            if (ae != null && muxAudio >= 0) {
-                ae.seekTo(startUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+        }
+
+        try {
+            for (seg in segments) {
+                if (cancelled()) throw Cancelled()
+                val rotation = rotationOf(seg.path)
+                val vEx = MediaExtractor().apply { setDataSource(seg.path) }
+                val vTrack = (0 until vEx.trackCount).firstOrNull { vEx.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true }
+                if (vTrack == null) { vEx.release(); throw IllegalStateException("No video track in this clip") }
+                vEx.selectTrack(vTrack)
+                val inFormat = vEx.getTrackFormat(vTrack)
+                val srcW = inFormat.getInteger(MediaFormat.KEY_WIDTH)
+                val srcH = inFormat.getInteger(MediaFormat.KEY_HEIGHT)
+                if (android.os.Build.VERSION.SDK_INT >= 23) inFormat.setInteger(MediaFormat.KEY_ROTATION, 0)
+                val decoder = MediaCodec.createDecoderByType(inFormat.getString(MediaFormat.KEY_MIME)!!)
+                decoder.configure(inFormat, decSurface, null, 0)
+                decoder.start()
+                vEx.seekTo(seg.startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                var inputDone = false
+                var decodeDone = false
+                try {
+                    while (!decodeDone) {
+                        if (cancelled()) throw Cancelled()
+                        if (!inputDone) {
+                            val ix = decoder.dequeueInputBuffer(10_000)
+                            if (ix >= 0) {
+                                val buf = decoder.getInputBuffer(ix)!!
+                                val n = vEx.readSampleData(buf, 0)
+                                if (n < 0 || vEx.sampleTime > seg.endUs) {
+                                    decoder.queueInputBuffer(ix, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM); inputDone = true
+                                } else { decoder.queueInputBuffer(ix, 0, n, vEx.sampleTime, 0); vEx.advance() }
+                            }
+                        }
+                        val ox = decoder.dequeueOutputBuffer(info, 10_000)
+                        if (ox >= 0) {
+                            val eos = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+                            val pts = info.presentationTimeUs
+                            var outUs = offsetUs + ((pts - seg.startUs) / speed).roundToLong()
+                            // fast speeds: keep at most ~60 fps
+                            val keep = info.size > 0 && pts >= seg.startUs && pts <= seg.endUs && (lastOutUs < 0 || outUs - lastOutUs >= 15_000)
+                            decoder.releaseOutputBuffer(ox, keep)
+                            if (keep) {
+                                synchronized(frameLock) {
+                                    val t0 = System.currentTimeMillis()
+                                    while (!frameAvailable) { frameLock.wait(500); if (System.currentTimeMillis() - t0 > 2500) throw IllegalStateException("decoder frame timeout") }
+                                    frameAvailable = false
+                                }
+                                if (outUs <= lastOutUs) outUs = lastOutUs + 1
+                                st.updateTexImage()
+                                st.getTransformMatrix(st16)
+                                drawFrame(st16, srcW, srcH, rotation, outUs)
+                                EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, outUs * 1000)
+                                EGL14.eglSwapBuffers(eglDisplay, eglSurface)
+                                lastOutUs = outUs
+                                frames++
+                                progress(vBase + (1 - vBase) * (outUs.toDouble() / totalOutUs).coerceIn(0.0, 0.97))
+                            }
+                            if (eos) decodeDone = true
+                        }
+                        drain(false)
+                    }
+                } finally {
+                    runCatching { decoder.stop() }; decoder.release(); vEx.release()
+                }
+                offsetUs += ((seg.endUs - seg.startUs) / speed).roundToLong()
+            }
+            encoder.signalEndOfInputStream()
+            drain(true)
+            // audio: passthrough remux or the mixed AAC packets
+            val pe = passEx
+            if (pe != null && muxAudio >= 0) {
+                val seg = segments[0]
+                pe.seekTo(seg.startUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
                 val buf = ByteBuffer.allocateDirect(1 shl 20)
                 val ai = MediaCodec.BufferInfo()
                 while (true) {
                     if (cancelled()) throw Cancelled()
-                    val n = ae.readSampleData(buf, 0)
+                    val n = pe.readSampleData(buf, 0)
                     if (n < 0) break
-                    val t = ae.sampleTime
-                    if (t > endUs) break
-                    if (t >= startUs) {
-                        ai.set(0, n, t - startUs, if (ae.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
+                    val t = pe.sampleTime
+                    if (t > seg.endUs) break
+                    if (t >= seg.startUs) {
+                        ai.set(0, n, t - seg.startUs, if (pe.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
                         muxer.writeSampleData(muxAudio, buf, ai)
                     }
-                    ae.advance()
+                    pe.advance()
+                }
+            } else if (muxAudio >= 0) {
+                val ai = MediaCodec.BufferInfo()
+                for (p in packets) {
+                    val b = ByteBuffer.wrap(p.data)
+                    ai.set(0, p.data.size, p.ptsUs, p.flags)
+                    muxer.writeSampleData(muxAudio, b, ai)
                 }
             }
             progress(1.0)
         } finally {
-            runCatching { decoder.stop() }; decoder.release()
             runCatching { encoder.stop() }; encoder.release()
             runCatching { if (muxStarted) muxer.stop() }; muxer.release()
-            vEx.release(); aEx?.release()
+            passEx?.release()
             decSurface.release(); st.release(); glThread.quitSafely()
             releaseEgl(); encSurface.release()
         }
-        Log.i("ChameleonExport", "frames=" + frames + " out=" + w + "x" + h + " audio=" + (muxAudio >= 0))
-        return mapOf("frames" to frames, "width" to w, "height" to h, "audio" to (muxAudio >= 0), "durationMs" to (spanUs / 1000))
+        Log.i("ChameleonExport", "frames=" + frames + " out=" + w + "x" + h + " segments=" + segments.size + " speed=" + speed + " audio=" + (muxAudio >= 0) + " passthrough=" + passthrough)
+        return mapOf("frames" to frames, "width" to w, "height" to h, "audio" to (muxAudio >= 0), "durationMs" to (totalOutUs / 1000))
     }
 
     private fun setupEgl(surface: Surface) {
@@ -245,36 +314,48 @@ class VideoExporter(
         GLES20.glLinkProgram(p); return p
     }
 
+    private fun newTex2d(): Int {
+        val t = IntArray(1); GLES20.glGenTextures(1, t, 0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, t[0])
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        return t[0]
+    }
+
+    private fun upload(bmp: Bitmap): Int { val t = newTex2d(); GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0); return t }
+
     private fun setupGl() {
         val vs = "attribute vec2 aPos; attribute vec2 aUv; uniform mat4 uSt; varying vec2 vUv; void main(){ gl_Position = vec4(aPos,0.0,1.0); vUv = (uSt * vec4(aUv,0.0,1.0)).xy; }"
         program = link(vs, "#extension GL_OES_EGL_image_external : require\nprecision mediump float; varying vec2 vUv; uniform samplerExternalOES uTex; void main(){ gl_FragColor = texture2D(uTex, vUv); }")
-        // contain-fit backdrop: cover-scaled, blurred (two-ring disc, 25 taps) and dimmed
         blurProgram = link("attribute vec2 aPos; attribute vec2 aUv; varying vec2 vRaw; void main(){ gl_Position = vec4(aPos,0.0,1.0); vRaw = aUv; }",
             "#extension GL_OES_EGL_image_external : require\nprecision mediump float; varying vec2 vRaw; uniform mat4 uSt; uniform vec2 uR; uniform samplerExternalOES uTex;" +
             "vec4 tap(vec2 o){ vec2 p = clamp(vRaw + o, 0.0, 1.0); return texture2D(uTex, (uSt * vec4(p,0.0,1.0)).xy); }" +
             "void main(){ vec4 c = tap(vec2(0.0)); for (int i = 0; i < 12; i++) { float a = float(i) * 0.5235988; vec2 d = vec2(cos(a), sin(a)); c += tap(d * uR * 0.5); c += tap(d * uR); } gl_FragColor = vec4(c.rgb / 25.0 * 0.65, 1.0); }")
         overlayProgram = link("attribute vec2 aPos; attribute vec2 aUv; varying vec2 vUv; void main(){ gl_Position = vec4(aPos,0.0,1.0); vUv = aUv; }",
-            "precision mediump float; varying vec2 vUv; uniform sampler2D uTex; void main(){ gl_FragColor = texture2D(uTex, vUv); }")
-        val t = IntArray(2); GLES20.glGenTextures(2, t, 0); oesTex = t[0]; overlayTex = t[1]
+            "precision mediump float; varying vec2 vUv; uniform sampler2D uTex; uniform float uAlpha; void main(){ gl_FragColor = texture2D(uTex, vUv) * uAlpha; }")
+        val t = IntArray(1); GLES20.glGenTextures(1, t, 0); oesTex = t[0]
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTex)
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
-        val png = overlayPng
-        if (png != null && File(png).exists()) {
-            val opts = BitmapFactory.Options().apply { inPremultiplied = true }
-            val bmp = BitmapFactory.decodeFile(png, opts)
-            if (bmp != null) {
-                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, overlayTex)
-                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
-                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
-                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
-                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
-                GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
-                bmp.recycle()
-            } else overlayTex = 0
-        } else overlayTex = 0
+        val ls = layers
+        if (animation != "none" && ls != null && ls.size == 3 && layerW > 0 && layerH > 0 && ls.all { File(it).exists() }) {
+            for (i in 0 until 3) {
+                val bytes = File(ls[i]).readBytes()
+                val bmp = Bitmap.createBitmap(layerW, layerH, Bitmap.Config.ARGB_8888)
+                bmp.copyPixelsFromBuffer(ByteBuffer.wrap(bytes, 0, min(bytes.size, layerW * layerH * 4)))
+                layerTex[i] = upload(bmp); bmp.recycle()
+            }
+        } else {
+            val png = overlayPng
+            if (png != null && File(png).exists()) {
+                val bmp = BitmapFactory.decodeFile(png, BitmapFactory.Options().apply { inPremultiplied = true })
+                if (bmp != null) { overlayTex = upload(bmp); bmp.recycle() }
+            }
+        }
     }
 
     private fun fb(vararg v: Float): FloatBuffer = ByteBuffer.allocateDirect(v.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().apply { put(v); position(0) }
@@ -286,20 +367,45 @@ class VideoExporter(
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
     }
 
-    private fun drawFrame(st: FloatArray, srcW: Int, srcH: Int, rotation: Int) {
+    /** Full-frame premultiplied texture with [alpha], shifted down by [dy] (fraction of the frame height). */
+    private fun drawLayer(tex: Int, alpha: Float, dy: Float = 0f) {
+        if (tex == 0 || alpha <= 0f) return
+        GLES20.glEnable(GLES20.GL_BLEND); GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+        GLES20.glUseProgram(overlayProgram)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0); GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex)
+        GLES20.glUniform1i(GLES20.glGetUniformLocation(overlayProgram, "uTex"), 0)
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(overlayProgram, "uAlpha"), alpha)
+        val o = dy * 2f
+        drawQuad(overlayProgram, fb(-1f, -1f - o, 1f, -1f - o, -1f, 1f - o, 1f, 1f - o), fb(0f, 1f, 1f, 1f, 0f, 0f, 1f, 0f))
+    }
+
+    private fun updateSubtitle(outUs: Long) {
+        if (cues.isEmpty()) { subVisible = false; return }
+        val ms = (outUs / 1000.0 * speed).toLong()
+        var hit: Cue? = null
+        for (c in cues) { if (c.startMs > ms) break; if (ms < c.endMs) hit = c }
+        if (hit == null || hit.text.isBlank()) { subVisible = false; return }
+        subVisible = true
+        if (hit == subCue && subTex != 0) return
+        subCue = hit
+        val bmp = renderSubtitle(hit.text, w, h, subStyle, subSize, subY)
+        if (subTex == 0) subTex = newTex2d() else GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, subTex)
+        GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+        bmp.recycle()
+    }
+
+    private fun drawFrame(st: FloatArray, srcW: Int, srcH: Int, rotation: Int, outUs: Long) {
         GLES20.glViewport(0, 0, w, h)
         GLES20.glClearColor(0f, 0f, 0f, 1f); GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
         val rotated = rotation == 90 || rotation == 270
         val dispW = (if (rotated) srcH else srcW).toFloat(); val dispH = (if (rotated) srcW else srcH).toFloat()
-        val s = if (fitCover) maxOf(w / dispW, h / dispH) else minOf(w / dispW, h / dispH)
+        val s = if (fitCover) max(w / dispW, h / dispH) else min(w / dispW, h / dispH)
         val dw = dispW * s; val dh = dispH * s
         val ox = (w - dw) * (if (fitCover) focusX else 0.5f); val oy = (h - dh) * (if (fitCover) focusY else 0.5f)
-        // NDC rect (y up); top-left of the output is (-1, 1)
         val l = ox / w * 2 - 1; val r = (ox + dw) / w * 2 - 1
         val t = 1 - oy / h * 2; val b = 1 - (oy + dh) / h * 2
         val pos = fb(l, b, r, b, l, t, r, t)
-        // texture corners for an upright picture; rotate the corner assignment by the metadata rotation
-        val corners = arrayOf(floatArrayOf(0f, 0f), floatArrayOf(1f, 0f), floatArrayOf(0f, 1f), floatArrayOf(1f, 1f)) // BL, BR, TL, TR
+        val corners = arrayOf(floatArrayOf(0f, 0f), floatArrayOf(1f, 0f), floatArrayOf(0f, 1f), floatArrayOf(1f, 1f))
         val order = when (rotation) { 90 -> intArrayOf(1, 3, 0, 2); 180 -> intArrayOf(3, 2, 1, 0); 270 -> intArrayOf(2, 0, 3, 1); else -> intArrayOf(0, 1, 2, 3) }
         val uv = fb(*order.flatMap { corners[it].toList() }.toFloatArray())
         GLES20.glUseProgram(program)
@@ -308,15 +414,14 @@ class VideoExporter(
         GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(program, "uSt"), 1, false, st, 0)
         GLES20.glDisable(GLES20.GL_BLEND)
         if (!fitCover) {
-            val cs = maxOf(w / dispW, h / dispH); val cw = dispW * cs; val ch = dispH * cs
+            val cs = max(w / dispW, h / dispH); val cw = dispW * cs; val ch = dispH * cs
             val cl = (w - cw) / 2 / w * 2 - 1; val cr = ((w - cw) / 2 + cw) / w * 2 - 1
             val ct = 1 - (h - ch) / 2 / h * 2; val cb = 1 - ((h - ch) / 2 + ch) / h * 2
             GLES20.glUseProgram(blurProgram)
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0); GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTex)
             GLES20.glUniform1i(GLES20.glGetUniformLocation(blurProgram, "uTex"), 0)
             GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(blurProgram, "uSt"), 1, false, st, 0)
-            // ~4% of the output short edge, expressed in source uv units
-            val rad = 0.04f * minOf(w, h) / cs
+            val rad = 0.04f * min(w, h) / cs
             GLES20.glUniform2f(GLES20.glGetUniformLocation(blurProgram, "uR"), rad / srcW, rad / srcH)
             drawQuad(blurProgram, fb(cl, cb, cr, cb, cl, ct, cr, ct), uv)
             GLES20.glUseProgram(program)
@@ -324,12 +429,279 @@ class VideoExporter(
             GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(program, "uSt"), 1, false, st, 0)
         }
         drawQuad(program, pos, uv)
-        if (overlayTex != 0) {
-            GLES20.glEnable(GLES20.GL_BLEND); GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA) // premultiplied
-            GLES20.glUseProgram(overlayProgram)
-            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, overlayTex)
-            GLES20.glUniform1i(GLES20.glGetUniformLocation(overlayProgram, "uTex"), 0)
-            drawQuad(overlayProgram, fb(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f), fb(0f, 1f, 1f, 1f, 0f, 0f, 1f, 0f))
+        if (layerTex[1] != 0) {
+            val (alpha, dy) = cardAnim(animation, outUs / 1_000_000.0)
+            drawLayer(layerTex[0], 1f)
+            drawLayer(layerTex[1], alpha.toFloat(), dy.toFloat())
+            drawLayer(layerTex[2], 1f)
+        } else drawLayer(overlayTex, 1f)
+        updateSubtitle(outUs)
+        if (subVisible) drawLayer(subTex, 1f)
+    }
+
+    companion object {
+        const val ANIM_SECONDS = 0.65
+        const val SLIDE_FRACTION = 0.06
+
+        /** (alpha, downward offset fraction) of the caption card; mirrors cardAnimAt in phase3.dart. */
+        fun cardAnim(kind: String, seconds: Double): Pair<Double, Double> {
+            if (kind != "fadeIn" && kind != "slideUp") return 1.0 to 0.0
+            val x = (seconds / ANIM_SECONDS).coerceIn(0.0, 1.0)
+            val p = 1 - (1 - x).pow(3)
+            return p to (if (kind == "slideUp") (1 - p) * SLIDE_FRACTION else 0.0)
+        }
+
+        /** Broadcast subtitle: StaticLayout centered, boxed dark pill or outlined white text; top = (h - block) * y. */
+        fun renderSubtitle(text: String, w: Int, h: Int, style: String, size: Double, y: Double): Bitmap {
+            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val c = Canvas(bmp)
+            val fs = (w * 0.045 * size).toFloat()
+            val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textSize = fs; color = Color.WHITE; typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD) }
+            val maxW = (w * 0.84).toInt()
+            @Suppress("DEPRECATION")
+            val layout = StaticLayout(text, paint, maxW, Layout.Alignment.ALIGN_CENTER, 1.08f, 0f, false)
+            var lw = 0f
+            for (i in 0 until layout.lineCount) lw = max(lw, layout.getLineWidth(i))
+            val padX = fs * 0.6f; val padY = fs * 0.32f
+            val blockH = layout.height + padY * 2
+            val top = ((h - blockH) * y).toFloat()
+            if (style == "boxed") {
+                val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(200, 0, 0, 0) }
+                c.drawRoundRect(RectF((w - lw) / 2 - padX, top, (w + lw) / 2 + padX, top + blockH), fs * 0.45f, fs * 0.45f, bg)
+            }
+            c.save()
+            c.translate((w - maxW) / 2f, top + padY)
+            if (style != "boxed") {
+                val stroke = TextPaint(paint).apply { this.style = Paint.Style.STROKE; strokeWidth = fs * 0.14f; color = Color.argb(230, 0, 0, 0); strokeJoin = Paint.Join.ROUND }
+                @Suppress("DEPRECATION")
+                StaticLayout(text, stroke, maxW, Layout.Alignment.ALIGN_CENTER, 1.08f, 0f, false).draw(c)
+            }
+            layout.draw(c)
+            c.restore()
+            return bmp
         }
     }
+}
+
+/**
+ * PCM mixer: decodes each segment's audio (silence when a clip has none), resamples to 44.1 kHz stereo while
+ * applying the playback speed, adds the looping background track, applies clip gain, fades and a soft limiter,
+ * and encodes AAC-LC. Every segment contributes exactly its video duration so picture and sound stay in sync.
+ */
+class AudioMixer(
+    private val segments: List<Segment>,
+    private val speed: Double,
+    private val clipVolume: Double,
+    private val fadeIn: Double,
+    private val fadeOut: Double,
+    private val bgPath: String?,
+    private val bgVolume: Double,
+    private val cancelled: () -> Boolean,
+    private val progress: (Double) -> Unit,
+) {
+    class Packet(val data: ByteArray, val ptsUs: Long, val flags: Int)
+
+    fun run(): Pair<MediaFormat, List<Packet>>? {
+        val totalFrames = segments.sumOf { ((it.endUs - it.startUs) / speed / 1e6 * RATE).roundToLong() }
+        if (totalFrames <= 0) return null
+        val fmt = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, RATE, 2).apply {
+            setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
+            setInteger(MediaFormat.KEY_BIT_RATE, 160_000)
+            setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384)
+        }
+        val enc = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
+        enc.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        enc.start()
+        val packets = ArrayList<Packet>()
+        var outFormat: MediaFormat? = null
+        val info = MediaCodec.BufferInfo()
+        val bg = if (!bgPath.isNullOrEmpty() && File(bgPath).exists() && bgVolume > 0) runCatching { PcmStream(bgPath!!, 0, Long.MAX_VALUE, 1.0, true) }.getOrNull() else null
+        val totalSec = totalFrames.toDouble() / RATE
+        var written = 0L
+        val chunk = 1024
+        val clipBuf = FloatArray(chunk * 2)
+        val bgBuf = FloatArray(chunk * 2)
+        val pcm = ByteArray(chunk * 4)
+
+        fun drain(eos: Boolean) {
+            while (true) {
+                val ix = enc.dequeueOutputBuffer(info, if (eos) 10_000 else 0)
+                if (ix == MediaCodec.INFO_TRY_AGAIN_LATER) { if (eos) continue else return }
+                if (ix == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) { outFormat = enc.outputFormat; continue }
+                if (ix < 0) continue
+                val ob = enc.getOutputBuffer(ix)!!
+                if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0 && info.size > 0) {
+                    val d = ByteArray(info.size); ob.position(info.offset); ob.get(d, 0, info.size)
+                    packets.add(Packet(d, info.presentationTimeUs, info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM.inv()))
+                }
+                enc.releaseOutputBuffer(ix, false)
+                if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) return
+            }
+        }
+
+        fun feed(bytes: ByteArray, len: Int, ptsUs: Long, eos: Boolean) {
+            var off = 0
+            while (off < len || (eos && off == len)) {
+                val ix = enc.dequeueInputBuffer(10_000)
+                if (ix < 0) { drain(false); continue }
+                val ib = enc.getInputBuffer(ix)!!
+                ib.clear()
+                val n = min(ib.remaining(), len - off)
+                ib.put(bytes, off, n)
+                val last = eos && off + n >= len
+                enc.queueInputBuffer(ix, 0, n, ptsUs + (off / 4) * 1_000_000L / RATE, if (last) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0)
+                off += n
+                if (last) break
+                drain(false)
+            }
+        }
+
+        try {
+            for (seg in segments) {
+                val segFrames = ((seg.endUs - seg.startUs) / speed / 1e6 * RATE).roundToLong()
+                val src = runCatching { PcmStream(seg.path, seg.startUs, seg.endUs, speed, false) }.getOrNull()
+                var done = 0L
+                try {
+                    while (done < segFrames) {
+                        if (cancelled()) throw VideoExporter.Cancelled()
+                        val n = min(chunk.toLong(), segFrames - done).toInt()
+                        val got = src?.read(clipBuf, n) ?: 0
+                        for (i in got * 2 until n * 2) clipBuf[i] = 0f
+                        val bgot = bg?.read(bgBuf, n) ?: 0
+                        for (i in bgot * 2 until n * 2) bgBuf[i] = 0f
+                        for (f in 0 until n) {
+                            val t = (written + f).toDouble() / RATE
+                            val fade = fadeGain(t, totalSec, fadeIn, fadeOut)
+                            for (ch in 0 until 2) {
+                                val v = softLimit((clipBuf[f * 2 + ch] * clipVolume + bgBuf[f * 2 + ch] * bgVolume) * fade)
+                                val s = (v * 32767).toInt().coerceIn(-32768, 32767)
+                                pcm[f * 4 + ch * 2] = (s and 0xff).toByte(); pcm[f * 4 + ch * 2 + 1] = (s shr 8 and 0xff).toByte()
+                            }
+                        }
+                        feed(pcm, n * 4, written * 1_000_000L / RATE, false)
+                        written += n; done += n
+                        progress((written.toDouble() / totalFrames).coerceIn(0.0, 1.0))
+                    }
+                } finally { src?.release() }
+            }
+            feed(pcm, 0, written * 1_000_000L / RATE, true)
+            drain(true)
+        } finally {
+            runCatching { enc.stop() }; enc.release(); bg?.release()
+        }
+        val of = outFormat ?: return null
+        return of to packets
+    }
+
+    companion object {
+        const val RATE = 44100
+        fun fadeGain(t: Double, total: Double, fadeIn: Double, fadeOut: Double): Double {
+            var g = 1.0
+            if (fadeIn > 0 && t < fadeIn) g = min(g, (t / fadeIn).coerceIn(0.0, 1.0))
+            if (fadeOut > 0 && t > total - fadeOut) g = min(g, ((total - t) / fadeOut).coerceIn(0.0, 1.0))
+            return g
+        }
+        /** Linear to 0.8, then a tanh knee that never exceeds 1.0 (mirrors softLimit in phase3.dart). */
+        fun softLimit(x: Double): Double {
+            val a = abs(x)
+            if (a <= 0.8) return x
+            val e = exp(2 * (a - 0.8) / 0.2)
+            val y = 0.8 + 0.2 * (e - 1) / (e + 1)
+            return if (x < 0) -y else y
+        }
+    }
+}
+
+/** Decodes [startUs, endUs] of a file's first audio track to 44.1 kHz stereo floats, played at [speed] (optionally looping). */
+class PcmStream(path: String, private val startUs: Long, private val endUs: Long, private val speed: Double, private val loop: Boolean) {
+    private val ex = MediaExtractor().apply { setDataSource(path) }
+    private val dec: MediaCodec
+    private var srcRate = 44100
+    private var srcCh = 2
+    private var inDone = false
+    private var outDone = false
+    // decoded source frames (stereo float) not yet consumed by the resampler
+    private var buf = FloatArray(1 shl 16)
+    private var bufFrames = 0
+    private var pos = 0.0  // fractional read position in source frames
+    private val info = MediaCodec.BufferInfo()
+
+    init {
+        val t = (0 until ex.trackCount).firstOrNull { ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true }
+            ?: run { ex.release(); throw IllegalStateException("no audio") }
+        ex.selectTrack(t)
+        val f = ex.getTrackFormat(t)
+        srcRate = f.getInteger(MediaFormat.KEY_SAMPLE_RATE); srcCh = f.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+        dec = MediaCodec.createDecoderByType(f.getString(MediaFormat.KEY_MIME)!!)
+        dec.configure(f, null, null, 0); dec.start()
+        if (startUs > 0) ex.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+    }
+
+    private fun push(l: Float, r: Float) {
+        if ((bufFrames + 1) * 2 > buf.size) buf = buf.copyOf(buf.size * 2)
+        buf[bufFrames * 2] = l; buf[bufFrames * 2 + 1] = r; bufFrames++
+    }
+
+    private fun pump(): Boolean {
+        if (outDone) return false
+        if (!inDone) {
+            val ix = dec.dequeueInputBuffer(5_000)
+            if (ix >= 0) {
+                val ib = dec.getInputBuffer(ix)!!
+                val n = ex.readSampleData(ib, 0)
+                if (n < 0 || ex.sampleTime > endUs) {
+                    if (loop && n < 0) { ex.seekTo(0, MediaExtractor.SEEK_TO_PREVIOUS_SYNC); dec.queueInputBuffer(ix, 0, 0, 0, 0) }
+                    else { dec.queueInputBuffer(ix, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM); inDone = true }
+                } else { dec.queueInputBuffer(ix, 0, n, ex.sampleTime, 0); ex.advance() }
+            }
+        }
+        val ox = dec.dequeueOutputBuffer(info, 5_000)
+        if (ox == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+            val f = dec.outputFormat
+            srcRate = f.getInteger(MediaFormat.KEY_SAMPLE_RATE); srcCh = f.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+        } else if (ox >= 0) {
+            if (info.size > 0) {
+                val ob = dec.getOutputBuffer(ox)!!.order(ByteOrder.LITTLE_ENDIAN)
+                ob.position(info.offset); ob.limit(info.offset + info.size)
+                val sb = ob.asShortBuffer()
+                val frames = sb.remaining() / max(1, srcCh)
+                val frameUs = 1_000_000.0 / srcRate
+                for (i in 0 until frames) {
+                    val tUs = info.presentationTimeUs + (i * frameUs).toLong()
+                    if (!loop && (tUs < startUs || tUs > endUs)) continue
+                    val l = sb.get(i * srcCh) / 32768f
+                    val r = if (srcCh > 1) sb.get(i * srcCh + 1) / 32768f else l
+                    push(l, r)
+                }
+            }
+            dec.releaseOutputBuffer(ox, false)
+            if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) outDone = true
+        }
+        return true
+    }
+
+    /** Fills [out] with up to [frames] stereo frames at 44.1 kHz; returns frames written (less at the end). */
+    fun read(out: FloatArray, frames: Int): Int {
+        val step = srcRate.toDouble() / AudioMixer.RATE * speed
+        var n = 0
+        var spins = 0
+        while (n < frames) {
+            val i = pos.toInt()
+            if (i + 1 < bufFrames) {
+                val f = (pos - i).toFloat()
+                out[n * 2] = buf[i * 2] + (buf[i * 2 + 2] - buf[i * 2]) * f
+                out[n * 2 + 1] = buf[i * 2 + 1] + (buf[i * 2 + 3] - buf[i * 2 + 1]) * f
+                n++; pos += step
+                continue
+            }
+            // compact consumed frames, then decode more
+            val drop = min(i, bufFrames)
+            if (drop > 0) { System.arraycopy(buf, drop * 2, buf, 0, (bufFrames - drop) * 2); bufFrames -= drop; pos -= drop }
+            if (!pump()) break
+            if (++spins > 200000) break
+        }
+        return n
+    }
+
+    fun release() { runCatching { dec.stop() }; dec.release(); ex.release() }
 }

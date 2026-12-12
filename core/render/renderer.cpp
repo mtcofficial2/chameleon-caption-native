@@ -15,7 +15,9 @@ namespace cc {
 uint64_t overlayCacheKey(const Json& doc, const std::string& today, float scale) {
   Json k = doc;
   k.erase("updatedAt"); k.erase("name");
-  if (k.contains("video")) for (auto f : {"trimStart", "trimEnd", "sourceDuration"}) k["video"].erase(f);  // trim never re-rasterizes
+  // trim, timing, audio, segments and subtitles never re-rasterize the overlay
+  if (k.contains("video")) for (auto f : {"trimStart", "trimEnd", "sourceDuration", "cardAnimation", "playbackSpeed", "clipVolume", "audioFadeInSec", "audioFadeOutSec",
+                                          "bgAudioPath", "bgAudioName", "bgAudioVolume", "segments", "subtitlesEnabled", "subtitles", "subtitleStyle", "subtitleSize", "subtitleY"}) k["video"].erase(f);
   if (k["canvas"]["background"]["type"] == "image") k["canvas"]["background"].erase("assetId");
   return fnv1a(k.dump() + "|" + std::to_string(registeredFontCount()) + "|" + resolvedDate(doc.value("video", Json()), today) + "|" + std::to_string(scale));
 }

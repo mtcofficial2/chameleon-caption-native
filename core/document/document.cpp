@@ -156,7 +156,57 @@ Json defaultVideoSettings(const std::string& today) {
   v["exportQuality"] = "1080"; v["logoAssetId"] = nullptr;
   // Optional quote screenshot inside the headline card (aspect = width / height of the picked image).
   v["quoteAssetId"] = nullptr; v["quoteAspect"] = nullptr; v["quoteScale"] = 1;
+  // Phase 3: card entrance animation, playback speed, audio mixer, multi-clip segments, timed subtitles.
+  v["cardAnimation"] = "none"; v["playbackSpeed"] = 1; v["clipVolume"] = 1; v["audioFadeInSec"] = 0; v["audioFadeOutSec"] = 0;
+  v["bgAudioPath"] = nullptr; v["bgAudioName"] = nullptr; v["bgAudioVolume"] = kBgAudioVolumeDefault;
+  v["segments"] = Json::array();
+  v["subtitlesEnabled"] = false; v["subtitles"] = Json::array(); v["subtitleStyle"] = "boxed"; v["subtitleSize"] = 1; v["subtitleY"] = kSubtitleYDefault;
   return v;
+}
+
+double snapPlaybackSpeed(const Json& v) {
+  if (!v.is_number()) return 1;
+  double d = v.get<double>();
+  if (!std::isfinite(d) || d < kPlaybackSpeeds[0] - 1e-9 || d > kPlaybackSpeeds[5] + 1e-9) return 1;
+  double best = 1, err = 1e9;
+  for (double s : kPlaybackSpeeds) if (std::abs(s - d) < err) { err = std::abs(s - d); best = s; }
+  return best;
+}
+
+Json readSegments(const Json& row) {
+  Json out = Json::array();
+  if (!row.is_array()) return out;
+  for (auto& s : row) {
+    if (out.size() >= kMaxSegments) break;
+    if (!s.is_object()) continue;
+    auto path = text(at(s, "path"), kMaxMediaPath);
+    auto a = numberIn(at(s, "startMs"), 0, 1e9), b = numberIn(at(s, "endMs"), 0, 1e9);
+    if (!path || !notBlank(*path) || !a || !b) continue;
+    double st = std::round(*a), en = std::round(*b);
+    if (en - st < kMinSegmentMs) continue;
+    out.push_back(Json{{"path", *path}, {"startMs", static_cast<int64_t>(st)}, {"endMs", static_cast<int64_t>(en)}});
+  }
+  return out;
+}
+
+Json readSubtitles(const Json& row) {
+  std::vector<Json> cues;
+  if (row.is_array()) {
+    for (auto& c : row) {
+      if (cues.size() >= kMaxSubtitleCues) break;
+      if (!c.is_object()) continue;
+      auto a = numberIn(at(c, "startMs"), 0, 1e9), b = numberIn(at(c, "endMs"), 0, 1e9);
+      auto t = at(c, "text").is_string() ? text(at(c, "text"), kMaxSubtitleText) : std::optional<std::string>(std::string());
+      if (!a || !b || !t) continue;
+      double st = std::round(*a), en = std::round(*b);
+      if (en <= st) continue;
+      cues.push_back(Json{{"startMs", static_cast<int64_t>(st)}, {"endMs", static_cast<int64_t>(en)}, {"text", *t}});
+    }
+  }
+  std::stable_sort(cues.begin(), cues.end(), [](const Json& x, const Json& y) { return x["startMs"].get<int64_t>() < y["startMs"].get<int64_t>(); });
+  Json out = Json::array();
+  for (auto& c : cues) out.push_back(c);
+  return out;
 }
 
 Json readVideoSettings(const Json& row, const std::string& today) {
@@ -196,6 +246,29 @@ Json readVideoSettings(const Json& row, const std::string& today) {
   o["quoteAspect"] = hasQuote ? num(*aspect) : Json(nullptr);
   o["quoteScale"] = at(row, "quoteScale").is_number() && at(row, "quoteScale").get<double>() >= kQuoteScaleMin && at(row, "quoteScale").get<double>() <= kQuoteScaleMax
       ? num(at(row, "quoteScale").get<double>()) : Json(1);
+  const Json& anim = at(row, "cardAnimation");
+  o["cardAnimation"] = anim == "fadeIn" || anim == "slideUp" ? anim.get<std::string>() : std::string("none");
+  o["playbackSpeed"] = num(snapPlaybackSpeed(at(row, "playbackSpeed")));
+  auto vol = numberIn(at(row, "clipVolume"), 0, kClipVolumeMax);
+  o["clipVolume"] = vol ? num(*vol) : Json(1);
+  auto fi = numberIn(at(row, "audioFadeInSec"), 0, kAudioFadeMax), fo = numberIn(at(row, "audioFadeOutSec"), 0, kAudioFadeMax);
+  o["audioFadeInSec"] = fi ? num(*fi) : Json(0);
+  o["audioFadeOutSec"] = fo ? num(*fo) : Json(0);
+  auto bgp = str("bgAudioPath");
+  bool hasBg = bgp && notBlank(*bgp);
+  o["bgAudioPath"] = hasBg ? Json(*text(Json(*bgp), kMaxMediaPath)) : Json(nullptr);
+  auto bgn = str("bgAudioName");
+  o["bgAudioName"] = hasBg && bgn ? Json(*text(Json(*bgn), 80)) : Json(nullptr);
+  auto bgv = numberIn(at(row, "bgAudioVolume"), 0, 1);
+  o["bgAudioVolume"] = bgv ? num(*bgv) : Json(kBgAudioVolumeDefault);
+  o["segments"] = readSegments(at(row, "segments"));
+  o["subtitlesEnabled"] = at(row, "subtitlesEnabled").is_boolean() && at(row, "subtitlesEnabled").get<bool>();
+  o["subtitles"] = readSubtitles(at(row, "subtitles"));
+  o["subtitleStyle"] = at(row, "subtitleStyle") == "bottom" ? "bottom" : "boxed";
+  auto ss = numberIn(at(row, "subtitleSize"), kSubtitleSizeMin, kSubtitleSizeMax);
+  o["subtitleSize"] = ss ? num(*ss) : Json(1);
+  auto sy = numberIn(at(row, "subtitleY"), kSubtitleYMin, kSubtitleYMax);
+  o["subtitleY"] = sy ? num(*sy) : Json(kSubtitleYDefault);
   return o;
 }
 

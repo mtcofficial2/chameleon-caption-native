@@ -33,5 +33,15 @@ class NativeVideo {
     return ((m['pos'] as num).toDouble() / 1000, m['playing'] == true);
   }
 
+  /// Live preview speed (MediaPlayer.setPlaybackParams, applied on play).
+  Future<void> setSpeed(double speed) => _ch.invokeMethod('speed', {'id': id, 'speed': speed});
+  Future<void> setVolume(double v) => _ch.invokeMethod('volume', {'id': id, 'v': v.clamp(0.0, 1.0)});
+  /// Looping background music preview (one shared player).
+  static Future<bool> musicOpen(String? path) async => (await _ch.invokeMethod<bool>('musicOpen', {'path': path})) ?? false;
+  static Future<void> musicVolume(double v) => _ch.invokeMethod('musicVolume', {'v': v});
+  static Future<void> musicPlay(int ms) => _ch.invokeMethod('musicPlay', {'ms': ms});
+  static Future<void> musicPause() => _ch.invokeMethod('musicPause');
+  static Future<void> musicClose() => _ch.invokeMethod('musicClose');
+
   Future<void> dispose() => _ch.invokeMethod('dispose', {'id': id});
 }

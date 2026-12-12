@@ -13,6 +13,8 @@ import '../app_state.dart';
 import '../engine/engine.dart';
 import '../media.dart';
 import '../phase2.dart';
+import '../phase3.dart';
+import 'phase3_widgets.dart';
 import 'phase2_widgets.dart';
 import '../video_player.dart';
 import 'caption_drag.dart';
@@ -61,10 +63,129 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
   bool _soundOn = true;
   Timer? _poll;
 
+  // multi-clip: index of the active segment and the source loaded in the player
+  int _seg = 0;
+  String? _loadedPath;
+  bool _switching = false;
+  String? _musicPath;
+
   EditorSession? get s => widget.state.session;
 
   @override
+  void initState() {
+    super.initState();
+    widget.state.pendingShare.addListener(_askShare);
+  }
+
+  /// Share to Chameleon while a project is open: "New Photo Post" vs "Use as Quote Screenshot".
+  Future<void> _askShare() async {
+    final m = widget.state.pendingShare.value;
+    if (m == null || !mounted) return;
+    final choice = await showShareChoiceDialog(context);
+    if (!identical(widget.state.pendingShare.value, m)) return;
+    if (choice == ShareChoice.quote) {
+      widget.state.useSharedAsQuote(m);
+    } else if (choice == ShareChoice.photoPost) {
+      widget.state.openShared(m, DesignKind.photoGraphic);
+    } else {
+      widget.state.pendingShare.value = null;
+    }
+  }
+
+  Map<String, dynamic> _vid(EditorSession ss) => (ss.document['video'] as Map?)?.cast<String, dynamic>() ?? <String, dynamic>{};
+  List<VideoSegment> _segs(EditorSession ss) {
+    final clip = widget.state.engine.getPref('clip:${ss.document['id']}');
+    return segmentsOf(_vid(ss), clip is String ? clip : null);
+  }
+  bool _multi(EditorSession ss) => ((_vid(ss)['segments'] as List?) ?? const []).isNotEmpty;
+  double _speed(EditorSession ss) => snapSpeed(_vid(ss)['playbackSpeed']);
+
+  /// Current edit-timeline position (ms) of the playhead.
+  int _timelineMs(EditorSession ss) {
+    if (!_multi(ss)) {
+      final (a, _) = _trim(ss);
+      return ((_pos.value - a) * 1000).round().clamp(0, 1 << 30);
+    }
+    return timelineMsAt(_segs(ss), _seg, (_pos.value * 1000).round());
+  }
+
+  void _setSegments(EditorSession ss, List<VideoSegment> l) {
+    ss.set('/video/segments', [for (final g in l) g.toJson()]);
+    _seg = _seg.clamp(0, math.max(0, l.length - 1));
+    _changed();
+  }
+
+  /// Loads the active segment's source into the player when it differs.
+  Future<void> _ensureSegmentLoaded(EditorSession ss, {bool seekStart = true}) async {
+    final l = _segs(ss);
+    if (l.isEmpty) return;
+    _seg = _seg.clamp(0, l.length - 1);
+    final g = l[_seg];
+    if (g.path != _loadedPath) {
+      _switching = true;
+      try {
+        await _openClip(ss, g.path, initTrim: false);
+      } finally {
+        _switching = false;
+      }
+    }
+    if (seekStart) {
+      await _video?.seek(g.startMs / 1000);
+      _pos.value = g.startMs / 1000;
+    }
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _syncMusic(EditorSession ss) async {
+    final p = _vid(ss)['bgAudioPath'] as String?;
+    try {
+      if (p != _musicPath) {
+        _musicPath = p;
+        await NativeVideo.musicOpen(p);
+      }
+      await NativeVideo.musicVolume(((_vid(ss)['bgAudioVolume'] as num?) ?? 0.25).toDouble());
+      await _video?.setVolume(_soundOn ? ((_vid(ss)['clipVolume'] as num?) ?? 1).toDouble() : 0);
+      await _video?.setSpeed(_speed(ss));
+    } on Object {
+      // preview-only
+    }
+  }
+
+  void _splitAtPlayhead(EditorSession ss) {
+    final l = _segs(ss);
+    if (l.isEmpty) return;
+    final next = splitSegment(l, _seg, (_pos.value * 1000).round());
+    if (identical(next, l)) {
+      _flash('Move the playhead inside the clip (at least 0.3 s from either end) to split.');
+      return;
+    }
+    HapticFeedback.selectionClick();
+    _setSegments(ss, next);
+    _seg++;
+    setState(() {});
+  }
+
+  Future<void> _addClip(EditorSession ss) async {
+    try {
+      final r = await MediaService.pickVideo();
+      if (r == null || !mounted) return;
+      final l = _segs(ss);
+      final next = appendClip(l, r['path'] as String, (((r['duration'] as num?) ?? 0) * 1000).round());
+      if (identical(next, l)) return;
+      if (l.isEmpty) widget.state.engine.setPref('clip:${ss.document['id']}', r['path']);
+      _setSegments(ss, next);
+      _seg = next.length - 1;
+      await _ensureSegmentLoaded(ss);
+      _flash('Clip added · total ${clock(totalMs(next) / 1000)}');
+    } on Object catch (e) {
+      _flash('Could not add clip: $e');
+    }
+  }
+
+  @override
   void dispose() {
+    widget.state.pendingShare.removeListener(_askShare);
+    NativeVideo.musicClose().catchError((Object _) {});
     _ticker.dispose();
     _save?.cancel();
     _warm?.cancel();
@@ -101,6 +222,10 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     _video = null;
     _film = const [];
     _playing = false;
+    _seg = 0;
+    _loadedPath = null;
+    _musicPath = null;
+    NativeVideo.musicClose().catchError((Object _) {});
     _restoreAssets(ss);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -134,11 +259,16 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
       final poster = e.getPref('poster:${doc['id']}');
       if (poster is String) ss.setAsset('__video_frame', poster);
       final clip = e.getPref('clip:${doc['id']}');
-      if (clip is String && File(clip).existsSync()) _openClip(ss, clip);
+      final segs = segmentsOf((doc['video'] as Map).cast<String, dynamic>(), clip is String ? clip : null);
+      if (_multi(ss) && segs.isNotEmpty && File(segs.first.path).existsSync()) {
+        _openClip(ss, segs.first.path, initTrim: false);
+      } else if (clip is String && File(clip).existsSync()) {
+        _openClip(ss, clip);
+      }
     }
   }
 
-  Future<void> _openClip(EditorSession ss, String path) async {
+  Future<void> _openClip(EditorSession ss, String path, {bool initTrim = true}) async {
     try {
       final v = await NativeVideo.open(path);
       if (!mounted || !identical(s, ss)) {
@@ -147,10 +277,12 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
       }
       await _video?.dispose();
       _video = v;
+      _loadedPath = path;
       await v.setMuted(!_soundOn);
       ss.setAsset('__video_frame', 'live');
+      await _syncMusic(ss);
       final vid = ss.document['video'] as Map<String, dynamic>;
-      if (((vid['sourceDuration'] as num?) ?? 0) <= 0 || ((vid['trimEnd'] as num?) ?? 0) <= 0) {
+      if (initTrim && !_multi(ss) && (((vid['sourceDuration'] as num?) ?? 0) <= 0 || ((vid['trimEnd'] as num?) ?? 0) <= 0)) {
         ss.beginGroup();
         ss.set('/video/sourceDuration', v.duration);
         ss.set('/video/trimStart', 0);
@@ -166,6 +298,11 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
   }
 
   (double, double) _trim(EditorSession ss) {
+    if (_multi(ss)) {
+      final l = _segs(ss);
+      final g = l[_seg.clamp(0, l.length - 1)];
+      return (g.startMs / 1000, g.endMs / 1000);
+    }
     final v = ss.document['video'] as Map<String, dynamic>;
     final dur = _video?.duration ?? ((v['sourceDuration'] as num?) ?? 0).toDouble();
     final start = ((v['trimStart'] as num?) ?? 0).toDouble().clamp(0.0, dur);
@@ -180,20 +317,41 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     HapticFeedback.lightImpact();
     if (_playing) {
       await v.pause();
+      NativeVideo.musicPause().catchError((Object _) {});
       _poll?.cancel();
       setState(() => _playing = false);
       return;
     }
     final (start, end) = _trim(ss);
-    if (_pos.value < start || _pos.value >= end - 0.05) await v.seek(start);
+    if (_pos.value < start || _pos.value >= end - 0.05) {
+      await v.seek(start);
+      _pos.value = start;
+    }
+    await _syncMusic(ss);
     await v.play();
+    if (_musicPath != null) NativeVideo.musicPlay(_timelineMs(ss)).catchError((Object _) {});
     setState(() => _playing = true);
     _poll?.cancel();
-    _poll = Timer.periodic(const Duration(milliseconds: 200), (_) async {
-      final (p, playing) = await v.state();
+    _poll = Timer.periodic(const Duration(milliseconds: 100), (_) async {
+      if (_switching) return;
+      final vv = _video;
+      if (vv == null) return;
+      final (p, playing) = await vv.state();
       _pos.value = p;
       final (st, en) = _trim(ss);
-      if (p >= en) await v.seek(st);
+      if (p >= en) {
+        if (_multi(ss)) {
+          // stitched playback: continue with the next segment (wrap to the first)
+          final n = _segs(ss).length;
+          _seg = (_seg + 1) % math.max(1, n);
+          final before = _loadedPath;
+          await _ensureSegmentLoaded(ss);
+          if (_loadedPath != before) await _video?.play();
+        } else {
+          await vv.seek(st);
+        }
+        return;
+      }
       if (!playing && _playing && p < en - 0.3) {
         // paused by the system (e.g. audio focus)
         if (mounted) setState(() => _playing = false);
@@ -205,6 +363,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
   Future<void> _toggleSound() async {
     _soundOn = !_soundOn;
     await _video?.setMuted(!_soundOn);
+    if (_soundOn && s != null) await _syncMusic(s!);
     setState(() {});
   }
 
@@ -409,8 +568,18 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
   }
 
   Future<void> _openPanel(EditorSession ss, InspectorPanel panel) async {
-    await showInspector(context, state: widget.state, session: ss, onChanged: _changed, onPickMedia: _pickMedia, panel: panel);
+    await showInspector(context, state: widget.state, session: ss, onChanged: _changed, onPickMedia: _pickMedia, panel: panel, onSubtitles: () => _openSubtitles(ss));
     _syncHead(ss);
+    await _syncMusic(ss);
+    _changed();
+  }
+
+  Future<void> _openSubtitles(EditorSession ss) async {
+    await showSubtitlesSheet(context, ss, _changed, SubtitleHooks(
+      timelineMs: () => _timelineMs(ss),
+      play: () async { if (!_playing) await _togglePlay(); },
+      pause: () async { if (_playing) await _togglePlay(); },
+    ));
     _changed();
   }
 
@@ -547,6 +716,13 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
                         ),
                       ),
               ),
+              if (isVideo)
+                Positioned.fill(
+                  child: ValueListenableBuilder<double>(
+                    valueListenable: _pos,
+                    builder: (context, p, _) => SubtitleOverlay(video: _vid(ss), timelineMs: _timelineMs(ss)),
+                  ),
+                ),
               // platform safe-zone guides: editor only, never part of the C++ render or any export
               if (movable)
                 Positioned.fill(
@@ -693,7 +869,9 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     final v = _video;
     final dur = v?.duration ?? 0;
     final (start, end) = _trim(ss);
-    final limited = dur > 0 && end - start > maxExportSeconds;
+    final segsAll = _segs(ss);
+    final editSec = _multi(ss) ? totalMs(segsAll) / 1000 : end - start;
+    final limited = dur > 0 && outputSeconds(editSec, _speed(ss)) > maxExportSeconds;
     final fit = (ss.document['canvas']['background'] as Map)['fit'] == 'contain' ? 'Fit' : 'Fill';
     return Container(
       padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
@@ -744,8 +922,14 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
             film: _film,
             onTrimStart: ss.beginGroup,
             onTrim: (a, b) {
-              ss.set('/video/trimStart', (a * 10).round() / 10);
-              ss.set('/video/trimEnd', (b * 10).round() / 10);
+              if (_multi(ss)) {
+                final l = _segs(ss);
+                final i = _seg.clamp(0, l.length - 1);
+                ss.set('/video/segments/$i', l[i].copyWith(startMs: (a * 10).round() * 100, endMs: (b * 10).round() * 100).toJson());
+              } else {
+                ss.set('/video/trimStart', (a * 10).round() / 10);
+                ss.set('/video/trimEnd', (b * 10).round() / 10);
+              }
               _video?.seek(a);
               _pos.value = a;
               _changed();
@@ -768,8 +952,72 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
             const Spacer(),
             Text(limited ? 'Export keeps 03:00' : 'MAX 03:00', style: Pro.mono.copyWith(fontSize: 11, color: limited ? Pro.accent : Pro.text3)),
           ]),
+          const SizedBox(height: 8),
+          _clipsRow(ss),
         ] else if (v == null)
           const Padding(padding: EdgeInsets.only(top: 8), child: Align(alignment: Alignment.centerLeft, child: Text('Choose a clip in Media to trim and play it here.', style: Pro.caption))),
+      ]),
+    );
+  }
+
+  /// Multi-clip stitch & middle cut: segment chips, split at playhead, delete, reorder, + Add clip.
+  Widget _clipsRow(EditorSession ss) {
+    final l = _segs(ss);
+    final multi = _multi(ss);
+    final speed = _speed(ss);
+    return SizedBox(
+      height: 34,
+      child: ListView(scrollDirection: Axis.horizontal, children: [
+        if (multi)
+          for (var i = 0; i < l.length; i++) ...[
+            ProPill(
+              key: ValueKey('seg-$i'),
+              dense: true,
+              label: '${i + 1} · ${clock(l[i].lengthMs / 1000)}',
+              on: i == _seg,
+              onTap: () {
+                _seg = i;
+                _ensureSegmentLoaded(ss);
+              },
+            ),
+            const SizedBox(width: 6),
+          ],
+        ProPill(key: const ValueKey('split-playhead'), dense: true, icon: Icons.content_cut_rounded, label: 'Split at playhead', on: false, onTap: () {
+          if (!multi) {
+            // materialize the single clip + trim as the first segment, then split it
+            final base = _segs(ss);
+            if (base.isEmpty) return;
+            ss.beginGroup();
+            _setSegments(ss, base);
+            _splitAtPlayhead(ss);
+            ss.endGroup();
+          } else {
+            _splitAtPlayhead(ss);
+          }
+        }),
+        if (multi && l.length > 1) ...[
+          const SizedBox(width: 6),
+          ProPill(key: const ValueKey('delete-segment'), dense: true, icon: Icons.delete_outline_rounded, label: 'Delete', on: false, onTap: () {
+            _setSegments(ss, removeSegment(l, _seg));
+            _ensureSegmentLoaded(ss);
+          }),
+          const SizedBox(width: 6),
+          ProPill(dense: true, icon: Icons.chevron_left_rounded, label: 'Move', on: false, onTap: _seg == 0 ? null : () { _setSegments(ss, moveSegment(l, _seg, _seg - 1)); _seg--; setState(() {}); }),
+          const SizedBox(width: 6),
+          ProPill(dense: true, icon: Icons.chevron_right_rounded, label: 'Move', on: false, onTap: _seg >= l.length - 1 ? null : () { _setSegments(ss, moveSegment(l, _seg, _seg + 1)); _seg++; setState(() {}); }),
+        ],
+        const SizedBox(width: 6),
+        ProPill(key: const ValueKey('add-clip'), dense: true, icon: Icons.add_rounded, label: 'Add clip', on: false, onTap: () {
+          if (!multi) {
+            final base = _segs(ss);
+            if (base.isNotEmpty) _setSegments(ss, base);
+          }
+          _addClip(ss);
+        }),
+        if (speed != 1) ...[
+          const SizedBox(width: 10),
+          Center(child: Text(speedLabel(speed), style: Pro.mono.copyWith(color: Pro.accent))),
+        ],
       ]),
     );
   }
@@ -936,7 +1184,8 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     if (err != null) throw StateError(err);
     final (start, end0) = _trim(ss);
     final end = math.min(end0, start + maxExportSeconds);
-    final plan = presetPlan(preset, fw, fh, end - start);
+    final p3 = await phase3ExportArgs(ss, clip, start, end0);
+    final plan = presetPlan(preset, fw, fh, (p3['outputSeconds'] as num).toDouble());
     final bg = doc['canvas']['background'] as Map<String, dynamic>;
     final sw = Stopwatch()..start();
     final r = await MediaService.exportVideo({
@@ -951,6 +1200,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
       'trimEnd': end,
       'audio': true,
       'bitrate': plan.videoBps,
+      ...p3,
       if (name != null) 'name': name,
       'notify': notify,
       'title': '${doc['name']} · ${preset.label}',
@@ -1029,15 +1279,16 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     final start = ((v['trimStart'] as num?) ?? 0).toDouble();
     var end = ((v['trimEnd'] as num?) ?? 0).toDouble();
     if (end <= start) end = dur;
+    final p3 = await phase3ExportArgs(c, clip, start, end);
     end = math.min(end, start + maxExportSeconds);
-    final plan = presetPlan(preset, fw, fh, end - start);
+    final plan = presetPlan(preset, fw, fh, (p3['outputSeconds'] as num).toDouble());
     final bg = doc['canvas']['background'] as Map<String, dynamic>;
     final r = await MediaService.exportVideo({
       'src': clip, 'overlay': overlay, 'width': plan.width, 'height': plan.height,
       'fit': bg['fit'] ?? 'cover',
       'focusX': (bg['focus']?['x'] as num?)?.toDouble() ?? 0.5,
       'focusY': (bg['focus']?['y'] as num?)?.toDouble() ?? 0.5,
-      'trimStart': start, 'trimEnd': end, 'audio': true, 'bitrate': plan.videoBps,
+      'trimStart': start, 'trimEnd': end, 'audio': true, 'bitrate': plan.videoBps, ...p3,
       if (name != null) 'name': name, 'notify': true, 'title': '${doc['name']} · ${preset.label}',
     });
     return r['saved'] as String?;
@@ -1059,7 +1310,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     final plan = presetPlan(ExportPreset.pro1080, fw, fh, 1);
     final bg = ss.document['canvas']['background'] as Map<String, dynamic>;
     final saved = await MediaService.coverFrame({
-      'path': clip, 'seconds': t, 'overlay': overlay, 'width': plan.width, 'height': plan.height,
+      'path': _loadedPath ?? clip, 'seconds': t, 'overlay': overlay, 'width': plan.width, 'height': plan.height,
       'fit': bg['fit'] ?? 'cover',
       'focusX': (bg['focus']?['x'] as num?)?.toDouble() ?? 0.5,
       'focusY': (bg['focus']?['y'] as num?)?.toDouble() ?? 0.5,
@@ -1112,4 +1363,53 @@ class _Layers {
     card.dispose();
     top.dispose();
   }
+}
+
+/// Phase 3 MP4 arguments: ordered segments (capped to 3:00 of output), speed, audio mix, subtitles and,
+/// for the card entrance animation, the split base / card / top layers as raw RGBA files.
+Future<Map<String, Object?>> phase3ExportArgs(EditorSession c, String clip, double trimStart, double trimEnd) async {
+  final v = (c.document['video'] as Map?)?.cast<String, dynamic>() ?? <String, dynamic>{};
+  final speed = snapSpeed(v['playbackSpeed']);
+  var segs = segmentsOf(v, clip);
+  if (segs.isEmpty) segs = [VideoSegment(clip, (trimStart * 1000).round(), (trimEnd * 1000).round())];
+  segs = capSegments(segs, (timelineCapSeconds(speed) * 1000).round());
+  final mix = AudioMix.of(v);
+  final anim = CardAnimation.fromId(v['cardAnimation']);
+  final out = <String, Object?>{
+    'segments': [for (final g in segs) g.toJson()],
+    'outputSeconds': outputSeconds(totalMs(segs) / 1000, speed),
+    'speed': speed,
+    'clipVolume': mix.clipVolume,
+    'fadeIn': mix.fadeIn,
+    'fadeOut': mix.fadeOut,
+    if (mix.bgPath != null && mix.bgPath!.isNotEmpty) 'bgAudio': mix.bgPath,
+    'bgVolume': mix.bgVolume,
+    'animation': anim.id,
+    if (v['subtitlesEnabled'] == true) 'subtitles': [for (final q in cuesOf(v)) q.toJson()],
+    'subStyle': v['subtitleStyle'] ?? 'boxed',
+    'subSize': ((v['subtitleSize'] as num?) ?? 1).toDouble(),
+    'subY': ((v['subtitleY'] as num?) ?? 0.82).toDouble(),
+  };
+  if (anim != CardAnimation.none) {
+    final layout = c.layout();
+    final fw = (layout['frame']['width'] as num).toDouble(), fh = (layout['frame']['height'] as num).toDouble();
+    final k = math.min(1.0, 1080 / math.min(fw, fh));
+    final layers = await c.renderLayers((fw * k).round(), (fh * k).round());
+    if (layers != null) {
+      final dir = await getTemporaryDirectory();
+      final stamp = DateTime.now().microsecondsSinceEpoch;
+      final paths = <String>[];
+      for (final (name, px) in [('base', layers.base), ('card', layers.card), ('top', layers.top)]) {
+        final f = File('${dir.path}/layer_${name}_$stamp.rgba');
+        await f.writeAsBytes(px, flush: true);
+        paths.add(f.path);
+      }
+      out['layers'] = paths;
+      out['layerW'] = layers.width;
+      out['layerH'] = layers.height;
+    } else {
+      out['animation'] = 'none';
+    }
+  }
+  return out;
 }

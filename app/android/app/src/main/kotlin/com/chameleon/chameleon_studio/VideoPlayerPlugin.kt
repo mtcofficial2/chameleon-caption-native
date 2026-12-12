@@ -18,7 +18,8 @@ import java.util.concurrent.Executors
 /** Native clip playback into a Flutter texture with sound. Uses SurfaceProducer, which works with
  *  Impeller (the old SurfaceTexture entry shows nothing under Impeller/Vulkan). */
 class VideoPlayerPlugin : FlutterPlugin {
-    private class Player(val producer: TextureRegistry.SurfaceProducer, val mp: MediaPlayer)
+    private class Player(val producer: TextureRegistry.SurfaceProducer, val mp: MediaPlayer) { var speed = 1f }
+    private var music: MediaPlayer? = null
     private var registry: TextureRegistry? = null
     private var channel: MethodChannel? = null
     private val players = HashMap<Long, Player>()
@@ -36,7 +37,30 @@ class VideoPlayerPlugin : FlutterPlugin {
                 try {
                     when (call.method) {
                         "create" -> create(call.argument<String>("path")!!, result)
-                        "play" -> { p?.mp?.start(); result.success(null) }
+                        "play" -> { if (p != null) { if (p.speed != 1f && Build.VERSION.SDK_INT >= 23) p.mp.playbackParams = p.mp.playbackParams.setSpeed(p.speed) else p.mp.start() }; result.success(null) }
+                        "speed" -> {
+                            val sp = (call.argument<Number>("speed") ?: 1).toFloat().coerceIn(0.5f, 2f)
+                            if (p != null) {
+                                p.speed = sp
+                                // setPlaybackParams starts a paused player, so apply only while playing (play() applies it otherwise)
+                                if (p.mp.isPlaying && Build.VERSION.SDK_INT >= 23) p.mp.playbackParams = p.mp.playbackParams.setSpeed(sp)
+                            }
+                            result.success(null)
+                        }
+                        "musicOpen" -> {
+                            music?.release(); music = null
+                            val path = call.argument<String>("path")
+                            if (path != null && File(path).exists()) music = MediaPlayer().apply { setDataSource(path); isLooping = true; prepare() }
+                            result.success(music != null)
+                        }
+                        "musicVolume" -> { val v = (call.argument<Number>("v") ?: 0.25).toFloat(); music?.setVolume(v, v); result.success(null) }
+                        "musicPlay" -> {
+                            val m = music
+                            if (m != null) { val ms = (call.argument<Number>("ms") ?: 0).toLong(); if (m.duration > 0) m.seekTo((ms % m.duration).toInt()); m.start() }
+                            result.success(null)
+                        }
+                        "musicPause" -> { if (music?.isPlaying == true) music?.pause(); result.success(null) }
+                        "musicClose" -> { music?.release(); music = null; result.success(null) }
                         "pause" -> { if (p?.mp?.isPlaying == true) p.mp.pause(); result.success(null) }
                         "seek" -> {
                             val ms = (call.argument<Number>("ms") ?: 0).toLong()
@@ -129,6 +153,7 @@ class VideoPlayerPlugin : FlutterPlugin {
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         players.keys.toList().forEach { dispose(it) }
+        music?.release(); music = null
         channel?.setMethodCallHandler(null)
     }
 

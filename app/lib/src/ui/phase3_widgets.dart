@@ -1,0 +1,438 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import '../engine/engine.dart';
+import '../media.dart';
+import '../phase3.dart';
+import 'pro_widgets.dart';
+import 'theme.dart';
+
+Map<String, dynamic> _video(EditorSession s) => (s.document['video'] as Map?)?.cast<String, dynamic>() ?? <String, dynamic>{};
+
+// ---------------------------------------------------------------- Style: Card entrance (#13)
+class CardEntranceSection extends StatefulWidget {
+  const CardEntranceSection({super.key, required this.session, required this.onChanged});
+  final EditorSession session;
+  final VoidCallback onChanged;
+  @override
+  State<CardEntranceSection> createState() => _CardEntranceSectionState();
+}
+
+class _CardEntranceSectionState extends State<CardEntranceSection> with SingleTickerProviderStateMixin {
+  late final _ctl = AnimationController(vsync: this, duration: const Duration(milliseconds: 650));
+  @override
+  void dispose() {
+    _ctl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cur = CardAnimation.fromId(_video(widget.session)['cardAnimation']);
+    return ProSection(
+      label: 'Card entrance',
+      trailing: Text('MP4 · 0.65 s', style: Pro.mono.copyWith(fontSize: 11)),
+      child: Row(children: [
+        Expanded(
+          child: Wrap(spacing: 8, runSpacing: 8, children: [
+            for (final a in CardAnimation.values)
+              ProPill(
+                key: ValueKey('anim-${a.id}'),
+                label: a.label,
+                on: cur == a,
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  if (widget.session.set('/video/cardAnimation', a.id)) widget.onChanged();
+                  setState(() {});
+                  _ctl.forward(from: 0);
+                },
+              ),
+          ]),
+        ),
+        // instant preview of the entrance
+        SizedBox(
+          width: 54,
+          height: 72,
+          child: DecoratedBox(
+            decoration: BoxDecoration(color: Pro.control, borderRadius: BorderRadius.circular(6), border: Border.all(color: Pro.line)),
+            child: AnimatedBuilder(
+              animation: _ctl,
+              builder: (context, _) {
+                final (alpha, dy) = cardAnimAt(cur, _ctl.isAnimating || _ctl.value > 0 ? _ctl.value * cardAnimSeconds : cardAnimSeconds);
+                return Align(
+                  alignment: Alignment(0, 0.55 + dy * 2 * 72 / 36),
+                  child: Opacity(opacity: alpha, child: Container(width: 40, height: 14, decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(2), border: const Border(top: BorderSide(color: Pro.accent, width: 3))))),
+                );
+              },
+            ),
+          ),
+        ),
+      ]),
+    );
+  }
+}
+
+// ---------------------------------------------------------------- Media: speed (#9) + audio mixer (#8)
+List<Widget> speedAndAudioSections(BuildContext context, EditorSession s, VoidCallback changed, VoidCallback rebuild) {
+  final v = _video(s);
+  final speed = snapSpeed(v['playbackSpeed']);
+  final vol = ((v['clipVolume'] as num?) ?? 1).toDouble();
+  final fadeIn = ((v['audioFadeInSec'] as num?) ?? 0).toDouble();
+  final fadeOut = ((v['audioFadeOutSec'] as num?) ?? 0).toDouble();
+  final bgName = v['bgAudioName'] as String?;
+  final bgPath = v['bgAudioPath'] as String?;
+  final bgVol = ((v['bgAudioVolume'] as num?) ?? 0.25).toDouble();
+  void put(String p, Object? x) {
+    if (s.set(p, x)) changed();
+    rebuild();
+  }
+
+  return [
+    ProSection(
+      label: 'Playback speed',
+      trailing: Text(speedLabel(speed), style: Pro.mono.copyWith(color: speed == 1 ? Pro.text2 : Pro.accent)),
+      child: Wrap(spacing: 8, runSpacing: 8, children: [
+        for (final x in playbackSpeeds) ProPill(key: ValueKey('speed-$x'), dense: true, label: speedLabel(x), on: speed == x, onTap: () => put('/video/playbackSpeed', x)),
+      ]),
+    ),
+    ProSection(
+      label: 'Audio',
+      trailing: Text(AudioMix.of(v).passthrough ? 'Original' : 'Mixed', style: Pro.mono.copyWith(fontSize: 11)),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        ProSlider(
+          label: vol > 1 ? 'Clip volume · Voice boost' : 'Clip volume',
+          value: vol * 100,
+          min: 0,
+          max: 200,
+          format: (x) => '${x.round()}%',
+          onStart: s.beginGroup,
+          onEnd: s.endGroup,
+          onChanged: (x) => put('/video/clipVolume', (x / 5).round() * 5 / 100),
+        ),
+        ProToggle(label: 'Fade in (0.5 s)', value: fadeIn > 0, onChanged: (b) => put('/video/audioFadeInSec', b ? 0.5 : 0)),
+        ProToggle(label: 'Fade out (1 s)', value: fadeOut > 0, onChanged: (b) => put('/video/audioFadeOutSec', b ? 1.0 : 0)),
+        const SizedBox(height: 8),
+        Row(children: [
+          const Icon(Icons.music_note_rounded, size: 18, color: Pro.text2),
+          const SizedBox(width: 8),
+          Expanded(child: Text(bgPath == null ? 'No background track' : (bgName ?? 'Background track'), maxLines: 1, overflow: TextOverflow.ellipsis, style: Pro.body)),
+          if (bgPath != null)
+            TextButton(
+              key: const ValueKey('remove-music'),
+              onPressed: () {
+                s.beginGroup();
+                s.set('/video/bgAudioPath', null);
+                s.set('/video/bgAudioName', null);
+                s.endGroup();
+                changed();
+                rebuild();
+              },
+              child: const Text('Remove'),
+            ),
+          OutlinedButton(
+            key: const ValueKey('pick-music'),
+            onPressed: () async {
+              final r = await MediaService.pickAudio();
+              if (r == null) return;
+              s.beginGroup();
+              s.set('/video/bgAudioPath', r['path']);
+              s.set('/video/bgAudioName', '${r['name'] ?? 'Music'}');
+              s.endGroup();
+              changed();
+              rebuild();
+            },
+            child: Text(bgPath == null ? 'Pick track' : 'Change'),
+          ),
+        ]),
+        if (bgPath != null)
+          ProSlider(
+            label: 'Music volume (loops)',
+            value: bgVol * 100,
+            min: 0,
+            max: 100,
+            format: (x) => '${x.round()}%',
+            onStart: s.beginGroup,
+            onEnd: s.endGroup,
+            onChanged: (x) => put('/video/bgAudioVolume', x.round() / 100),
+          ),
+        const Padding(padding: EdgeInsets.only(top: 6), child: Text('Untouched audio exports instantly (passthrough). Volume, fades, speed, music or multiple clips are mixed on the phone.', style: Pro.caption)),
+      ]),
+    ),
+  ];
+}
+
+// ---------------------------------------------------------------- Subtitles sheet (#6)
+/// Live speech events from SpeechPlugin.kt.
+class SpeechService {
+  static const _ch = MethodChannel('chameleon/speech');
+  static void Function(String method, Object? arg)? listener;
+  static bool _wired = false;
+  static void wire() {
+    if (_wired) return;
+    _wired = true;
+    _ch.setMethodCallHandler((call) async {
+      listener?.call(call.method, call.arguments);
+      return null;
+    });
+  }
+
+  static Future<bool> available() async => (await _ch.invokeMethod<bool>('available')) ?? false;
+  static Future<void> start() {
+    wire();
+    return _ch.invokeMethod('start');
+  }
+
+  static Future<void> stop() => _ch.invokeMethod('stop');
+}
+
+/// Hooks the editor gives the subtitles sheet: timeline position and clip playback for listening.
+class SubtitleHooks {
+  const SubtitleHooks({required this.timelineMs, required this.play, required this.pause});
+  final int Function() timelineMs;
+  final Future<void> Function() play, pause;
+}
+
+Future<void> showSubtitlesSheet(BuildContext context, EditorSession s, VoidCallback changed, SubtitleHooks hooks) =>
+    showProSheet(context, heightFactor: 0.75, builder: (_) => SubtitlesSheet(session: s, onChanged: changed, hooks: hooks));
+
+class SubtitlesSheet extends StatefulWidget {
+  const SubtitlesSheet({super.key, required this.session, required this.onChanged, required this.hooks});
+  final EditorSession session;
+  final VoidCallback onChanged;
+  final SubtitleHooks hooks;
+  @override
+  State<SubtitlesSheet> createState() => _SubtitlesSheetState();
+}
+
+class _SubtitlesSheetState extends State<SubtitlesSheet> {
+  EditorSession get s => widget.session;
+  bool _listening = false;
+  int? _phraseStart;
+  String _partial = '';
+  int _nonce = 0;
+
+  List<SubtitleCue> get cues => cuesOf(_video(s));
+  void _save(List<SubtitleCue> l, {bool enable = false}) {
+    s.beginGroup();
+    s.set('/video/subtitles', [for (final c in l) c.toJson()]);
+    if (enable) s.set('/video/subtitlesEnabled', true);
+    s.endGroup();
+    widget.onChanged();
+    setState(() {});
+  }
+
+  @override
+  void dispose() {
+    if (_listening) {
+      SpeechService.stop();
+      widget.hooks.pause();
+    }
+    SpeechService.listener = null;
+    super.dispose();
+  }
+
+  Future<void> _toggleListen() async {
+    if (_listening) {
+      await SpeechService.stop();
+      await widget.hooks.pause();
+      setState(() => _listening = false);
+      return;
+    }
+    try {
+      if (!await MediaService.requestMic()) {
+        if (mounted) proToast(context, 'Allow the microphone, then tap Auto-caption again.');
+        return;
+      }
+      if (!await SpeechService.available()) {
+        if (mounted) proToast(context, 'Speech recognition is not available on this phone.');
+        return;
+      }
+      SpeechService.listener = (m, a) {
+        if (!mounted) return;
+        final now = widget.hooks.timelineMs();
+        if (m == 'speechBegin') _phraseStart = now;
+        if (m == 'speechPartial') {
+          _phraseStart ??= now;
+          setState(() => _partial = '${a ?? ''}');
+        }
+        if (m == 'speechResult') {
+          final start = _phraseStart ?? (now - 2000).clamp(0, now);
+          _phraseStart = null;
+          _partial = '';
+          var l = cues;
+          for (final c in cuesFromPhrase('${a ?? ''}', start, now)) {
+            l = [...l, c]..sort((x, y) => x.startMs.compareTo(y.startMs));
+          }
+          _save(l, enable: true);
+        }
+      };
+      await SpeechService.start();
+      await widget.hooks.play();
+      setState(() => _listening = true);
+    } on Object catch (e) {
+      if (mounted) proToast(context, 'Could not start speech capture: $e');
+    }
+  }
+
+  Future<void> _importSrt() async {
+    final txt = await MediaService.pickText();
+    if (txt == null) return;
+    final l = parseSrt(txt);
+    if (l.isEmpty) {
+      if (mounted) proToast(context, 'No subtitles found in that file.');
+      return;
+    }
+    _nonce++;
+    _save(l, enable: true);
+    if (mounted) proToast(context, 'Imported ${l.length} cues');
+  }
+
+  String _t(int ms) => clock(ms / 1000, tenths: true);
+
+  @override
+  Widget build(BuildContext context) {
+    final v = _video(s);
+    final l = cues;
+    final on = v['subtitlesEnabled'] == true;
+    final style = '${v['subtitleStyle'] ?? 'boxed'}';
+    final size = ((v['subtitleSize'] as num?) ?? 1).toDouble();
+    return Column(mainAxisSize: MainAxisSize.min, children: [
+      ProSheetHeader(title: 'Subtitles', trailing: Switch(key: const ValueKey('subs-enabled'), value: on, onChanged: (b) { if (s.set('/video/subtitlesEnabled', b)) widget.onChanged(); setState(() {}); })),
+      Flexible(
+        child: ListView(shrinkWrap: true, padding: const EdgeInsets.only(bottom: 24), children: [
+          ProSection(first: true, label: 'Create', child: Wrap(spacing: 8, runSpacing: 8, children: [
+            FilledButton.icon(
+              key: const ValueKey('auto-caption'),
+              onPressed: _toggleListen,
+              icon: Icon(_listening ? Icons.stop_rounded : Icons.mic_none_rounded, size: 18),
+              label: Text(_listening ? 'Stop listening' : 'Auto-caption (listen)'),
+            ),
+            OutlinedButton.icon(key: const ValueKey('import-srt'), onPressed: _importSrt, icon: const Icon(Icons.subtitles_outlined, size: 18), label: const Text('Import .srt')),
+            OutlinedButton.icon(
+              key: const ValueKey('add-cue'),
+              onPressed: () {
+                _nonce++;
+                _save(addCueAt(l, widget.hooks.timelineMs()), enable: true);
+              },
+              icon: const Icon(Icons.add_rounded, size: 18),
+              label: const Text('Add cue at playhead'),
+            ),
+            if (_listening || _partial.isNotEmpty)
+              Text(_partial.isEmpty ? 'Listening… play the clip aloud or speak.' : '“$_partial”', style: Pro.caption.copyWith(color: Pro.accent)),
+            const Text('Auto-caption plays your clip and transcribes what the phone hears (on-device where supported). Edit any cue below.', style: Pro.caption),
+          ])),
+          ProSection(label: 'Style', child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Wrap(spacing: 8, children: [
+              ProPill(label: 'Boxed pill', on: style == 'boxed', onTap: () { if (s.set('/video/subtitleStyle', 'boxed')) widget.onChanged(); setState(() {}); }),
+              ProPill(label: 'Bottom outline', on: style == 'bottom', onTap: () { if (s.set('/video/subtitleStyle', 'bottom')) widget.onChanged(); setState(() {}); }),
+            ]),
+            ProSlider(label: 'Size', value: size * 100, min: 60, max: 180, format: (x) => '${x.round()}%', onStart: s.beginGroup, onEnd: s.endGroup,
+                onChanged: (x) { if (s.set('/video/subtitleSize', x.round() / 100)) widget.onChanged(); setState(() {}); }),
+            ProSlider(label: 'Position', value: (((v['subtitleY'] as num?) ?? 0.82).toDouble()) * 100, min: 5, max: 95, format: (x) => '${x.round()}%', onStart: s.beginGroup, onEnd: s.endGroup,
+                onChanged: (x) { if (s.set('/video/subtitleY', x.round() / 100)) widget.onChanged(); setState(() {}); }),
+          ])),
+          ProSection(
+            label: 'Cues',
+            trailing: Text('${l.length}', style: Pro.mono),
+            child: Column(children: [
+              if (l.isEmpty) const Align(alignment: Alignment.centerLeft, child: Text('No cues yet.', style: Pro.caption)),
+              for (var i = 0; i < l.length; i++)
+                Padding(
+                  key: ValueKey('cue-$_nonce-$i'),
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Column(children: [
+                      _timeBtn(_t(l[i].startMs), () => _save([for (var j = 0; j < l.length; j++) j == i ? SubtitleCue(widget.hooks.timelineMs().clamp(0, l[i].endMs - 100), l[i].endMs, l[i].text) : l[j]])),
+                      _timeBtn(_t(l[i].endMs), () => _save([for (var j = 0; j < l.length; j++) j == i ? SubtitleCue(l[i].startMs, widget.hooks.timelineMs() > l[i].startMs + 100 ? widget.hooks.timelineMs() : l[i].startMs + 1000, l[i].text) : l[j]])),
+                    ]),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: TextFormField(
+                        initialValue: l[i].text,
+                        maxLength: 240,
+                        minLines: 1,
+                        maxLines: 3,
+                        decoration: const InputDecoration(counterText: '', isDense: true),
+                        onChanged: (t) {
+                          final cur = cues;
+                          if (i < cur.length) {
+                            s.set('/video/subtitles/$i/text', t);
+                            widget.onChanged();
+                          }
+                        },
+                      ),
+                    ),
+                    IconButton(tooltip: 'Delete cue', onPressed: () { _nonce++; _save([...l]..removeAt(i)); }, icon: const Icon(Icons.delete_outline_rounded, size: 18)),
+                  ]),
+                ),
+              if (l.isNotEmpty) const Align(alignment: Alignment.centerLeft, child: Text('Tap a time to set it to the playhead.', style: Pro.caption)),
+            ]),
+          ),
+        ]),
+      ),
+    ]);
+  }
+
+  Widget _timeBtn(String label, VoidCallback onTap) => InkWell(
+        onTap: onTap,
+        child: Padding(padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 6), child: Text(label, style: Pro.mono.copyWith(fontSize: 11, color: Pro.accent))),
+      );
+}
+
+/// The active subtitle drawn over the live preview, matching VideoExporter.renderSubtitle.
+class SubtitleOverlay extends StatelessWidget {
+  const SubtitleOverlay({super.key, required this.video, required this.timelineMs});
+  final Map<String, dynamic> video;
+  final int timelineMs;
+  @override
+  Widget build(BuildContext context) {
+    if (video['subtitlesEnabled'] != true) return const SizedBox.shrink();
+    final cue = cueAt(cuesOf(video), timelineMs);
+    if (cue == null || cue.text.trim().isEmpty) return const SizedBox.shrink();
+    final boxed = video['subtitleStyle'] != 'bottom';
+    final y = ((video['subtitleY'] as num?) ?? 0.82).toDouble();
+    final size = ((video['subtitleSize'] as num?) ?? 1).toDouble();
+    return LayoutBuilder(builder: (context, c) {
+      final fs = c.maxWidth * 0.045 * size;
+      final text = Text(
+        cue.text,
+        textAlign: TextAlign.center,
+        style: TextStyle(fontSize: fs, height: 1.08, fontWeight: FontWeight.w700, color: Colors.white, shadows: boxed ? null : const [Shadow(blurRadius: 3, color: Colors.black), Shadow(offset: Offset(1, 1), blurRadius: 2, color: Colors.black)]),
+      );
+      return IgnorePointer(
+        child: Align(
+          alignment: Alignment(0, y * 2 - 1),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: c.maxWidth * 0.84 + fs * 1.2),
+            child: Container(
+              key: const ValueKey('live-subtitle'),
+              padding: EdgeInsets.symmetric(horizontal: fs * 0.6, vertical: fs * 0.32),
+              decoration: boxed ? BoxDecoration(color: const Color(0xC8000000), borderRadius: BorderRadius.circular(fs * 0.45)) : null,
+              child: text,
+            ),
+          ),
+        ),
+      );
+    });
+  }
+}
+
+// ---------------------------------------------------------------- Share to Chameleon dialog (Phase-2 polish)
+enum ShareChoice { photoPost, quote }
+
+/// "New Photo Post" vs "Use as Quote Screenshot" for an image shared while a project is open.
+Future<ShareChoice?> showShareChoiceDialog(BuildContext context) => showDialog<ShareChoice>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        key: const ValueKey('share-choice'),
+        backgroundColor: Pro.surface,
+        title: const Text('Shared image'),
+        content: const Text('Start a new photo post with it, or drop it into the open project as a quote screenshot?'),
+        actions: [
+          TextButton(key: const ValueKey('share-new-photo'), onPressed: () => Navigator.pop(ctx, ShareChoice.photoPost), child: const Text('New Photo Post')),
+          FilledButton(key: const ValueKey('share-as-quote'), onPressed: () => Navigator.pop(ctx, ShareChoice.quote), child: const Text('Use as Quote Screenshot')),
+        ],
+      ),
+    );

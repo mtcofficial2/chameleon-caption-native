@@ -37,6 +37,12 @@ class MediaService {
   static Future<String?> pickJson() => _ch.invokeMethod<String>('pickJson');
   /// Quote screenshot for the video headline card (lossless PNG in app storage; returns path, width, height).
   static Future<Map<String, dynamic>?> pickQuote() async => (await _ch.invokeMethod<Map>('pickQuote'))?.cast<String, dynamic>();
+  /// Background music (MP3 / M4A / WAV) copied into app storage: {path, name, duration}.
+  static Future<Map<String, dynamic>?> pickAudio() async => (await _ch.invokeMethod<Map>('pickAudio'))?.cast<String, dynamic>();
+  /// Text file contents (.srt subtitles), or null when cancelled.
+  static Future<String?> pickText() => _ch.invokeMethod<String>('pickText');
+  /// RECORD_AUDIO for on-device speech subtitles; true when already granted.
+  static Future<bool> requestMic() async => (await _ch.invokeMethod<bool>('requestMic')) ?? false;
   static Future<Map<String, dynamic>?> pickLogo() async => (await _ch.invokeMethod<Map>('pickLogo'))?.cast<String, dynamic>();
   /// Opens the Android share sheet for a file saved by savePng / exportVideo (MediaStore content URI).
   static Future<void> share(String saved) => _ch.invokeMethod('share', {'saved': saved});

@@ -24,6 +24,19 @@ struct ValidationResult { bool ok; Json doc; std::string error; };
 ValidationResult validateDesign(const Json& value);
 Json readVideoSettings(const Json& value, const std::string& today);
 Json defaultVideoSettings(const std::string& today);
+// Phase 3 video settings (all optional, defaults keep the fast AAC passthrough export):
+// cardAnimation none|fadeIn|slideUp, playbackSpeed (snapped to kPlaybackSpeeds), clipVolume 0..2 (>1 = voice boost
+// with a soft limiter), audioFadeIn/OutSec, background track (path, name, volume, loops), ordered clip segments
+// [{path,startMs,endMs}] (empty = single clip + trimStart/trimEnd) and timed subtitles [{startMs,endMs,text}]
+// in edit-timeline milliseconds (sorted).
+constexpr double kPlaybackSpeeds[6] = {0.5, 0.75, 1.0, 1.25, 1.5, 2.0};
+constexpr double kClipVolumeMax = 2.0, kAudioFadeMax = 5.0, kBgAudioVolumeDefault = 0.25;
+constexpr double kSubtitleSizeMin = 0.6, kSubtitleSizeMax = 1.8, kSubtitleYMin = 0.05, kSubtitleYMax = 0.95, kSubtitleYDefault = 0.82;
+constexpr double kMinSegmentMs = 100;
+constexpr size_t kMaxSegments = 24, kMaxSubtitleCues = 600, kMaxSubtitleText = 240, kMaxMediaPath = 1024;
+double snapPlaybackSpeed(const Json& v);
+Json readSegments(const Json& value);
+Json readSubtitles(const Json& value);
 // Optional per-design caption-card extras (any kind): quote screenshot for photo / text cards
 // (video posts keep theirs in "video"), editorial tag pill and ==keyword== highlight style.
 // Only written when the design carries a "card" object, so older files serialize unchanged.

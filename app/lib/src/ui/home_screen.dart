@@ -8,6 +8,7 @@ import '../app_state.dart';
 import '../engine/engine.dart';
 import '../media.dart';
 import '../phase2.dart';
+import '../phase3.dart';
 import 'phase2_widgets.dart';
 import '../sync/account_service.dart';
 import 'pro_widgets.dart';
@@ -35,6 +36,33 @@ class _HomeScreenState extends State<HomeScreen> {
   final _search = TextEditingController();
   String _q = '';
   String _tag = 'All';
+  /// Multi-select (bulk delete) in Recents: null when off, else the selected project ids.
+  Set<String>? _sel;
+  bool get selecting => _sel != null;
+  void _toggleSel(String id) => setState(() {
+        final s = _sel ?? <String>{};
+        s.contains(id) ? s.remove(id) : s.add(id);
+        _sel = s;
+      });
+  void _startSelect([String? id]) {
+    HapticFeedback.selectionClick();
+    setState(() => _sel = {if (id != null) id});
+  }
+  void _endSelect() => setState(() => _sel = null);
+  Future<void> _bulkDelete() async {
+    final ids = _sel?.toList() ?? const <String>[];
+    if (ids.isEmpty) return;
+    final n = ids.length;
+    final ok = await proConfirm(context, title: 'Delete $n project${n == 1 ? '' : 's'}?', body: 'This cannot be undone.', ok: 'Delete', destructive: true);
+    if (!ok || !mounted) return;
+    state.deleteDesigns(ids);
+    for (final id in ids) {
+      _cache.remove(id);
+      _tagCache.remove(id);
+    }
+    setState(() => _sel = null);
+    proToast(context, 'Deleted $n project${n == 1 ? '' : 's'}');
+  }
   static final Map<String, (String, List<String>)> _tagCache = {};
 
   /// Tags of a saved project (read from its document once per updatedAt).
@@ -95,7 +123,9 @@ class _HomeScreenState extends State<HomeScreen> {
       final aspect = kind == DesignKind.captionCard ? 'Card' : '${doc['canvas']['aspectRatio'] ?? ''}'.replaceAll('/', ':');
       final v = doc['video'] as Map?;
       var dur = 0.0;
-      if (v != null) {
+      if (v != null && v['segments'] is List && (v['segments'] as List).isNotEmpty) {
+        dur = (totalMs(segmentsOf(Map<String, dynamic>.from(v), null)) / 1000 / snapSpeed(v['playbackSpeed'])).clamp(0.0, 180.0);
+      } else if (v != null) {
         final a = ((v['trimStart'] as num?) ?? 0).toDouble();
         var b = ((v['trimEnd'] as num?) ?? 0).toDouble();
         if (b <= a) b = ((v['sourceDuration'] as num?) ?? 0).toDouble();
@@ -173,7 +203,12 @@ class _HomeScreenState extends State<HomeScreen> {
         .where((p) => _q.isEmpty || '${p['name']}'.toLowerCase().contains(_q.toLowerCase()))
         .where((p) => matchesTag(_tagsOf(p), _tag))
         .toList();
-    return Stack(children: [
+    return PopScope(
+      canPop: !selecting,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && selecting) _endSelect();
+      },
+      child: Stack(children: [
       CustomScrollView(slivers: [
         SliverPadding(
           padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
@@ -226,8 +261,17 @@ class _HomeScreenState extends State<HomeScreen> {
               ],
             ]),
             const SizedBox(height: 22),
-            const Text('RECENT', style: Pro.eyebrow),
-            const SizedBox(height: 10),
+            Row(children: [
+              const Expanded(child: Text('RECENT', style: Pro.eyebrow)),
+              if (projects.isNotEmpty)
+                TextButton(
+                  key: const ValueKey('select-projects'),
+                  style: TextButton.styleFrom(minimumSize: const Size(0, 30), padding: const EdgeInsets.symmetric(horizontal: 10)),
+                  onPressed: selecting ? _endSelect : () => _startSelect(),
+                  child: Text(selecting ? 'Done' : 'Select'),
+                ),
+            ]),
+            const SizedBox(height: 6),
           ]),
         ),
         if (projects.isEmpty)
@@ -249,6 +293,9 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
       ]),
+      if (selecting)
+        Positioned(left: 12, right: 12, bottom: 12, child: _selectionBar(projects))
+      else
       Positioned(
         right: 20,
         bottom: 20,
@@ -260,7 +307,41 @@ class _HomeScreenState extends State<HomeScreen> {
           label: const Text('New'),
         ),
       ),
-    ]);
+    ]),
+    );
+  }
+
+  Widget _selectionBar(List<Map<String, dynamic>> projects) {
+    final sel = _sel ?? const <String>{};
+    final allIds = {for (final p in projects) '${p['id']}'};
+    final allOn = allIds.isNotEmpty && allIds.every(sel.contains);
+    return Material(
+      key: const ValueKey('selection-bar'),
+      color: Pro.surface,
+      elevation: 8,
+      shadowColor: Colors.black,
+      shape: RoundedRectangleBorder(borderRadius: Pro.r12, side: Pro.hairline),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+        child: Row(children: [
+          IconButton(key: const ValueKey('select-cancel'), tooltip: 'Cancel', visualDensity: VisualDensity.compact, constraints: const BoxConstraints.tightFor(width: 36, height: 36), padding: EdgeInsets.zero, onPressed: _endSelect, icon: const Icon(Icons.close_rounded, size: 20)),
+          Expanded(child: Text('${sel.length} selected', key: const ValueKey('selected-count'), maxLines: 1, overflow: TextOverflow.ellipsis, style: Pro.bodyStrong)),
+          TextButton(
+            key: const ValueKey('select-all'),
+            style: TextButton.styleFrom(minimumSize: const Size(0, 36), padding: const EdgeInsets.symmetric(horizontal: 8), tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+            onPressed: () => setState(() => _sel = allOn ? <String>{} : {...allIds}),
+            child: Text(allOn ? 'Deselect all' : 'Select all'),
+          ),
+          const SizedBox(width: 4),
+          FilledButton(
+            key: const ValueKey('bulk-delete'),
+            style: FilledButton.styleFrom(backgroundColor: Pro.red, minimumSize: const Size(0, 36), padding: const EdgeInsets.symmetric(horizontal: 12), tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+            onPressed: sel.isEmpty ? null : _bulkDelete,
+            child: Text('Delete (${sel.length})'),
+          ),
+        ]),
+      ),
+    );
   }
 
   Widget _card(Map<String, dynamic> p) {
@@ -269,16 +350,37 @@ class _HomeScreenState extends State<HomeScreen> {
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Expanded(
         child: GestureDetector(
-          onTap: () => state.openDesign('${p['id']}'),
-          onLongPress: () => _actions(p),
+          key: ValueKey('project-${p['id']}'),
+          onTap: () => selecting ? _toggleSel('${p['id']}') : state.openDesign('${p['id']}'),
+          onLongPress: () => selecting ? _toggleSel('${p['id']}') : _startSelect('${p['id']}'),
           child: Container(
             clipBehavior: Clip.antiAlias,
-            decoration: BoxDecoration(color: Pro.surface, borderRadius: Pro.r12, border: Pro.hairlineBox),
+            decoration: BoxDecoration(
+              color: Pro.surface,
+              borderRadius: Pro.r12,
+              border: (_sel?.contains('${p['id']}') ?? false) ? Border.all(color: const Color(0xFF4F8CFF), width: 2) : Pro.hairlineBox,
+            ),
             child: Stack(fit: StackFit.expand, children: [
               if (m?.image != null) Padding(padding: const EdgeInsets.all(6), child: RawImage(image: m!.image, fit: BoxFit.contain, filterQuality: FilterQuality.medium))
               else Center(child: Icon(_kindIcon(kind), color: Pro.text3, size: 28)),
               if ((m?.aspect ?? '').isNotEmpty) Positioned(top: 8, left: 8, child: ProBadge(m!.aspect)),
               if (kind == DesignKind.video && (m?.duration ?? 0) > 0) Positioned(bottom: 8, right: 8, child: ProBadge(clock(m!.duration), icon: Icons.play_arrow_rounded)),
+              if (selecting)
+                Positioned(
+                  top: 8,
+                  right: 8,
+                  child: Container(
+                    key: ValueKey('check-${p['id']}'),
+                    width: 24,
+                    height: 24,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: (_sel?.contains('${p['id']}') ?? false) ? const Color(0xFF4F8CFF) : const Color(0x99000000),
+                      border: Border.all(color: Colors.white, width: 1.5),
+                    ),
+                    child: (_sel?.contains('${p['id']}') ?? false) ? const Icon(Icons.check_rounded, size: 16, color: Colors.white) : null,
+                  ),
+                ),
             ]),
           ),
         ),

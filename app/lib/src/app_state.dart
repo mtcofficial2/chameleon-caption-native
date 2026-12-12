@@ -127,6 +127,13 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Bulk delete from Recents: the same per-project flow (local store + cloud-sync tombstones).
+  void deleteDesigns(Iterable<String> ids) {
+    for (final id in ids.toList()) {
+      deleteDesign(id);
+    }
+  }
+
   void refresh() => notifyListeners();
 
   /// Share to Chameleon: videos open a new Video post; images open a Photo post, or ask when a project is open.

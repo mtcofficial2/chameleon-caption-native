@@ -21,6 +21,7 @@ import 'quote_edit.dart';
 import 'crop_screen.dart';
 import 'safe_zones.dart';
 import 'x_link_sheet.dart';
+import 'phase3_widgets.dart';
 
 /// The six editor dock panels (Media, Text, Layout, Style, Brand, Social) as clean dark sheets
 /// that leave the canvas visible. Every control writes through EditorSession.set (C++ document + undo).
@@ -36,16 +37,17 @@ enum InspectorPanel {
   final String title;
 }
 
-Future<void> showInspector(BuildContext context, {required AppState state, required EditorSession session, required VoidCallback onChanged, required VoidCallback onPickMedia, InspectorPanel panel = InspectorPanel.text}) {
+Future<void> showInspector(BuildContext context, {required AppState state, required EditorSession session, required VoidCallback onChanged, required VoidCallback onPickMedia, InspectorPanel panel = InspectorPanel.text, VoidCallback? onSubtitles}) {
   return showProSheet(
     context,
     heightFactor: 0.6,
-    builder: (_) => Inspector(state: state, session: session, onChanged: onChanged, onPickMedia: onPickMedia, panel: panel),
+    builder: (_) => Inspector(state: state, session: session, onChanged: onChanged, onPickMedia: onPickMedia, panel: panel, onSubtitles: onSubtitles),
   );
 }
 
 class Inspector extends StatefulWidget {
-  const Inspector({super.key, required this.state, required this.session, required this.onChanged, required this.onPickMedia, this.panel = InspectorPanel.text});
+  const Inspector({super.key, required this.state, required this.session, required this.onChanged, required this.onPickMedia, this.panel = InspectorPanel.text, this.onSubtitles});
+  final VoidCallback? onSubtitles;
   final AppState state;
   final EditorSession session;
   final VoidCallback onChanged;
@@ -187,6 +189,7 @@ class _InspectorState extends State<Inspector> {
           ProPill(label: 'Fill frame', icon: Icons.crop_free, on: (bg['fit'] ?? 'cover') == 'cover', onTap: () => put('/canvas/background/fit', 'cover')),
           ProPill(label: isVideo ? 'Show full video' : 'Show full photo', icon: Icons.fit_screen_outlined, on: bg['fit'] == 'contain', onTap: () => put('/canvas/background/fit', 'contain')),
         ])),
+      if (isVideo && video != null) ...speedAndAudioSections(context, s, widget.onChanged, () { if (mounted) setState(() {}); }),
       if (kind == 'photo-graphic' && bg['type'] == 'image')
         ProSection(label: 'Photo', child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           ProToggle(label: 'Darken behind caption', value: bg['scrim'] == true, onChanged: (b) => put('/canvas/background/scrim', b)),
@@ -238,6 +241,23 @@ class _InspectorState extends State<Inspector> {
       ),
       _pillSection(),
       if ((isVideo && video != null) || kind == 'photo-graphic') _quoteSection(),
+      if (isVideo && video != null && widget.onSubtitles != null)
+        ProSection(
+          label: 'Subtitles',
+          trailing: Text('${(video!['subtitles'] as List?)?.length ?? 0} cues · ${video!['subtitlesEnabled'] == true ? 'On' : 'Off'}', style: Pro.mono.copyWith(fontSize: 11)),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: OutlinedButton.icon(
+              key: const ValueKey('open-subtitles'),
+              onPressed: () {
+                Navigator.pop(context);
+                widget.onSubtitles!();
+              },
+              icon: const Icon(Icons.closed_caption_outlined, size: 18),
+              label: const Text('Timed subtitles'),
+            ),
+          ),
+        ),
       ProSection(label: 'Subtitle', child: Column(children: [
         input('Publication / kicker', text('masthead'), (t) => setText('masthead', t), maxLength: 80),
         ProToggle(label: 'Show footer', value: doc['showFooter'] != false, onChanged: (b) => put('/showFooter', b)),
@@ -439,6 +459,7 @@ class _InspectorState extends State<Inspector> {
             if (_paletteNote != null) Padding(padding: const EdgeInsets.only(top: 6), child: Text(_paletteNote!, style: Pro.caption)),
           ]),
         ),
+      if (isVideo && v != null) CardEntranceSection(session: s, onChanged: widget.onChanged),
       if (isVideo && v != null)
         ProSection(label: 'Frame', child: Column(children: [
           ProToggle(label: 'Newsroom frame lines', value: v['showFrame'] == true, onChanged: (b) => put('/video/showFrame', b)),

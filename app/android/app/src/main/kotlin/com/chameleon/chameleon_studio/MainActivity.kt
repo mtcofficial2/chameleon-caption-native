@@ -154,6 +154,7 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         flutterEngine.plugins.add(ChameleonTexturePlugin())
         flutterEngine.plugins.add(VideoPlayerPlugin())
+        flutterEngine.plugins.add(SpeechPlugin())
         val mediaChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "chameleon/media")
         mediaChannelRef = mediaChannel
         mediaChannel.setMethodCallHandler { call, result ->
@@ -162,6 +163,20 @@ class MainActivity : FlutterActivity() {
                 "pickVideo" -> pick("video", result)
                 "pickLogo" -> pick("logo", result)
                 "pickQuote" -> pick("quote", result)
+                "pickAudio" -> pick("audio", result)
+                "pickText" -> {
+                    if (pendingJson != null) { result.error("busy", "picker already open", null) } else {
+                        pendingJson = result
+                        startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply { addCategory(Intent.CATEGORY_OPENABLE); type = "*/*"
+                            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/x-subrip", "text/plain", "text/*", "application/octet-stream")) }, REQ_JSON)
+                    }
+                }
+                "requestMic" -> {
+                    if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                        requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), REQ_MIC)
+                        result.success(false)
+                    } else result.success(true)
+                }
                 "share" -> {
                     val key = call.argument<String>("saved") ?: ""
                     val hit = savedUris[key]
@@ -227,14 +242,24 @@ class MainActivity : FlutterActivity() {
                             val out = File(cacheDir, stamp("export", ".mp4"))
                             var last = -1
                             val r = runCatching {
+                                fun d(k: String, def: Double) = ((a[k] as Number?) ?: def).toDouble()
+                                val segs = (a["segments"] as List<*>?)?.mapNotNull { m -> (m as? Map<*, *>)?.let { Segment(it["path"] as String, ((it["startMs"] as Number).toLong()) * 1000, ((it["endMs"] as Number).toLong()) * 1000) } }
+                                    ?.takeIf { it.isNotEmpty() }
+                                    ?: listOf(Segment(a["src"] as String, (d("trimStart", 0.0) * 1_000_000).toLong(), (d("trimEnd", 0.0) * 1_000_000).toLong()))
+                                val cues = (a["subtitles"] as List<*>?)?.mapNotNull { m -> (m as? Map<*, *>)?.let { Cue((it["startMs"] as Number).toLong(), (it["endMs"] as Number).toLong(), (it["text"] as String?) ?: "") } } ?: emptyList()
                                 val info = VideoExporter(
-                                    src = a["src"] as String, overlayPng = a["overlay"] as String?, outPath = out.absolutePath,
+                                    segments = segs, overlayPng = a["overlay"] as String?, outPath = out.absolutePath,
                                     outW = (a["width"] as Number).toInt(), outH = (a["height"] as Number).toInt(),
-                                    fitCover = a["fit"] != "contain", focusX = ((a["focusX"] as Number?) ?: 0.5).toFloat(), focusY = ((a["focusY"] as Number?) ?: 0.5).toFloat(),
-                                    trimStart = (a["trimStart"] as Number).toDouble(), trimEnd = (a["trimEnd"] as Number).toDouble(), withAudio = a["audio"] != false,
+                                    fitCover = a["fit"] != "contain", focusX = d("focusX", 0.5).toFloat(), focusY = d("focusY", 0.5).toFloat(),
+                                    withAudio = a["audio"] != false,
                                     progress = { p -> val pc = (p * 100).toInt(); if (pc != last) { last = pc; if (notify) notifyProgress(notifyTitle, p); runOnUiThread { mediaChannel.invokeMethod("exportProgress", p) } } },
                                     cancelled = { exportCancel },
                                     bitrate = ((a["bitrate"] as Number?) ?: 0).toInt(),
+                                    speed = d("speed", 1.0), clipVolume = d("clipVolume", 1.0), fadeInSec = d("fadeIn", 0.0), fadeOutSec = d("fadeOut", 0.0),
+                                    bgAudio = a["bgAudio"] as String?, bgVolume = d("bgVolume", 0.25),
+                                    layers = (a["layers"] as List<*>?)?.map { it as String }, layerW = ((a["layerW"] as Number?) ?: 0).toInt(), layerH = ((a["layerH"] as Number?) ?: 0).toInt(),
+                                    animation = (a["animation"] as String?) ?: "none",
+                                    cues = cues, subStyle = (a["subStyle"] as String?) ?: "boxed", subSize = d("subSize", 1.0), subY = d("subY", 0.82),
                                 ).run()
                                 val name = (a["name"] as String?)?.takeIf { it.isNotBlank() } ?: ("chameleon_" + System.currentTimeMillis() + ".mp4")
                                 val saved = saveVideo(out, name)
@@ -293,9 +318,11 @@ class MainActivity : FlutterActivity() {
         if (pending != null) { result.error("busy", "picker already open", null); return }
         pending = result
         pendingKind = kind
-        val mime = if (kind == "video") "video/*" else "image/*"
+        val mime = if (kind == "video") "video/*" else if (kind == "audio") "audio/*" else "image/*"
         // Single selection is the photo picker default; the clipData fallback below covers pickers that still return a ClipData.
-        val intent = if (Build.VERSION.SDK_INT >= 33) {
+        val intent = if (kind == "audio") {
+            Intent(Intent.ACTION_OPEN_DOCUMENT).apply { addCategory(Intent.CATEGORY_OPENABLE); type = "audio/*" }
+        } else if (Build.VERSION.SDK_INT >= 33) {
             Intent(MediaStore.ACTION_PICK_IMAGES).apply { type = mime }
         } else {
             Intent(Intent.ACTION_OPEN_DOCUMENT).apply { addCategory(Intent.CATEGORY_OPENABLE); type = mime }
@@ -326,7 +353,7 @@ class MainActivity : FlutterActivity() {
         if (resultCode != Activity.RESULT_OK || uri == null) { result.success(null); return }
         val kind = pendingKind
         io.execute {
-            val r = runCatching { when (kind) { "image" -> importImage(uri); "logo" -> importLogo(uri); "quote" -> importQuote(uri); else -> importVideo(uri) } }
+            val r = runCatching { when (kind) { "image" -> importImage(uri); "logo" -> importLogo(uri); "quote" -> importQuote(uri); "audio" -> importAudio(uri); else -> importVideo(uri) } }
             runOnUiThread { r.fold({ result.success(it) }, { result.error("import", it.message, null) }) }
         }
     }
@@ -395,6 +422,19 @@ class MainActivity : FlutterActivity() {
         return mapOf("path" to out.absolutePath, "width" to bmp.width, "height" to bmp.height, "contentType" to "image/png", "lossless" to true)
     }
 
+    /** Background music: copied byte for byte into app storage (MP3 / M4A / WAV / OGG). */
+    private fun importAudio(uri: Uri): Map<String, Any> {
+        val dir = File(filesDir, "audio").apply { mkdirs() }
+        var name = "music"
+        runCatching { contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c -> if (c.moveToFirst()) name = c.getString(0) ?: name } }
+        val ext = name.substringAfterLast('.', "m4a").take(5)
+        val out = File(dir, stamp("music", "." + ext))
+        contentResolver.openInputStream(uri)!!.use { input -> FileOutputStream(out).use { input.copyTo(it) } }
+        val mmr = MediaMetadataRetriever()
+        val dur = try { mmr.setDataSource(out.absolutePath); (mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L) / 1000.0 } catch (e: Exception) { 0.0 } finally { mmr.release() }
+        return mapOf("path" to out.absolutePath, "name" to name, "duration" to dur)
+    }
+
     /** Copies the clip into app storage (it never leaves the phone) and extracts a poster frame. */
     private fun importVideo(uri: Uri): Map<String, Any> {
         val dir = File(filesDir, "clips").apply { mkdirs() }
@@ -444,7 +484,7 @@ class MainActivity : FlutterActivity() {
     }
 
     companion object {
-        private const val REQ_PICK = 4107; private const val REQ_JSON = 4108; private const val REQ_NOTIF = 4109
+        private const val REQ_PICK = 4107; private const val REQ_JSON = 4108; private const val REQ_NOTIF = 4109; private const val REQ_MIC = 4110
         private const val EXPORT_CHANNEL = "chameleon_exports"
         private const val NOTIF_PROGRESS = 7101; private const val NOTIF_DONE = 7200
         private const val EXTRA_OPEN_SAVED = "chameleon_open_saved"

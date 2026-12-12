@@ -1,0 +1,261 @@
+import 'dart:math' as math;
+
+/// Phase 3 pure logic (mirrored by VideoExporter.kt): card entrance easing, playback speed math,
+/// audio mixer helpers, multi-clip segments and timed subtitles (.srt).
+
+// ---------------------------------------------------------------- #13 Card entrance animation
+enum CardAnimation {
+  none('none', 'Off'),
+  fadeIn('fadeIn', 'Fade in'),
+  slideUp('slideUp', 'Slide up');
+
+  const CardAnimation(this.id, this.label);
+  final String id, label;
+  static CardAnimation fromId(Object? id) => values.firstWhere((a) => a.id == id, orElse: () => none);
+}
+
+const double cardAnimSeconds = 0.65;
+const double cardSlideFraction = 0.06;
+
+double easeOutCubic(double t) {
+  final x = t.clamp(0.0, 1.0);
+  return 1 - math.pow(1 - x, 3).toDouble();
+}
+
+/// (alpha 0..1, downward offset as a fraction of the frame height) of the caption card at [seconds].
+(double, double) cardAnimAt(CardAnimation a, double seconds) {
+  if (a == CardAnimation.none) return (1.0, 0.0);
+  final p = easeOutCubic(seconds / cardAnimSeconds);
+  return (p, a == CardAnimation.slideUp ? (1 - p) * cardSlideFraction : 0.0);
+}
+
+// ---------------------------------------------------------------- #9 Playback speed
+const playbackSpeeds = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+String speedLabel(double s) => '${s == s.roundToDouble() ? s.toInt() : s}×';
+double snapSpeed(Object? v) {
+  if (v is! num || v < 0.5 - 1e-9 || v > 2 + 1e-9) return 1;
+  return playbackSpeeds.reduce((a, b) => (a - v).abs() <= (b - v).abs() ? a : b);
+}
+
+/// Exported duration of [timelineSeconds] of footage played at [speed].
+double outputSeconds(double timelineSeconds, double speed) => timelineSeconds / (speed <= 0 ? 1 : speed);
+/// Output presentation time (µs) of a source frame at [ptsUs] in a segment starting at [segStartUs] placed at [offsetUs].
+int outputPtsUs(int ptsUs, int segStartUs, int offsetUs, double speed) => offsetUs + ((ptsUs - segStartUs) / speed).round();
+/// Longest timeline (seconds) whose output stays within [capSeconds].
+double timelineCapSeconds(double speed, {double capSeconds = 180}) => capSeconds * speed;
+
+// ---------------------------------------------------------------- #8 Audio mixer
+class AudioMix {
+  const AudioMix({this.clipVolume = 1, this.fadeIn = 0, this.fadeOut = 0, this.bgPath, this.bgVolume = 0.25, this.speed = 1, this.segments = 1});
+  final double clipVolume, fadeIn, fadeOut, bgVolume, speed;
+  final String? bgPath;
+  final int segments;
+  factory AudioMix.of(Map<String, dynamic> v) => AudioMix(
+        clipVolume: ((v['clipVolume'] as num?) ?? 1).toDouble(),
+        fadeIn: ((v['audioFadeInSec'] as num?) ?? 0).toDouble(),
+        fadeOut: ((v['audioFadeOutSec'] as num?) ?? 0).toDouble(),
+        bgPath: v['bgAudioPath'] as String?,
+        bgVolume: ((v['bgAudioVolume'] as num?) ?? 0.25).toDouble(),
+        speed: snapSpeed(v['playbackSpeed']),
+        segments: math.max(1, (v['segments'] as List?)?.length ?? 1),
+      );
+
+  /// Untouched audio keeps the ultra-fast AAC passthrough; anything else is decoded, mixed and re-encoded.
+  bool get passthrough => (clipVolume - 1).abs() < 1e-6 && fadeIn <= 0 && fadeOut <= 0 && (bgPath == null || bgPath!.isEmpty) && speed == 1 && segments <= 1;
+}
+
+/// Linear fade gain at [t] seconds of an output that lasts [total] seconds.
+double fadeGain(double t, double total, double fadeIn, double fadeOut) {
+  var g = 1.0;
+  if (fadeIn > 0 && t < fadeIn) g = math.min(g, (t / fadeIn).clamp(0.0, 1.0));
+  if (fadeOut > 0 && t > total - fadeOut) g = math.min(g, ((total - t) / fadeOut).clamp(0.0, 1.0));
+  return g;
+}
+
+/// Soft-knee limiter: linear up to 0.8, then smoothly compresses so the output never exceeds 1.0.
+double softLimit(double x) {
+  final a = x.abs();
+  if (a <= 0.8) return x;
+  final y = 0.8 + 0.2 * _tanh((a - 0.8) / 0.2);
+  return x < 0 ? -y : y;
+}
+
+double _tanh(double x) {
+  final e = math.exp(2 * x);
+  return (e - 1) / (e + 1);
+}
+
+/// One output sample: clip * gain + music * bgVolume, faded, limited (all -1..1).
+double mixSample(double clip, double music, {double clipVolume = 1, double bgVolume = 0, double fade = 1}) =>
+    softLimit((clip * clipVolume + music * bgVolume) * fade);
+
+// ---------------------------------------------------------------- #7 Multi-clip segments
+class VideoSegment {
+  const VideoSegment(this.path, this.startMs, this.endMs);
+  final String path;
+  final int startMs, endMs;
+  int get lengthMs => endMs - startMs;
+  Map<String, Object> toJson() => {'path': path, 'startMs': startMs, 'endMs': endMs};
+  static VideoSegment? fromJson(Object? m) {
+    if (m is! Map || m['path'] is! String || m['startMs'] is! num || m['endMs'] is! num) return null;
+    return VideoSegment(m['path'] as String, (m['startMs'] as num).round(), (m['endMs'] as num).round());
+  }
+
+  VideoSegment copyWith({int? startMs, int? endMs}) => VideoSegment(path, startMs ?? this.startMs, endMs ?? this.endMs);
+  @override
+  bool operator ==(Object other) => other is VideoSegment && other.path == path && other.startMs == startMs && other.endMs == endMs;
+  @override
+  int get hashCode => Object.hash(path, startMs, endMs);
+  @override
+  String toString() => 'Seg(${path.split('/').last} $startMs-$endMs)';
+}
+
+const int minSegmentMs = 300;
+
+/// The project's edit as segments: the explicit list, or the single clip + trim (backwards compatible).
+List<VideoSegment> segmentsOf(Map<String, dynamic> video, String? clip) {
+  final list = [for (final s in (video['segments'] as List?) ?? const []) VideoSegment.fromJson(s)].whereType<VideoSegment>().toList();
+  if (list.isNotEmpty) return list;
+  if (clip == null) return const [];
+  final dur = ((video['sourceDuration'] as num?) ?? 0).toDouble();
+  final a = ((video['trimStart'] as num?) ?? 0).toDouble();
+  var b = ((video['trimEnd'] as num?) ?? 0).toDouble();
+  if (b <= a) b = dur;
+  if (b <= a) return const [];
+  return [VideoSegment(clip, (a * 1000).round(), (b * 1000).round())];
+}
+
+int totalMs(List<VideoSegment> s) => s.fold(0, (t, x) => t + x.lengthMs);
+
+/// Splits segment [index] at source time [atMs]; unchanged when either half would be shorter than [minSegmentMs].
+List<VideoSegment> splitSegment(List<VideoSegment> s, int index, int atMs) {
+  if (index < 0 || index >= s.length) return s;
+  final g = s[index];
+  if (atMs - g.startMs < minSegmentMs || g.endMs - atMs < minSegmentMs) return s;
+  return [...s.sublist(0, index), g.copyWith(endMs: atMs), g.copyWith(startMs: atMs), ...s.sublist(index + 1)];
+}
+
+List<VideoSegment> removeSegment(List<VideoSegment> s, int index) =>
+    s.length <= 1 || index < 0 || index >= s.length ? s : [...s.sublist(0, index), ...s.sublist(index + 1)];
+
+List<VideoSegment> moveSegment(List<VideoSegment> s, int from, int to) {
+  if (from < 0 || from >= s.length || to < 0 || to >= s.length || from == to) return s;
+  final l = [...s];
+  final g = l.removeAt(from);
+  l.insert(to, g);
+  return l;
+}
+
+List<VideoSegment> appendClip(List<VideoSegment> s, String path, int durationMs) =>
+    durationMs < minSegmentMs ? s : [...s, VideoSegment(path, 0, durationMs)];
+
+/// Keeps the edit within [capMs] of timeline (the last kept segment is shortened).
+List<VideoSegment> capSegments(List<VideoSegment> s, int capMs) {
+  final out = <VideoSegment>[];
+  var left = capMs;
+  for (final g in s) {
+    if (left < minSegmentMs) break;
+    out.add(g.lengthMs <= left ? g : g.copyWith(endMs: g.startMs + left));
+    left -= out.last.lengthMs;
+  }
+  return out;
+}
+
+/// Edit-timeline ms at source time [sourceMs] inside segment [index].
+int timelineMsAt(List<VideoSegment> s, int index, int sourceMs) {
+  var t = 0;
+  for (var i = 0; i < index && i < s.length; i++) {
+    t += s[i].lengthMs;
+  }
+  if (index < 0 || index >= s.length) return t;
+  return t + (sourceMs.clamp(s[index].startMs, s[index].endMs) - s[index].startMs);
+}
+
+/// (segment index, source ms) for an edit-timeline position.
+(int, int) locate(List<VideoSegment> s, int timelineMs) {
+  var t = timelineMs;
+  for (var i = 0; i < s.length; i++) {
+    if (t < s[i].lengthMs || i == s.length - 1) return (i, s[i].startMs + t.clamp(0, s[i].lengthMs));
+    t -= s[i].lengthMs;
+  }
+  return (-1, 0);
+}
+
+// ---------------------------------------------------------------- #6 Timed subtitles
+class SubtitleCue {
+  const SubtitleCue(this.startMs, this.endMs, this.text);
+  final int startMs, endMs;
+  final String text;
+  Map<String, Object> toJson() => {'startMs': startMs, 'endMs': endMs, 'text': text};
+  static SubtitleCue? fromJson(Object? m) =>
+      m is Map && m['startMs'] is num && m['endMs'] is num ? SubtitleCue((m['startMs'] as num).round(), (m['endMs'] as num).round(), '${m['text'] ?? ''}') : null;
+  @override
+  bool operator ==(Object other) => other is SubtitleCue && other.startMs == startMs && other.endMs == endMs && other.text == text;
+  @override
+  int get hashCode => Object.hash(startMs, endMs, text);
+  @override
+  String toString() => 'Cue($startMs-$endMs "$text")';
+}
+
+List<SubtitleCue> cuesOf(Map<String, dynamic> video) => [for (final c in (video['subtitles'] as List?) ?? const []) SubtitleCue.fromJson(c)].whereType<SubtitleCue>().toList();
+
+final _srtTime = RegExp(r'(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})\s*-->\s*(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})');
+
+int _ms(String h, String m, String s, String f) => ((int.parse(h) * 60 + int.parse(m)) * 60 + int.parse(s)) * 1000 + int.parse(f.padRight(3, '0'));
+
+/// Parses SubRip (.srt) text (BOM, CRLF, missing indexes and simple tags tolerated), sorted by start.
+List<SubtitleCue> parseSrt(String src) {
+  final out = <SubtitleCue>[];
+  final blocks = src.replaceAll('\uFEFF', '').replaceAll('\r\n', '\n').replaceAll('\r', '\n').split(RegExp(r'\n\s*\n'));
+  for (final b in blocks) {
+    final lines = b.split('\n').where((l) => l.trim().isNotEmpty).toList();
+    final i = lines.indexWhere(_srtTime.hasMatch);
+    if (i < 0) continue;
+    final m = _srtTime.firstMatch(lines[i])!;
+    final a = _ms(m[1]!, m[2]!, m[3]!, m[4]!), e = _ms(m[5]!, m[6]!, m[7]!, m[8]!);
+    final text = lines.sublist(i + 1).join('\n').replaceAll(RegExp(r'<[^>]+>|\{\\[^}]*\}'), '').trim();
+    if (e > a) out.add(SubtitleCue(a, e, text));
+  }
+  out.sort((x, y) => x.startMs.compareTo(y.startMs));
+  return out;
+}
+
+String _two(int v) => v.toString().padLeft(2, '0');
+String _ts(int ms) => '${_two(ms ~/ 3600000)}:${_two(ms ~/ 60000 % 60)}:${_two(ms ~/ 1000 % 60)},${(ms % 1000).toString().padLeft(3, '0')}';
+
+String toSrt(List<SubtitleCue> cues) => [for (var i = 0; i < cues.length; i++) '${i + 1}\n${_ts(cues[i].startMs)} --> ${_ts(cues[i].endMs)}\n${cues[i].text}\n'].join('\n');
+
+/// The cue showing at edit-timeline [ms] (latest-starting cue wins on overlap), or null.
+SubtitleCue? cueAt(List<SubtitleCue> cues, int ms) {
+  SubtitleCue? hit;
+  for (final c in cues) {
+    if (c.startMs > ms) break;
+    if (ms < c.endMs) hit = c;
+  }
+  return hit;
+}
+
+/// Inserts a new cue at [ms] (default 2 s, trimmed so it never overlaps the next cue), keeping order.
+List<SubtitleCue> addCueAt(List<SubtitleCue> cues, int ms, {String text = '', int lengthMs = 2000}) {
+  int? next;
+  for (final c in cues) {
+    if (c.startMs > ms && (next == null || c.startMs < next)) next = c.startMs;
+  }
+  final end = next == null ? ms + lengthMs : math.min(ms + lengthMs, math.max(next, ms + 300));
+  return [...cues, SubtitleCue(ms, end, text)]..sort((a, b) => a.startMs.compareTo(b.startMs));
+}
+
+/// Speech-to-text helper: turns a recognized phrase spanning [startMs, endMs] into cues of at most [maxWords] words.
+List<SubtitleCue> cuesFromPhrase(String text, int startMs, int endMs, {int maxWords = 7}) {
+  final words = text.trim().split(RegExp(r'\s+')).where((w) => w.isNotEmpty).toList();
+  if (words.isEmpty || endMs <= startMs) return const [];
+  final out = <SubtitleCue>[];
+  final span = endMs - startMs;
+  for (var i = 0; i < words.length; i += maxWords) {
+    final j = math.min(words.length, i + maxWords);
+    final a = startMs + (span * i / words.length).round();
+    final b = startMs + (span * j / words.length).round();
+    out.add(SubtitleCue(a, math.max(b, a + 300), words.sublist(i, j).join(' ')));
+  }
+  return out;
+}
