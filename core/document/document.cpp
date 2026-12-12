@@ -199,6 +199,33 @@ Json readVideoSettings(const Json& row, const std::string& today) {
   return o;
 }
 
+Json defaultCardSettings() {
+  Json c;
+  c["quoteAssetId"] = nullptr; c["quoteAspect"] = nullptr; c["quoteScale"] = 1;
+  c["tagPillEnabled"] = false; c["tagPillText"] = ""; c["tagPillColor"] = "#e5484d";
+  c["highlightColor"] = "#facc15"; c["highlightStyle"] = "marker";
+  return c;
+}
+
+Json readCardSettings(const Json& row) {
+  Json o = defaultCardSettings();
+  if (!row.is_object()) return o;
+  auto quote = at(row, "quoteAssetId").is_string() ? std::optional<std::string>(at(row, "quoteAssetId").get<std::string>()) : std::nullopt;
+  auto aspect = at(row, "quoteAspect").is_number() ? numberIn(at(row, "quoteAspect"), kQuoteAspectMin, kQuoteAspectMax) : std::nullopt;
+  bool hasQuote = quote && notBlank(*quote) && aspect;
+  o["quoteAssetId"] = hasQuote ? Json(*text(Json(*quote), 80)) : Json(nullptr);
+  o["quoteAspect"] = hasQuote ? num(*aspect) : Json(nullptr);
+  o["quoteScale"] = at(row, "quoteScale").is_number() && at(row, "quoteScale").get<double>() >= kQuoteScaleMin && at(row, "quoteScale").get<double>() <= kQuoteScaleMax
+      ? num(at(row, "quoteScale").get<double>()) : Json(1);
+  o["tagPillEnabled"] = at(row, "tagPillEnabled").is_boolean() && at(row, "tagPillEnabled").get<bool>();
+  auto pill = text(at(row, "tagPillText"), 24);
+  o["tagPillText"] = pill ? *pill : std::string();
+  o["tagPillColor"] = hexColor(at(row, "tagPillColor"), "#e5484d");
+  o["highlightColor"] = hexColor(at(row, "highlightColor"), "#facc15");
+  o["highlightStyle"] = at(row, "highlightStyle") == "text" ? "text" : "marker";
+  return o;
+}
+
 ValidationResult validateDesign(const Json& value) {
   auto fail = [](const char* e) { return ValidationResult{false, Json(), e}; };
   if (!isRecord(value)) return fail("This file is not a design.");
@@ -274,6 +301,7 @@ ValidationResult validateDesign(const Json& value) {
   doc["export"] = e;
   doc["blocks"] = blocks;
   if (kind == "video") doc["video"] = readVideoSettings(at(value, "video"), localDate());
+  if (has(value, "card") && !at(value, "card").is_null()) doc["card"] = readCardSettings(at(value, "card"));
   return {true, doc, ""};
 }
 

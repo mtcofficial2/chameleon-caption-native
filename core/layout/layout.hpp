@@ -3,7 +3,8 @@
 #include "layout/shaper.hpp"
 
 namespace cc {
-struct LineBox { std::string text; float width = 0; };
+// hl: per-codepoint highlight flags for the line's text (empty when the line has no ==highlight==).
+struct LineBox { std::string text; float width = 0; std::vector<uint8_t> hl; };
 struct BlockLayout {
   std::string id, role, align, color, fill, family;
   int weight = 400;
@@ -13,6 +14,12 @@ struct BlockLayout {
   // Optional quote screenshot (video headline): rect relative to the block's top-left, in frame units.
   bool hasQuote = false;
   float quoteX = 0, quoteY = 0, quoteW = 0, quoteH = 0, quoteRadius = 0;
+  // Optional editorial tag pill (BREAKING / EXCLUSIVE ...) above the headline, relative to the block.
+  bool hasPill = false;
+  float pillX = 0, pillY = 0, pillW = 0, pillH = 0, pillFont = 0, pillTracking = 0;
+  std::string pillText, pillColor;
+  // ==keyword== highlight look for this block's lines ("marker" background or "text" coloured glyphs).
+  std::string hlColor = "#facc15", hlStyle = "marker";
 };
 struct Layout {
   float frameW = 0, frameH = 0, cardX = 0, cardY = 0, cardW = 0, cardH = 0, radius = 0;
@@ -25,7 +32,14 @@ struct SnapResult { double x, y; std::vector<std::string> guides; };
 
 Layout computeLayout(const Json& doc, TextShaper& shaper);
 Json layoutToJson(const Layout& l);
-std::vector<LineBox> wrapText(TextShaper& s, const std::string& text, const std::string& family, int weight, float size, float tracking, float maxW);
+std::vector<LineBox> wrapText(TextShaper& s, const std::string& text, const std::string& family, int weight, float size, float tracking, float maxW,
+                              const std::vector<uint8_t>* flags = nullptr);
+// Strips ==highlight== markers: returns the visible text and one flag per codepoint (1 = highlighted).
+// An unmatched "==" stays literal, so plain headlines (and "a == b") are untouched.
+std::string stripHighlights(const std::string& text, std::vector<uint8_t>& flags);
+// Same JSON object the quote screenshot is read from: "video" for video posts, else the optional "card".
+const Json& quoteSettings(const Json& doc);
+const Json& cardSettings(const Json& doc);
 SnapResult snapCaption(double x, double y, double cardW, double cardH, double frameW, double frameH, const std::string& frame);
 double headerBottom(double w, double h, const std::string& frame);
 }  // namespace cc

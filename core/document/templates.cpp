@@ -10,6 +10,7 @@ Json makeTemplate(const Json& doc, const std::string& name) {
     d["video"]["trimStart"] = 0; d["video"]["trimEnd"] = 0; d["video"]["sourceDuration"] = 0;
     d["video"]["quoteAssetId"] = nullptr; d["video"]["quoteAspect"] = nullptr;  // the quote is content, like the headline
   }
+  if (d.contains("card") && d["card"].is_object()) { d["card"]["quoteAssetId"] = nullptr; d["card"]["quoteAspect"] = nullptr; }
   Json t;
   t["schemaVersion"] = 1; t["id"] = createId("tpl"); t["name"] = name.substr(0, 40); t["kind"] = d["kind"];
   t["document"] = d; t["createdAt"] = stamp; t["updatedAt"] = stamp;
@@ -24,6 +25,7 @@ Json projectFromTemplate(const Json& tmpl) {
   for (auto& b : doc["blocks"]) if (b["role"] == "headline") b["text"] = "";
   if (doc["canvas"]["background"]["type"] == "image") doc["canvas"]["background"]["assetId"] = nullptr;
   if (doc.contains("video") && doc["video"].is_object()) { doc["video"]["quoteAssetId"] = nullptr; doc["video"]["quoteAspect"] = nullptr; }
+  if (doc.contains("card") && doc["card"].is_object()) { doc["card"]["quoteAssetId"] = nullptr; doc["card"]["quoteAspect"] = nullptr; }
   return doc;
 }
 
@@ -49,6 +51,10 @@ Json applyTemplate(const Json& doc, const Json& tmpl) {
     if (doc.contains("video") && out.contains("video"))
       for (auto k : {"trimStart", "trimEnd", "sourceDuration", "quoteAssetId", "quoteAspect", "quoteScale"})
         if (doc["video"].contains(k)) out["video"][k] = doc["video"][k];
+    if (doc.contains("card") && doc["card"].is_object()) {  // the project's own quote screenshot stays (photo / text cards)
+      if (!out.contains("card") || !out["card"].is_object()) out["card"] = defaultCardSettings();
+      for (auto k : {"quoteAssetId", "quoteAspect", "quoteScale"}) if (doc["card"].contains(k)) out["card"][k] = doc["card"][k];
+    }
   } else {
     out = doc;
     for (auto& b : out["blocks"]) {

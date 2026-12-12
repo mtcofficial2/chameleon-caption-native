@@ -148,17 +148,58 @@ void Renderer::drawBackground(const Json& doc, Bitmap& out) {
   if (type == "image" && bg.value("scrim", false)) verticalGradient(out, out.h * 0.45f, static_cast<float>(out.h), {0, 0, 0, 0}, {0, 0, 0, 0.55f});
 }
 
+static float luma(RGBA c) { return 0.2126f * c.r + 0.7152f * c.g + 0.0722f * c.b; }
+
+// Editorial tag pill: solid rounded pill, uppercase tracked Figtree 800, ink picked for contrast.
+static void drawPill(Bitmap& b, TextShaper& sh, const BlockLayout& bl, float s) {
+  if (!bl.hasPill) return;
+  RGBA fill = parseColor(bl.pillColor);
+  float x = (bl.x + bl.pillX) * s, y = (bl.y + bl.pillY) * s, w = bl.pillW * s, h = bl.pillH * s;
+  fillRoundRect(b, x, y, w, h, h / 2, fill);
+  RGBA ink = luma(fill) > 0.6f ? RGBA{0.07f, 0.07f, 0.08f, 1} : RGBA{1, 1, 1, 1};
+  float size = bl.pillFont * s;
+  auto run = sh.shape(bl.pillText, "figtree", 800, size, bl.pillTracking);
+  float tw = run.width - bl.pillTracking * size;
+  float px = x + (w - tw) / 2, base = y + h / 2 + size * 0.35f;
+  for (size_t i = 0; i < run.codepoints.size(); ++i) {
+    auto m = sh.rasterize(run.codepoints[i], "figtree", 800, size);
+    if (m->w > 0 && px + m->left + m->w <= x + w + 1) blendMask(b, static_cast<int>(std::lround(px)) + m->left, static_cast<int>(std::lround(base)) - m->top, m->w, m->h, m->coverage.data(), ink);
+    px += run.advances[i];
+  }
+}
+
 static void drawText(Bitmap& b, TextShaper& sh, const BlockLayout& bl, float s) {
   RGBA ink = parseColor(bl.color);
+  drawPill(b, sh, bl, s);
+  const RGBA hl = parseColor(bl.hlColor);
+  const bool marker = bl.hlStyle != "text";
+  const RGBA hlInk = marker ? (luma(hl) > 0.55f ? RGBA{0.07f, 0.07f, 0.07f, 1} : RGBA{1, 1, 1, 1}) : hl;
   float size = bl.fontSize * s;
   float baseline = (bl.y + bl.padTop) * s + sh.ascent(bl.family, bl.weight, size) * 0.92f;
   for (auto& ln : bl.lines) {
     auto run = sh.shape(ln.text, bl.family, bl.weight, size, bl.tracking);
     float left = (bl.x + bl.padX) * s, avail = (bl.w - 2 * bl.padX) * s;
     float x = bl.align == "center" ? left + (avail - run.width) / 2 : bl.align == "right" ? left + avail - run.width : left;
+    const bool marked = !ln.hl.empty() && ln.hl.size() == run.codepoints.size();
+    if (marked && marker) {  // rounded marker rectangles behind each highlighted span (spaces at the span edges trimmed)
+      std::vector<float> xs(run.codepoints.size() + 1, x);
+      for (size_t i = 0; i < run.codepoints.size(); ++i) xs[i + 1] = xs[i] + run.advances[i];
+      const float padH = size * 0.12f, top = baseline - size * 0.8f, hh = size * 1.0f;
+      for (size_t i = 0; i < run.codepoints.size();) {
+        if (!ln.hl[i]) { ++i; continue; }
+        size_t j = i;
+        while (j < run.codepoints.size() && ln.hl[j]) ++j;
+        size_t a = i, e = j;
+        while (a < e && run.codepoints[a] == ' ') ++a;
+        while (e > a && run.codepoints[e - 1] == ' ') --e;
+        if (e > a) fillRoundRect(b, xs[a] - padH, top, xs[e] - xs[a] - bl.tracking * size + 2 * padH, hh, size * 0.14f, hl);
+        i = j;
+      }
+    }
     for (size_t i = 0; i < run.codepoints.size(); ++i) {
       auto m = sh.rasterize(run.codepoints[i], bl.family, bl.weight, size);
-      if (m->w > 0) blendMask(b, static_cast<int>(std::lround(x)) + m->left, static_cast<int>(std::lround(baseline)) - m->top, m->w, m->h, m->coverage.data(), ink);
+      RGBA c = marked && ln.hl[i] ? hlInk : ink;
+      if (m->w > 0) blendMask(b, static_cast<int>(std::lround(x)) + m->left, static_cast<int>(std::lround(baseline)) - m->top, m->w, m->h, m->coverage.data(), c);
       x += run.advances[i];
     }
     baseline += bl.lineHeight * s;
@@ -490,8 +531,8 @@ void Renderer::drawOverlay(Bitmap& out, const Json& doc, const std::string& toda
     fillRoundRect(mask, L.cardX * scale, L.cardY * scale, L.cardW * scale, L.cardH * scale, L.radius * scale, {1, 1, 1, 1});
     for (size_t i = 0; i < card.px.size(); i += 4) { unsigned m = mask.px[i + 3]; for (int k = 0; k < 4; ++k) card.px[i + k] = static_cast<uint8_t>(card.px[i + k] * m / 255); }
     composite(*bmp, card);
-    if (L.quote && doc.contains("video")) {  // quote screenshot inside the headline card (preview, PNG and MP4 overlay alike)
-      const Json& qid = doc["video"].value("quoteAssetId", Json());
+    if (L.quote) {  // quote screenshot inside the headline card (preview, PNG and MP4 overlay alike; video or photo posts)
+      const Json& qid = quoteSettings(doc).value("quoteAssetId", Json());
       for (auto& b : L.blocks) {
         if (!b.hasQuote || !qid.is_string()) continue;
         int tw = std::max(1, static_cast<int>(std::lround(b.quoteW * scale))), th = std::max(1, static_cast<int>(std::lround(b.quoteH * scale)));

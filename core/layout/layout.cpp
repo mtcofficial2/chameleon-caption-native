@@ -1,11 +1,48 @@
 #include "layout/layout.hpp"
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 
 namespace cc {
-std::vector<LineBox> wrapText(TextShaper& s, const std::string& text, const std::string& family, int weight, float size, float tracking, float maxW) {
+std::string stripHighlights(const std::string& text, std::vector<uint8_t>& flags) {
+  flags.clear();
+  auto cps = decodeUtf8(text);
+  std::vector<uint32_t> out;
+  out.reserve(cps.size());
+  bool on = false;
+  auto marker = [&](size_t k) { return k + 1 < cps.size() && cps[k] == '=' && cps[k + 1] == '='; };
+  for (size_t k = 0; k < cps.size();) {
+    if (marker(k)) {
+      if (on) { on = false; k += 2; continue; }
+      size_t j = k + 2;  // only open when a closing marker follows
+      while (j < cps.size() && !marker(j)) ++j;
+      if (j < cps.size()) { on = true; k += 2; continue; }
+    }
+    out.push_back(cps[k]);
+    flags.push_back(on ? 1 : 0);
+    ++k;
+  }
+  bool any = false;
+  for (auto f : flags) any = any || f;
+  if (!any) flags.clear();
+  return encodeUtf8(out, 0, out.size());
+}
+
+const Json& quoteSettings(const Json& doc) {
+  static const Json empty = Json::object();
+  const char* key = doc.is_object() && doc.contains("kind") && doc["kind"] == "video" ? "video" : "card";
+  return doc.is_object() && doc.contains(key) && doc[key].is_object() ? doc[key] : empty;
+}
+const Json& cardSettings(const Json& doc) {
+  static const Json empty = Json::object();
+  return doc.is_object() && doc.contains("card") && doc["card"].is_object() ? doc["card"] : empty;
+}
+
+std::vector<LineBox> wrapText(TextShaper& s, const std::string& text, const std::string& family, int weight, float size, float tracking, float maxW,
+                              const std::vector<uint8_t>* flags) {
   std::vector<LineBox> lines;
   auto cps = decodeUtf8(text);
+  if (flags && flags->size() != cps.size()) flags = nullptr;
   size_t i = 0;
   while (i <= cps.size()) {
     // honour explicit newlines
@@ -15,7 +52,7 @@ std::vector<LineBox> wrapText(TextShaper& s, const std::string& text, const std:
     auto run = s.shape(para, family, weight, size, tracking);
     size_t start = 0;
     while (start < run.codepoints.size() || (start == 0 && run.codepoints.empty())) {
-      if (run.codepoints.empty()) { lines.push_back({"", 0}); break; }
+      if (run.codepoints.empty()) { lines.push_back({"", 0, {}}); break; }
       float w = 0; size_t lastBreak = std::string::npos, j = start;
       for (; j < run.codepoints.size(); ++j) {
         if (run.codepoints[j] == ' ') lastBreak = j;
@@ -28,7 +65,13 @@ std::vector<LineBox> wrapText(TextShaper& s, const std::string& text, const std:
       for (size_t k = start; k < stop; ++k) lw += run.advances[k];
       size_t trimEnd = stop;
       while (trimEnd > start && run.codepoints[trimEnd - 1] == ' ') { lw -= run.advances[trimEnd - 1]; --trimEnd; }
-      lines.push_back({encodeUtf8(run.codepoints, start, trimEnd), lw});
+      LineBox lb{encodeUtf8(run.codepoints, start, trimEnd), lw, {}};
+      if (flags && run.codepoints.size() == end - i) {
+        bool any = false;
+        for (size_t k = start; k < trimEnd; ++k) any = any || (*flags)[i + k];
+        if (any) lb.hl.assign(flags->begin() + static_cast<std::ptrdiff_t>(i + start), flags->begin() + static_cast<std::ptrdiff_t>(i + trimEnd));
+      }
+      lines.push_back(std::move(lb));
       start = stop;
       while (start < run.codepoints.size() && run.codepoints[start] == ' ') ++start;
     }
@@ -62,9 +105,22 @@ Layout computeLayout(const Json& doc, TextShaper& shaper) {
   float insetU = std::min(std::max(36.f, std::round(cardWU * 0.052f)), std::round(cardWU * 0.11f));
   // Quote screenshot (video only): aspect-fit inside the headline block, never cropped or stretched.
   const Json& vid = doc.contains("video") && doc["video"].is_object() ? doc["video"] : Json::object();
-  const bool quote = vid.is_object() && vid.contains("quoteAssetId") && vid["quoteAssetId"].is_string() && !vid["quoteAssetId"].get<std::string>().empty() &&
-                     num(vid, "quoteAspect", 0) > 0;
-  const float quoteAspect = num(vid, "quoteAspect", 1), quoteScale = std::clamp(num(vid, "quoteScale", 1), 0.6f, 1.f);
+  // Photo graphics and text cards keep theirs in the optional "card" object (same fields, same look).
+  const Json& qs = quoteSettings(doc);
+  const bool isVideo = doc.value("kind", std::string()) == "video";
+  const bool quote = qs.contains("quoteAssetId") && qs["quoteAssetId"].is_string() && !qs["quoteAssetId"].get<std::string>().empty() &&
+                     num(qs, "quoteAspect", 0) > 0;
+  const float quoteAspect = num(qs, "quoteAspect", 1), quoteScale = std::clamp(num(qs, "quoteScale", 1), 0.6f, 1.f);
+  // Editorial tag pill and ==keyword== highlight style (optional "card" object).
+  const Json& cx_ = cardSettings(doc);
+  std::string pillText = cx_.value("tagPillText", std::string());
+  for (auto& ch : pillText) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+  while (!pillText.empty() && pillText.back() == ' ') pillText.pop_back();
+  while (!pillText.empty() && pillText.front() == ' ') pillText.erase(pillText.begin());
+  const bool pill = cx_.value("tagPillEnabled", false) && !pillText.empty();
+  const std::string pillColor = cx_.value("tagPillColor", std::string("#e5484d"));
+  const std::string hlColor = cx_.value("highlightColor", std::string("#facc15"));
+  const std::string hlStyle = cx_.value("highlightStyle", std::string("marker")) == "text" ? "text" : "marker";
   const float frameHc = fixed && canvas["height"].is_number() ? canvas["height"].get<float>() : 0.f;
   const float sizeK = fixed ? capScale : 1.f;
   float outsideH = 0;
@@ -95,14 +151,17 @@ Layout computeLayout(const Json& doc, TextShaper& shaper) {
     bl.w = L.cardW;
     bl.padX = std::round(insetU * (fixed ? capScale : 1.f));
     std::string text = b["text"];
+    std::vector<uint8_t> hl;
+    if (role == "headline") { text = stripHighlights(text, hl); bl.hlColor = hlColor; bl.hlStyle = hlStyle; }
     const bool q = quote && role == "headline";
     const bool hasText = text.find_first_not_of(" \t\r\n") != std::string::npos;
-    if (role == "headline" && text.empty() && !q) text = "Your headline goes here";
+    if (role == "headline" && text.empty() && !q) { text = "Your headline goes here"; hl.clear(); }
     float avail = bl.w - 2 * bl.padX;
-    auto lines = wrapText(shaper, text, bl.family, bl.weight, size, bl.tracking, avail);
+    const std::vector<uint8_t>* flags = hl.empty() ? nullptr : &hl;
+    auto lines = wrapText(shaper, text, bl.family, bl.weight, size, bl.tracking, avail, flags);
     while (static_cast<int>(lines.size()) > maxLines && size > mn) {  // auto-fit down to min
       size = std::max(mn, size - 2);
-      lines = wrapText(shaper, text, bl.family, bl.weight, size, bl.tracking, avail);
+      lines = wrapText(shaper, text, bl.family, bl.weight, size, bl.tracking, avail, flags);
     }
     if (static_cast<int>(lines.size()) > maxLines) lines.resize(static_cast<size_t>(maxLines));
     if (q && !hasText) lines.clear();  // quote-only: the screenshot is the headline
@@ -112,6 +171,20 @@ Layout computeLayout(const Json& doc, TextShaper& shaper) {
     float padBot = role == "headline" ? 0.58f : padTop;
     bl.padTop = std::round(size * padTop);
     bl.h = bl.padTop + bl.lineHeight * static_cast<float>(lines.size()) + std::round(size * padBot);
+    float pillBlock = 0;
+    if (pill && role == "headline") {  // rounded editorial pill anchored above the headline, aligned with it
+      bl.hasPill = true;
+      bl.pillText = pillText; bl.pillColor = pillColor;
+      bl.pillFont = std::round(std::max(14.f * sizeK, size * 0.36f));
+      bl.pillTracking = 0.12f;
+      bl.pillH = std::round(bl.pillFont * 1.75f);
+      float tw = shaper.shape(pillText, "figtree", 800, bl.pillFont, bl.pillTracking).width - bl.pillTracking * bl.pillFont;
+      bl.pillW = std::min(avail, std::round(tw + bl.pillFont * 1.5f));
+      bl.pillX = bl.align == "center" ? bl.padX + std::round((avail - bl.pillW) / 2) : bl.align == "right" ? bl.padX + avail - bl.pillW : bl.padX;
+      bl.pillY = bl.padTop;
+      pillBlock = bl.pillH + std::round(bl.pillFont * 0.7f);
+      bl.padTop += pillBlock; bl.h += pillBlock;
+    }
     if (q) {
       // Width follows the user's scale (60-100% of the inner card width); tight frames shrink it a little with t.
       float qW = std::round(avail * quoteScale * (0.72f + 0.28f * t)), qH = std::round(qW / quoteAspect);
@@ -124,7 +197,7 @@ Layout computeLayout(const Json& doc, TextShaper& shaper) {
       bl.quoteW = qW; bl.quoteH = qH;
       bl.quoteX = bl.padX + std::round((avail - qW) / 2);
       bl.quoteRadius = std::round(L.frameW * 0.015f * sizeK);
-      if (lines.empty()) { bl.padTop = pad; bl.quoteY = pad; bl.h = pad + qH + pad; }
+      if (lines.empty()) { bl.pillY = pad; bl.padTop = pad + pillBlock; bl.quoteY = pad + pillBlock; bl.h = pad + pillBlock + qH + pad; }
       else {
         float gap = std::round(std::max(size * 0.5f, pad * 0.6f));
         bl.quoteY = bl.padTop + bl.lineHeight * static_cast<float>(lines.size()) + gap;
@@ -142,7 +215,9 @@ Layout computeLayout(const Json& doc, TextShaper& shaper) {
     float Hc = canvas["height"].get<float>();
     float top = doc.contains("video") ? std::max(0.f, doc["video"].value("captionY", 0.7f) * Hc - Hc * 0.18f) : Hc * num(ov, "topPercent", 0) / 100.f;
     float room = std::max(48.f, Hc - top - std::round(L.frameW * 0.08f)) * capScale;
-    if (quote)  // keep the whole card clear of the date badge / brand header and the footer bug
+    if (quote && !isVideo)  // photo graphics: the card may use the whole frame (it is draggable), minus a safe margin
+      room = std::max(48.f, Hc - std::round(L.frameW * 0.08f) - outsideH - 8);
+    else if (quote)  // keep the whole card clear of the date badge / brand header and the footer bug
       room = std::max(48.f, Hc - static_cast<float>(headerBottom(L.frameW, Hc, vid.value("frame", std::string("newsroom")))) - std::round(L.frameW * 0.11f) - outsideH - 8);
     if (y > room) {
       float tight = build(0);
@@ -192,6 +267,7 @@ Json layoutToJson(const Layout& l) {
     Json lines = Json::array();
     for (auto& ln : b.lines) lines.push_back({{"text", ln.text}, {"width", ln.width}});
     Json bj = {{"id", b.id}, {"role", b.role}, {"x", b.x}, {"y", b.y}, {"width", b.w}, {"height", b.h}, {"fontSize", b.fontSize}, {"lineHeight", b.lineHeight}, {"lines", lines}};
+    if (b.hasPill) bj["pill"] = {{"x", b.x + b.pillX}, {"y", b.y + b.pillY}, {"width", b.pillW}, {"height", b.pillH}, {"text", b.pillText}};
     if (b.hasQuote) bj["quote"] = {{"x", b.x + b.quoteX}, {"y", b.y + b.quoteY}, {"width", b.quoteW}, {"height", b.quoteH}, {"radius", b.quoteRadius}};
     bs.push_back(bj);
   }

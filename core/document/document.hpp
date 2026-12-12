@@ -24,6 +24,11 @@ struct ValidationResult { bool ok; Json doc; std::string error; };
 ValidationResult validateDesign(const Json& value);
 Json readVideoSettings(const Json& value, const std::string& today);
 Json defaultVideoSettings(const std::string& today);
+// Optional per-design caption-card extras (any kind): quote screenshot for photo / text cards
+// (video posts keep theirs in "video"), editorial tag pill and ==keyword== highlight style.
+// Only written when the design carries a "card" object, so older files serialize unchanged.
+Json defaultCardSettings();
+Json readCardSettings(const Json& value);
 
 Json createDocument(Kind kind, const std::string& today);
 int heightForAspect(const std::string& aspect, double width = 1080);
