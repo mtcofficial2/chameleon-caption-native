@@ -7,12 +7,15 @@ class MediaService {
   static const _ch = MethodChannel('chameleon/media');
   static final exportProgress = ValueNotifier<double>(0);
   static bool _wired = false;
+  /// Deep links (chameleon://auth/callback...) delivered while the app is running.
+  static final authLinks = ValueNotifier<String?>(null);
 
   static void _wire() {
     if (_wired) return;
     _wired = true;
     _ch.setMethodCallHandler((call) async {
       if (call.method == 'exportProgress') exportProgress.value = (call.arguments as num).toDouble();
+      if (call.method == 'authCallback') authLinks.value = call.arguments as String?;
       return null;
     });
   }
@@ -23,6 +26,15 @@ class MediaService {
   static Future<String?> savePng(String path, String name) => _ch.invokeMethod<String>('savePng', {'path': path, 'name': name});
   static Future<String?> saveJson(String json, String name) => _ch.invokeMethod<String>('saveJson', {'json': json, 'name': name});
   static Future<String?> pickJson() => _ch.invokeMethod<String>('pickJson');
+  static Future<Map<String, dynamic>?> pickLogo() async => (await _ch.invokeMethod<Map>('pickLogo'))?.cast<String, dynamic>();
+  /// Opens the Android share sheet for a file saved by savePng / exportVideo (MediaStore content URI).
+  static Future<void> share(String saved) => _ch.invokeMethod('share', {'saved': saved});
+  static Future<void> openUrl(String url) => _ch.invokeMethod('openUrl', {'url': url});
+  static Future<String?> consumeAuthUrl() async {
+    _wire();
+    return _ch.invokeMethod<String>('consumeAuthUrl');
+  }
+  static void wire() => _wire();
 
   static Future<Map<String, dynamic>> exportVideo(Map<String, Object?> args) async {
     _wire();

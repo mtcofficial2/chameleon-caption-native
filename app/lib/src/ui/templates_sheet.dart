@@ -1,9 +1,11 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../app_state.dart';
 import '../engine/engine.dart';
+import 'template_actions.dart';
 
 /// One Templates flow for all three formats. "Save as template" is enabled for text cards,
 /// photo graphics and video posts; applying keeps the clip, trim, photo and headline.
@@ -29,7 +31,12 @@ Future<void> showTemplatesSheet(BuildContext context, AppState state, EditorSess
           for (final t in all.where((t) => t['kind'] == k.id))
             ListTile(
               title: Text('${t['name']}'),
+              trailing: IconButton(tooltip: 'Template options', icon: const Icon(Icons.more_vert), onPressed: () async {
+                await showTemplateActions(context, state, t);
+                if (context.mounted) Navigator.pop(context);
+              }),
               onTap: () {
+                HapticFeedback.selectionClick();
                 session.applyTemplate(jsonEncode(t));
                 onChanged();
                 Navigator.pop(context);

@@ -22,6 +22,8 @@ flutter:
   uses-material-design: true
   assets:
     - assets/fonts/
+    - assets/social/
+    - assets/account-schema.sql
   fonts:
     - family: Figtree
       fonts:

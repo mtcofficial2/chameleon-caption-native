@@ -55,8 +55,14 @@ Layout computeLayout(const Json& doc, TextShaper& shaper) {
   float pubSize = 60;
   for (auto& b : doc["blocks"]) if (b["role"] == "masthead" && b["font"]["size"].is_number()) pubSize = b["font"]["size"].get<float>();
 
-  float y = 0;
   std::vector<BlockLayout> outside;
+  float cardWU = std::round(L.frameW * num(ov, "widthPercent", 100) / 100.f);  // before captionScale (layout.ts cardWidthOf)
+  if (doc.value("kind", std::string()) == "caption-card") cardWU = L.frameW;
+  // composeCard(): inset = min(max(36, 5.2%), 11%) of the card width
+  float insetU = std::min(std::max(36.f, std::round(cardWU * 0.052f)), std::round(cardWU * 0.11f));
+  auto build = [&](float t) -> float {
+  float y = 0;
+  L.blocks.clear(); outside.clear();
   for (auto& b : doc["blocks"]) {
     std::string role = b["role"];
     if (role == "footer" && !showFooter) continue;
@@ -67,11 +73,17 @@ Layout computeLayout(const Json& doc, TextShaper& shaper) {
     float mn = f["min"].get<float>();
     int maxLines = f["maxLines"].get<int>();
     float scale = role == "masthead" ? num(ov, "publisherScale", 1) : role == "headline" ? num(ov, "headlineScale", 1) : role == "footer" ? num(ov, "footerScale", 1) : 1;
-    float size = f["size"].is_number() ? f["size"].get<float>() : (role == "footer" ? headlineSize * 0.46f : pubSize * 0.36f);
-    size = std::max(mn, size * scale * (fixed ? capScale : 1.f));
+    // measureCard(): numeric sizes, else web defaults; fixed frames interpolate min..preferred by t to fit the room.
+    float baseSize = f["size"].is_number() ? f["size"].get<float>()
+        : role == "footer" ? std::clamp(std::round(cardWU * 0.018f), 15.f, 20.f)
+        : role == "masthead" ? std::clamp(std::round(cardWU * 0.06f), 40.f, 68.f) : pubSize * 0.36f;
+    float pref = baseSize * scale, lo = std::min(mn, baseSize) * scale;
+    float size = role == "tagline" ? std::max(mn, baseSize) : std::round(lo + (pref - lo) * t);
+    size *= (fixed ? capScale : 1.f);
+    mn *= (fixed ? capScale : 1.f);
     bl.insideCard = role != "tagline";
     bl.w = L.cardW;
-    bl.padX = std::round(L.cardW * 0.055f);
+    bl.padX = std::round(insetU * (fixed ? capScale : 1.f));
     std::string text = b["text"];
     if (role == "headline" && text.empty()) text = "Your headline goes here";
     float avail = bl.w - 2 * bl.padX;
@@ -90,6 +102,22 @@ Layout computeLayout(const Json& doc, TextShaper& shaper) {
     bl.lines = std::move(lines);
     if (bl.insideCard) { bl.y = y; y += bl.h; L.blocks.push_back(std::move(bl)); }
     else outside.push_back(std::move(bl));
+  }
+  return y;
+  };
+  float y = build(1);
+  if (fixed && canvas["height"].is_number()) {  // layout.ts cardRoom()
+    float Hc = canvas["height"].get<float>();
+    float top = doc.contains("video") ? std::max(0.f, doc["video"].value("captionY", 0.7f) * Hc - Hc * 0.18f) : Hc * num(ov, "topPercent", 0) / 100.f;
+    float room = std::max(48.f, Hc - top - std::round(L.frameW * 0.08f)) * capScale;
+    if (y > room) {
+      float tight = build(0);
+      if (tight <= room) {
+        float lo = 0, hi = 1;
+        for (int step = 0; step < 14; ++step) { float mid = (lo + hi) / 2; if (build(mid) <= room) lo = mid; else hi = mid; }
+        y = build(lo);
+      } else y = tight;
+    }
   }
   L.cardH = y;
   if (!fixed) {

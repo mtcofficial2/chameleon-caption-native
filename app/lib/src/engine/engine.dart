@@ -59,6 +59,7 @@ abstract class ChameleonEngine {
   void deleteDesign(String id);
   List<Map<String, dynamic>> listTemplates({DesignKind? kind});
   void saveTemplate(String json);
+  void deleteTemplate(String id);
   void registerAsset(String id, String contentType, String path);
   void setPref(String key, Object? value);
   Object? getPref(String key);
@@ -156,6 +157,11 @@ class FfiEngine implements ChameleonEngine {
     if (_store == nullptr) return [];
     final s = kind == null ? take(b.storeListTemplates(_store, nullptr)) : withStr(kind.id, (p) => take(b.storeListTemplates(_store, p)));
     return (jsonDecode(s!) as List).cast<Map<String, dynamic>>();
+  }
+
+  @override
+  void deleteTemplate(String id) {
+    if (_store != nullptr) withStr(id, (p) => b.storeDeleteTemplate(_store, p));
   }
 
   @override
@@ -338,6 +344,8 @@ class UnavailableEngine implements ChameleonEngine {
   List<Map<String, dynamic>> listTemplates({DesignKind? kind}) => const [];
   @override
   void saveTemplate(String json) {}
+  @override
+  void deleteTemplate(String id) {}
   @override
   void registerAsset(String id, String contentType, String path) {}
   @override

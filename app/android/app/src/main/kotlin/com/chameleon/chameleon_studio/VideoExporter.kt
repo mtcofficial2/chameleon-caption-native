@@ -57,6 +57,7 @@ class VideoExporter(
     private var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
     private var program = 0
     private var overlayProgram = 0
+    private var blurProgram = 0
     private var oesTex = 0
     private var overlayTex = 0
     private val frameLock = Object()
@@ -244,6 +245,11 @@ class VideoExporter(
     private fun setupGl() {
         val vs = "attribute vec2 aPos; attribute vec2 aUv; uniform mat4 uSt; varying vec2 vUv; void main(){ gl_Position = vec4(aPos,0.0,1.0); vUv = (uSt * vec4(aUv,0.0,1.0)).xy; }"
         program = link(vs, "#extension GL_OES_EGL_image_external : require\nprecision mediump float; varying vec2 vUv; uniform samplerExternalOES uTex; void main(){ gl_FragColor = texture2D(uTex, vUv); }")
+        // contain-fit backdrop: cover-scaled, blurred (two-ring disc, 25 taps) and dimmed
+        blurProgram = link("attribute vec2 aPos; attribute vec2 aUv; varying vec2 vRaw; void main(){ gl_Position = vec4(aPos,0.0,1.0); vRaw = aUv; }",
+            "#extension GL_OES_EGL_image_external : require\nprecision mediump float; varying vec2 vRaw; uniform mat4 uSt; uniform vec2 uR; uniform samplerExternalOES uTex;" +
+            "vec4 tap(vec2 o){ vec2 p = clamp(vRaw + o, 0.0, 1.0); return texture2D(uTex, (uSt * vec4(p,0.0,1.0)).xy); }" +
+            "void main(){ vec4 c = tap(vec2(0.0)); for (int i = 0; i < 12; i++) { float a = float(i) * 0.5235988; vec2 d = vec2(cos(a), sin(a)); c += tap(d * uR * 0.5); c += tap(d * uR); } gl_FragColor = vec4(c.rgb / 25.0 * 0.65, 1.0); }")
         overlayProgram = link("attribute vec2 aPos; attribute vec2 aUv; varying vec2 vUv; void main(){ gl_Position = vec4(aPos,0.0,1.0); vUv = aUv; }",
             "precision mediump float; varying vec2 vUv; uniform sampler2D uTex; void main(){ gl_FragColor = texture2D(uTex, vUv); }")
         val t = IntArray(2); GLES20.glGenTextures(2, t, 0); oesTex = t[0]; overlayTex = t[1]
@@ -298,6 +304,22 @@ class VideoExporter(
         GLES20.glUniform1i(GLES20.glGetUniformLocation(program, "uTex"), 0)
         GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(program, "uSt"), 1, false, st, 0)
         GLES20.glDisable(GLES20.GL_BLEND)
+        if (!fitCover) {
+            val cs = maxOf(w / dispW, h / dispH); val cw = dispW * cs; val ch = dispH * cs
+            val cl = (w - cw) / 2 / w * 2 - 1; val cr = ((w - cw) / 2 + cw) / w * 2 - 1
+            val ct = 1 - (h - ch) / 2 / h * 2; val cb = 1 - ((h - ch) / 2 + ch) / h * 2
+            GLES20.glUseProgram(blurProgram)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0); GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTex)
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(blurProgram, "uTex"), 0)
+            GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(blurProgram, "uSt"), 1, false, st, 0)
+            // ~4% of the output short edge, expressed in source uv units
+            val rad = 0.04f * minOf(w, h) / cs
+            GLES20.glUniform2f(GLES20.glGetUniformLocation(blurProgram, "uR"), rad / srcW, rad / srcH)
+            drawQuad(blurProgram, fb(cl, cb, cr, cb, cl, ct, cr, ct), uv)
+            GLES20.glUseProgram(program)
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(program, "uTex"), 0)
+            GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(program, "uSt"), 1, false, st, 0)
+        }
         drawQuad(program, pos, uv)
         if (overlayTex != 0) {
             GLES20.glEnable(GLES20.GL_BLEND); GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA) // premultiplied

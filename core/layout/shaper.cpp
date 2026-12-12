@@ -104,14 +104,17 @@ class StbShaper : public TextShaper {
     GlyphRun r;
     r.codepoints = decodeUtf8(utf8);
     std::lock_guard<std::mutex> l(m_);
-    Face* f = pick(family, weight);
-    float scale = f->unitsPerEmScale * size;
+    Face* base = pick(family, weight);
     r.advances.reserve(r.codepoints.size());
     for (size_t i = 0; i < r.codepoints.size(); ++i) {
+      uint32_t cp = r.codepoints[i];
+      if (invisible(cp)) { r.advances.push_back(0); continue; }
+      Face* f = cover(base, cp, weight);
+      float scale = f->unitsPerEmScale * size;
       int adv, lsb;
-      stbtt_GetCodepointHMetrics(&f->info, static_cast<int>(r.codepoints[i]), &adv, &lsb);
+      stbtt_GetCodepointHMetrics(&f->info, static_cast<int>(cp), &adv, &lsb);
       float a = adv * scale + trackingEm * size;
-      if (i + 1 < r.codepoints.size()) a += stbtt_GetCodepointKernAdvance(&f->info, static_cast<int>(r.codepoints[i]), static_cast<int>(r.codepoints[i + 1])) * scale;
+      if (i + 1 < r.codepoints.size() && f == base) a += stbtt_GetCodepointKernAdvance(&f->info, static_cast<int>(cp), static_cast<int>(r.codepoints[i + 1])) * scale;
       r.advances.push_back(a);
       r.width += a;
     }
@@ -120,7 +123,8 @@ class StbShaper : public TextShaper {
 
   std::shared_ptr<const GlyphMask> rasterize(uint32_t cp, const std::string& family, int weight, float size) override {
     std::lock_guard<std::mutex> l(m_);
-    Face* f = pick(family, weight);
+    if (invisible(cp)) return std::make_shared<GlyphMask>();
+    Face* f = cover(pick(family, weight), cp, weight);
     uint64_t key = (reinterpret_cast<uintptr_t>(f) * 1315423911ull) ^ (static_cast<uint64_t>(std::lround(size * 4)) << 32) ^ cp;
     if (auto it = glyphs_.find(key); it != glyphs_.end()) return it->second;
     auto m = std::make_shared<GlyphMask>();
@@ -145,6 +149,20 @@ class StbShaper : public TextShaper {
   static constexpr size_t kMaxGlyphs = 4096;
 
  private:
+  // Variation selectors, ZWJ and skin-tone modifiers have no glyph of their own.
+  static bool invisible(uint32_t cp) { return cp == 0xFE0F || cp == 0xFE0E || cp == 0x200D || (cp >= 0x1F3FB && cp <= 0x1F3FF); }
+  // Per-codepoint fallback: the chosen face, then the bundled emoji face, then any face that has the glyph.
+  Face* cover(Face* f, uint32_t cp, int weight) {
+    if (cp < 0x80 || stbtt_FindGlyphIndex(&f->info, static_cast<int>(cp)) != 0) return f;
+    if (auto it = faces_.find("emoji"); it != faces_.end())
+      for (auto& e : it->second) if (stbtt_FindGlyphIndex(&e->info, static_cast<int>(cp)) != 0) return e.get();
+    for (auto& [name, list] : faces_) {
+      Face* best = nullptr;
+      for (auto& g : list) if (stbtt_FindGlyphIndex(&g->info, static_cast<int>(cp)) != 0 && (!best || std::abs(g->weight - weight) < std::abs(best->weight - weight))) best = g.get();
+      if (best) return best;
+    }
+    return f;
+  }
   Face* pick(const std::string& family, int weight) {
     auto it = faces_.find(family);
     if (it == faces_.end()) {

@@ -1,6 +1,12 @@
+import 'dart:convert';
+
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 
 import 'engine/engine.dart';
+import 'media.dart';
+import 'sync/account_service.dart';
 
 enum AppTab { home, studio, designs, account }
 
@@ -9,7 +15,24 @@ class AppState extends ChangeNotifier {
   final ChameleonEngine engine;
   AppTab tab = AppTab.home;
   EditorSession? session;
-  bool signedIn = false;
+  late final AccountService account = AccountService(engine)..onPulled = notifyListeners;
+  bool get signedIn => account.signedIn;
+
+  /// chameleon://auth/callback deep links (cold start and while running) finish magic-link / Google sign-in.
+  Future<void> listenForAuth() async {
+    MediaService.wire();
+    MediaService.authLinks.addListener(() {
+      final l = MediaService.authLinks.value;
+      if (l != null) account.handleAuthUrl(l).then((_) => notifyListeners());
+    });
+    try {
+      final first = await MediaService.consumeAuthUrl();
+      if (first != null) await account.handleAuthUrl(first);
+    } on Object {
+      // No platform channel in tests.
+    }
+    if (account.signedIn) unawaited(account.sync());
+  }
   /// Set when a Photo graphic / Video post is started so the editor opens the gallery picker.
   bool pendingPick = false;
 
@@ -83,10 +106,45 @@ class AppState extends ChangeNotifier {
       session = null;
     }
     engine.deleteDesign(id);
+    account.recordDeletion('project', id);
     notifyListeners();
   }
 
   void refresh() => notifyListeners();
+
+  Map<String, dynamic>? _template(String id) {
+    for (final t in engine.listTemplates()) {
+      if (t['id'] == id) return Map<String, dynamic>.from(t);
+    }
+    return null;
+  }
+
+  void renameTemplate(String id, String name) {
+    final t = _template(id);
+    if (t == null) return;
+    t['name'] = name;
+    t['updatedAt'] = DateTime.now().toUtc().toIso8601String();
+    engine.saveTemplate(jsonEncode(t));
+    notifyListeners();
+  }
+
+  void duplicateTemplate(String id) {
+    final t = _template(id);
+    if (t == null) return;
+    final now = DateTime.now().toUtc().toIso8601String();
+    t['id'] = 'tpl_${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}';
+    t['name'] = '${t['name']} copy';
+    t['createdAt'] = now;
+    t['updatedAt'] = now;
+    engine.saveTemplate(jsonEncode(t));
+    notifyListeners();
+  }
+
+  void deleteTemplate(String id) {
+    engine.deleteTemplate(id);
+    account.recordDeletion('template', id);
+    notifyListeners();
+  }
 
   /// Validates a .chameleon.json in the C++ core, stores it locally and opens it. Returns an error message or null.
   String? importDesign(String json) {

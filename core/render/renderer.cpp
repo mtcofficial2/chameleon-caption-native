@@ -6,6 +6,10 @@
 #define STBI_ONLY_PNG
 #define STBI_ONLY_JPEG
 #include "stb_image.h"
+#include "render/social_glyphs.hpp"
+#include <cctype>
+#include <cstdlib>
+#include <vector>
 
 namespace cc {
 uint64_t overlayCacheKey(const Json& doc, const std::string& today, float scale) {
@@ -106,54 +110,213 @@ static void drawText(Bitmap& b, TextShaper& sh, const BlockLayout& bl, float s) 
   }
 }
 
-static void drawChrome(Bitmap& b, const Json& doc, const std::string& today, TextShaper& sh) {
+// Faithful port of src/lib/video/chrome.ts + settings.ts chromeLayout + icons.ts drawSocialBadge.
+// layer 0 = "base" (shade + footer bug, under the caption), layer 1 = "header" (frame, brand, date, over the caption).
+static void drawChrome(Bitmap& b, const Json& doc, const std::string& today, TextShaper& sh, const Image* logo, int layer) {
   const Json& v = doc["video"];
-  float W = static_cast<float>(b.w), H = static_cast<float>(b.h);
-  bool minimal = v["frame"] == "minimal";
-  float g = v["gradient"].get<float>() / 100.f;
-  verticalGradient(b, H * (minimal ? 0.58f : 0.66f), H, {0, 0, 0, 0}, {0, 0, 0, 0.85f * g});
-  float margin = std::round(W * (minimal ? 0.046f : 0.04f));
-  RGBA white{1, 1, 1, 1};
-  if (v["showFrame"].get<bool>()) {
-    float stroke = minimal ? std::max(1.5f, W * 0.0018f) : std::round(W * 6 / 1080);
-    float fx = minimal ? std::round(margin * 0.55f) : margin, fw = W - 2 * fx, fh = H - 2 * fx, r = std::round(W * (minimal ? 0.02f : 0.028f));
-    Bitmap ring; ring.resize(b.w, b.h);
-    fillRoundRect(ring, fx, fx, fw, fh, r, {1, 1, 1, 0.92f});
-    // punch the inside to leave only the stroke
-    for (int y = 0; y < ring.h; ++y) for (int x = 0; x < ring.w; ++x) {
-      float dx = std::max(std::abs(x + .5f - W / 2) - (fw / 2 - stroke - r), 0.f), dy = std::max(std::abs(y + .5f - H / 2) - (fh / 2 - stroke - r), 0.f);
-      if (std::sqrt(dx * dx + dy * dy) < r - 0.5f) std::fill_n(ring.row(y) + x * 4, 4, uint8_t{0});
+  const float W = static_cast<float>(b.w), H = static_cast<float>(b.h);
+  const bool minimal = v["frame"] == "minimal";
+  const RGBA white{1, 1, 1, 1}, accent{7 / 255.f, 80 / 255.f, 173 / 255.f, 1}, cream{247 / 255.f, 244 / 255.f, 238 / 255.f, 1};
+  // chromeLayout()
+  const float margin = std::round(W * (minimal ? 0.046f : 0.04f));
+  const float chipH = std::round(W * 0.042f);
+  struct Box { float x, y, w, h; };
+  Box brandB = minimal ? Box{margin, margin, std::round(W * 0.4f), chipH} : Box{margin, margin + std::round(W * 0.012f), std::round(W * 0.48f), std::round(W * 0.11f)};
+  float dateW = std::round(W * (minimal ? 0.3f : 0.155f));
+  Box dateB = minimal ? Box{W - margin - dateW, margin, dateW, chipH} : Box{W - margin - dateW, margin + std::round(W * 0.02f), dateW, std::round(W * 0.2f)};
+  float fInset = minimal ? std::round(margin * 0.55f) : margin;
+  Box frameB{fInset, fInset, minimal ? W - std::round(margin * 1.1f) : W - margin * 2, minimal ? H - std::round(margin * 1.1f) : H - margin * 2};
+  float fRadius = std::round(W * (minimal ? 0.02f : 0.028f)), fGap = std::round(W * (minimal ? 0.11f : 0.2f));
+  float fStroke = minimal ? std::max(1.5f, W * 0.0018f) : std::round(W * 6 / 1080);
+  float gradTop = std::round(H * (minimal ? 0.58f : 0.66f));
+  float bugRight = margin, bugBottom = std::round(margin * (minimal ? 0.72f : 0.9f)), bugH = minimal ? chipH : std::round(W * 0.052f);
+
+  auto measure = [&](const std::string& t, float size, int weight) { return sh.shape(t, "figtree", weight, size, 0).width; };
+  // Canvas-style text: align 0 left / 1 center / 2 right, textBaseline "middle" at cy; optional soft shadow.
+  auto text = [&](const std::string& t, float x, float cy, float size, int weight, RGBA ink, int align, float shadowA) {
+    auto run = sh.shape(t, "figtree", weight, size, 0);
+    float x0 = align == 1 ? x - run.width / 2 : align == 2 ? x - run.width : x;
+    float base = cy + size * 0.35f;
+    auto pass = [&](float ox, float oy, RGBA c) {
+      float px = x0;
+      for (size_t i = 0; i < run.codepoints.size(); ++i) {
+        auto m = sh.rasterize(run.codepoints[i], "figtree", weight, size);
+        if (m->w > 0) blendMask(b, static_cast<int>(std::lround(px + ox)) + m->left, static_cast<int>(std::lround(base + oy)) - m->top, m->w, m->h, m->coverage.data(), c);
+        px += run.advances[i];
+      }
+    };
+    if (shadowA > 0) {
+      float d = std::max(1.f, size * 0.05f);
+      for (auto [ox, oy] : {std::pair{-d, 0.f}, {d, 0.f}, {0.f, -d}, {0.f, d}, {0.f, d * 1.6f}}) pass(ox, oy, {0, 0, 0, shadowA * 0.32f});
     }
-    composite(b, ring);
-  }
-  auto label = [&](const std::string& t, float x, float y, float h, RGBA fill, RGBA ink, float wmax) {
-    float size = h * 0.5f;
-    auto run = sh.shape(t, "figtree", 700, size, 0.02f);
-    float w = std::min(wmax, run.width + h * 0.6f);
-    fillRoundRect(b, x, y, w, h, h * 0.18f, fill);
-    float px = x + h * 0.3f, base = y + h * 0.5f + size * 0.35f;
-    for (size_t i = 0; i < run.codepoints.size(); ++i) {
-      auto m = sh.rasterize(run.codepoints[i], "figtree", 700, size);
-      if (m->w > 0) blendMask(b, static_cast<int>(px) + m->left, static_cast<int>(base) - m->top, m->w, m->h, m->coverage.data(), ink);
-      px += run.advances[i];
+    pass(0, 0, ink);
+    return run.width;
+  };
+  auto circle = [&](float cx, float cy, float r, RGBA c, float soft = 0.75f) { fillRoundRect(b, cx - r, cy - r, 2 * r, 2 * r, r, c, soft); };
+  std::string brand = v.value("brandName", std::string());
+  while (!brand.empty() && brand.back() == ' ') brand.pop_back();
+  while (!brand.empty() && brand.front() == ' ') brand.erase(brand.begin());
+  std::string letter(1, brand.empty() ? 'C' : static_cast<char>(std::toupper(static_cast<unsigned char>(brand[0]))));
+  auto upper = [](std::string s) { for (auto& ch : s) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch))); return s; };
+  // drawMonogram(): accent circle with a white letter, or the logo clipped to a white circle; soft shadow.
+  auto monogram = [&](float x, float y, float s) {
+    float r = s / 2, cx = x + r, cy = y + r;
+    circle(cx, cy + s * 0.02f, r * 1.04f, {0, 0, 0, 0.32f}, std::max(1.f, s * 0.16f));
+    if (logo && logo->w > 0) {
+      circle(cx, cy, r, white);
+      for (int yy = std::max(0, (int)y); yy < std::min(b.h, (int)std::ceil(y + s)); ++yy) {
+        uint8_t* row = b.row(yy);
+        for (int xx = std::max(0, (int)x); xx < std::min(b.w, (int)std::ceil(x + s)); ++xx) {
+          float dx = xx + .5f - cx, dy = yy + .5f - cy;
+          float cov = std::clamp(r - std::sqrt(dx * dx + dy * dy) + 0.5f, 0.f, 1.f);
+          if (cov <= 0) continue;
+          int sx = std::clamp((int)((xx + .5f - x) / s * logo->w), 0, logo->w - 1), sy = std::clamp((int)((yy + .5f - y) / s * logo->h), 0, logo->h - 1);
+          const uint8_t* sp = logo->px.data() + (static_cast<size_t>(sy) * logo->w + sx) * 4;
+          float a = sp[3] / 255.f * cov;
+          uint8_t* d = row + xx * 4;
+          for (int k = 0; k < 4; ++k) d[k] = static_cast<uint8_t>(std::min(255.f, sp[k] * cov + d[k] * (1 - a)));
+        }
+      }
+    } else {
+      circle(cx, cy, r, accent);
+      text(letter, cx, cy + s * 0.02f, std::round(s * 0.48f), 700, white, 1, 0);
     }
   };
-  if (v["showBrand"].get<bool>()) label(v["brandName"], margin, margin + std::round(W * 0.012f), std::round(W * (minimal ? 0.042f : 0.11f)), parseColor(v["dateStrip"]), white, W * 0.48f);
-  if (v["showDate"].get<bool>()) {
-    std::string d = resolvedDate(v, today);
-    float dw = std::round(W * (minimal ? 0.3f : 0.155f)), dh = std::round(W * (minimal ? 0.042f : 0.2f));
-    float dx = W - margin - dw, dy = margin + (minimal ? 0 : std::round(W * 0.02f));
-    fillRoundRect(b, dx, dy, dw, dh, W * 0.012f, white);
-    fillRect(b, dx, dy, dw, std::round(dh * 0.22f), parseColor(v["dateStrip"]));
-    label(d.size() >= 10 ? d.substr(8, 2) + "/" + d.substr(5, 2) : d, dx, dy + dh * 0.35f, dh * 0.4f, {0, 0, 0, 0}, parseColor(v["dateInk"]), dw);
+  auto pill = [&](float x, float y, float w, float h) {
+    fillRoundRect(b, x, y, w, h, h / 2, {10 / 255.f, 14 / 255.f, 22 / 255.f, 0.5f});
+    // 1px rgba(255,255,255,.28) stroke centred on the pill edge (chrome.ts drawPill)
+    int x0 = (int)std::floor(x - 2), y0 = (int)std::floor(y - 2), mw = (int)std::ceil(w + 4), mh = (int)std::ceil(h + 4);
+    std::vector<uint8_t> cov((size_t)mw * mh, 0);
+    float r = h / 2;
+    for (int j = 0; j < mh; ++j) for (int i = 0; i < mw; ++i) {
+      float px = x0 + i + 0.5f, py = y0 + j + 0.5f;
+      float qx = std::abs(px - (x + w / 2)) - (w / 2 - r), qy = std::abs(py - (y + h / 2)) - (h / 2 - r);
+      float d = std::sqrt(std::max(qx, 0.f) * std::max(qx, 0.f) + std::max(qy, 0.f) * std::max(qy, 0.f)) + std::min(std::max(qx, qy), 0.f) - r;
+      float k = std::clamp(1.f - std::abs(d), 0.f, 1.f);
+      cov[(size_t)j * mw + i] = (uint8_t)std::lround(k * 255);
+    }
+    blendMask(b, x0, y0, mw, mh, cov.data(), {1, 1, 1, 0.28f});
+  };
+
+  if (layer == 0) {
+    float strength = std::clamp(v.value("gradient", 0.f), 0.f, 100.f) / 100.f;
+    if (strength > 0) verticalGradient(b, gradTop, H, {8 / 255.f, 10 / 255.f, 16 / 255.f, 0}, {8 / 255.f, 10 / 255.f, 16 / 255.f, 0.9f * strength});
+    // paintFooter()
+    if (!v.value("showBug", false)) return;
+    std::vector<const social::Glyph*> icons;
+    for (const auto& g : social::kGlyphs) if (v["socials"].value(g.id, false)) icons.push_back(&g);
+    std::string name = v.value("footerText", std::string());
+    bool showBrand = v.value("showBrand", false);
+    if (name.empty() && icons.empty() && !showBrand) return;
+    float y = H - bugBottom - bugH / 2, badge = bugH * 0.46f, cursor = W - bugRight, mark = bugH * 0.86f;
+    if (showBrand) {
+      cursor -= mark;
+      monogram(cursor, y - mark / 2, mark);
+      cursor -= badge * 0.45f;
+      float lw = std::max(2.f, W * 0.0022f);
+      fillRect(b, cursor - lw / 2, y - bugH * 0.28f, lw, bugH * 0.56f, {208 / 255.f, 18 / 255.f, 45 / 255.f, 1});
+      cursor -= badge * 0.45f;
+    }
+    for (auto it = icons.rbegin(); it != icons.rend(); ++it) {
+      cursor -= badge;
+      float cx = cursor, r = badge;
+      circle(cx, y + r * 0.08f, r * 1.05f, {0, 0, 0, 0.3f}, std::max(1.f, r * 0.35f));
+      circle(cx, y, r, white);
+      int gs = std::max(4, static_cast<int>(std::lround(r * 2 * 0.72f)));
+      std::vector<uint8_t> cov(static_cast<size_t>(gs) * gs);
+      for (int yy = 0; yy < gs; ++yy) for (int xx = 0; xx < gs; ++xx) {
+        float sx = (xx + .5f) * social::kGlyphSize / gs - .5f, sy = (yy + .5f) * social::kGlyphSize / gs - .5f;
+        int x0 = std::clamp((int)std::floor(sx), 0, social::kGlyphSize - 1), y0 = std::clamp((int)std::floor(sy), 0, social::kGlyphSize - 1);
+        int x1 = std::min(x0 + 1, social::kGlyphSize - 1), y1 = std::min(y0 + 1, social::kGlyphSize - 1);
+        float fx = std::clamp(sx - x0, 0.f, 1.f), fy = std::clamp(sy - y0, 0.f, 1.f);
+        auto A = [&](int px, int py) { return (float)(*it)->alpha[py * social::kGlyphSize + px]; };
+        cov[yy * gs + xx] = static_cast<uint8_t>((A(x0, y0) * (1 - fx) + A(x1, y0) * fx) * (1 - fy) + (A(x0, y1) * (1 - fx) + A(x1, y1) * fx) * fy);
+      }
+      blendMask(b, static_cast<int>(std::lround(cx - gs / 2.f)), static_cast<int>(std::lround(y - gs / 2.f)), gs, gs, cov.data(), {(*it)->r / 255.f, (*it)->g / 255.f, (*it)->b / 255.f, 1});
+      cursor -= badge + badge * 0.28f;
+    }
+    if (!name.empty()) text(upper(name), cursor, y, std::round(bugH * 0.38f), 700, cream, 2, 0.55f);
+    return;
   }
-  if (v["showBug"].get<bool>()) {
-    float bh = std::round(W * (minimal ? 0.042f : 0.052f)), x = W - margin;
-    int n = 0;
-    for (auto id : kSocials) if (v["socials"].value(id, false)) ++n;
-    x -= n * (bh * 1.15f);
-    for (auto id : kSocials) if (v["socials"].value(id, false)) { fillRoundRect(b, x, H - margin - bh, bh, bh, bh / 2, {1, 1, 1, 0.9f}); x += bh * 1.15f; }
-    if (!v["footerText"].get<std::string>().empty()) label(v["footerText"], margin, H - margin - bh, bh, {0, 0, 0, 0.35f}, white, W * 0.4f);
+
+  // header layer: strokeFrame() — open at the bottom-left corner by "gap", 90% white, soft shadow.
+  if (v.value("showFrame", false)) {
+    Bitmap ring; ring.resize(b.w, b.h);
+    float r = std::min({fRadius, frameB.w / 3, frameB.h / 3}), half = fStroke / 2;
+    fillRoundRect(ring, frameB.x - half, frameB.y - half, frameB.w + fStroke, frameB.h + fStroke, r + half, {1, 1, 1, 1});
+    float ix = frameB.x + half, iy = frameB.y + half, iw = frameB.w - fStroke, ih = frameB.h - fStroke, ir = std::max(0.f, r - half);
+    for (int y = 0; y < ring.h; ++y) {
+      uint8_t* row = ring.row(y);
+      for (int x = 0; x < ring.w; ++x) {
+        float px = x + .5f, py = y + .5f;
+        float dx = std::max(std::max(ix + ir - px, px - (ix + iw - ir)), 0.f), dy = std::max(std::max(iy + ir - py, py - (iy + ih - ir)), 0.f);
+        bool inX = px > ix && px < ix + iw, inY = py > iy && py < iy + ih;
+        float inside = inX && inY ? std::clamp(ir - std::sqrt(dx * dx + dy * dy) + 0.5f, 0.f, 1.f) : 0.f;
+        if (dx == 0 && dy == 0 && inX && inY) inside = 1;
+        bool gapCut = px < frameB.x + fGap - half && py > frameB.y + frameB.h - fGap + half;  // the open corner
+        float keep = gapCut ? 0.f : 1.f - inside;
+        for (int k = 0; k < 4; ++k) row[x * 4 + k] = static_cast<uint8_t>(row[x * 4 + k] * keep);
+      }
+    }
+    Bitmap shadow; shadow.resize(b.w, b.h);
+    for (size_t i = 0; i < ring.px.size(); i += 4) {
+      int y = static_cast<int>(i / 4) / b.w;
+      if (y + 1 < b.h) shadow.px[i + 4 * b.w + 3] = static_cast<uint8_t>(ring.px[i + 3] * 0.4f);
+    }
+    composite(b, shadow);
+    for (size_t i = 0; i < ring.px.size(); ++i) ring.px[i] = static_cast<uint8_t>(ring.px[i] * 0.9f);
+    composite(b, ring);
+  }
+  if (v.value("showBrand", false)) {
+    std::string label = brand.empty() ? std::string("Chameleon") : brand;
+    if (minimal) {
+      float x = brandB.x, y = brandB.y, h = brandB.h, size = std::round(h * 0.36f);
+      float tw = measure(upper(label), size, 700);
+      float chipW = std::min(brandB.w, std::ceil(h * 1.2f + tw));
+      pill(x, y, chipW, h);
+      monogram(x + h * 0.16f, y + h * 0.16f, h * 0.68f);
+      text(upper(label), x + h * 0.95f, y + h / 2, size, 700, {244 / 255.f, 239 / 255.f, 230 / 255.f, 1}, 0, 0);
+    } else {
+      float s = brandB.h;
+      monogram(brandB.x, brandB.y, s);
+      text(label, brandB.x + s + s * 0.16f, brandB.y + s * 0.52f, std::round(s * 0.4f), 800, cream, 0, 0.55f);
+    }
+  }
+  if (v.value("showDate", false)) {
+    std::string d = resolvedDate(v, today);
+    static const char* kMonths[12] = {"JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"};
+    if (d.size() == 10) {
+      int mi = std::atoi(d.substr(5, 2).c_str());
+      std::string day = d.substr(8, 2), year = d.substr(0, 4), month = mi >= 1 && mi <= 12 ? kMonths[mi - 1] : "";
+      RGBA strip = parseColor(v.value("dateStrip", std::string("#0750ad"))), ink = parseColor(v.value("dateInk", std::string("#141820")));
+      if (minimal) {
+        float y = dateB.y, h = dateB.h, size = std::round(h * 0.36f), gap = std::round(h * 0.42f);
+        float w1 = measure(day, size, 700), w2 = measure(month, size, 700), w3 = measure(year, size, 700);
+        float total = w1 + w2 + w3 + gap * 2, chipW = std::min(dateB.w, std::ceil(total + h * 1.15f)), x = dateB.x + dateB.w - chipW;
+        pill(x, y, chipW, h);
+        float cur = x + (chipW - total) / 2;
+        text(day, cur, y + h / 2, size, 700, cream, 0, 0); cur += w1 + gap;
+        text(month, cur, y + h / 2, size, 700, accent, 0, 0); cur += w2 + gap;
+        text(year, cur, y + h / 2, size, 700, cream, 0, 0);
+      } else {
+        float x = dateB.x, y = dateB.y, w = dateB.w, h = dateB.h, ring = std::max(6.f, w * 0.07f);
+        // binder rings (drawn first; the card covers their lower half), soft shadows
+        for (float cx : {x + w * 0.32f, x + w * 0.68f}) {
+          circle(cx, y + ring * 0.15f + 2, ring * 1.1f, {0, 0, 0, 0.3f}, 5);
+          float lw = std::max(2.f, ring * 0.28f);
+          circle(cx, y + ring * 0.15f, ring + lw / 2, {183 / 255.f, 177 / 255.f, 166 / 255.f, 1});
+          circle(cx, y + ring * 0.15f, ring - lw / 2, {244 / 255.f, 241 / 255.f, 234 / 255.f, 1});
+        }
+        float cy0 = y + ring * 0.7f, ch = h - ring * 0.7f, cr = std::round(w * 0.1f);
+        fillRoundRect(b, x - 2, cy0 + 1, w + 4, ch + 3, cr, {0, 0, 0, 0.3f}, 8);
+        fillRoundRect(b, x, cy0, w, ch, cr, {251 / 255.f, 250 / 255.f, 247 / 255.f, 1});
+        fillRect(b, x, cy0, w, std::round(h * 0.16f), strip);
+        float bodyTop = cy0 + h * 0.2f, bodyH = h - ring * 0.7f - h * 0.2f;
+        text(day, x + w / 2, bodyTop + bodyH * 0.28f, std::round(bodyH * 0.38f), 800, ink, 1, 0);
+        text(month, x + w / 2, bodyTop + bodyH * 0.58f, std::round(bodyH * 0.2f), 800, strip, 1, 0);
+        text(year, x + w / 2, bodyTop + bodyH * 0.8f, std::round(bodyH * 0.16f), 700, ink, 1, 0);
+      }
+    }
   }
 }
 
@@ -164,7 +327,12 @@ std::shared_ptr<const Bitmap> Renderer::overlay(const Json& doc, const std::stri
   Layout L = computeLayout(doc, sh);
   auto bmp = std::make_shared<Bitmap>();
   bmp->resize(std::max(1, static_cast<int>(std::lround(L.frameW * scale))), std::max(1, static_cast<int>(std::lround(L.frameH * scale))));
-  if (doc.contains("video")) drawChrome(*bmp, doc, today, sh);
+  if (doc.contains("video")) {
+    std::shared_ptr<const Image> logo;
+    const Json& lid = doc["video"].value("logoAssetId", Json());
+    if (lid.is_string()) logo = loadAsset(lid.get<std::string>(), 512, 512);
+    drawChrome(*bmp, doc, today, sh, logo.get(), 0);
+  }
   const Json& sh_ = doc["overlay"]["shadow"];
   if (sh_.is_object()) {
     RGBA c = parseColor(sh_["color"]);
@@ -181,6 +349,12 @@ std::shared_ptr<const Bitmap> Renderer::overlay(const Json& doc, const std::stri
   for (auto& b : L.blocks) {
     if (!b.insideCard && b.fill != "transparent") fillRect(*bmp, b.x * scale, b.y * scale, b.w * scale, b.h * scale, parseColor(b.fill));
     drawText(*bmp, sh, b, scale);
+  }
+  if (doc.contains("video")) {  // chrome.ts paints the frame, brand and date over the caption
+    std::shared_ptr<const Image> logo;
+    const Json& lid = doc["video"].value("logoAssetId", Json());
+    if (lid.is_string()) logo = loadAsset(lid.get<std::string>(), 512, 512);
+    drawChrome(*bmp, doc, today, sh, logo.get(), 1);
   }
   overlay_ = bmp; overlayKey_ = key; ++rasterizations_;
   return overlay_;

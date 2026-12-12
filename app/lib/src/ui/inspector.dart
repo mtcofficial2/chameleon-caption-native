@@ -1,11 +1,14 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../app_state.dart';
 import '../engine/engine.dart';
 import '../media.dart';
 import 'fonts.dart';
+import 'social_icons.dart';
 import 'theme.dart';
 
 /// Port of Inspector.svelte: Text, Typography, Templates, Colour, Layout, Video Frame & Socials, Photo.
@@ -318,6 +321,19 @@ class _InspectorState extends State<Inspector> {
               select<String>('Frame', '${v['frame'] ?? 'newsroom'}', const [('newsroom', 'Newsroom'), ('minimal', 'Minimal')], (f) => put('/video/frame', f)),
               check('Brand mark', v['showBrand'] == true, (b) => put('/video/showBrand', b)),
               input('Brand name', '${v['brandName'] ?? ''}', (t) => put('/video/brandName', t), maxLength: 40),
+              field('Logo', Wrap(spacing: 8, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
+                if (_logoPath() != null)
+                  ClipRRect(borderRadius: BorderRadius.circular(8), child: Image.file(File(_logoPath()!), width: 40, height: 40, fit: BoxFit.cover)),
+                FilledButton.tonalIcon(
+                  key: const ValueKey('choose-logo'),
+                  onPressed: _pickLogo,
+                  icon: const Icon(Icons.image_outlined),
+                  label: Text(v['logoAssetId'] == null ? 'Choose logo' : 'Replace logo'),
+                ),
+                if (v['logoAssetId'] != null)
+                  OutlinedButton(onPressed: () { HapticFeedback.selectionClick(); put('/video/logoAssetId', null); }, child: const Text('Remove logo')),
+              ])),
+              const Text('Without a logo the brand mark shows its first letter.', style: TextStyle(color: studioMuted, fontSize: 12)),
               check('Date badge', v['showDate'] == true, (b) => put('/video/showDate', b)),
               check('Automatic date (today)', v['autoDate'] != false, (b) => put('/video/autoDate', b)),
               if (v['autoDate'] == false) input('Date (YYYY-MM-DD)', '${v['date'] ?? ''}', (t) {
@@ -330,7 +346,15 @@ class _InspectorState extends State<Inspector> {
               check('Footer mark', v['showBug'] == true, (b) => put('/video/showBug', b)),
               input('Footer mark', '${v['footerText'] ?? ''}', (t) => put('/video/footerText', t), maxLength: 40),
               field('Social marks', Column(children: [
-                for (final (id, label) in socials) check(label, (v['socials'] as Map?)?[id] == true, (b) => put('/video/socials/$id', b)),
+                for (final (id, label) in socials)
+                  CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    controlAffinity: ListTileControlAffinity.leading,
+                    value: (v['socials'] as Map?)?[id] == true,
+                    onChanged: (b) => put('/video/socials/$id', b ?? false),
+                    title: Row(children: [SocialBadge(id: id, size: 26), const SizedBox(width: 10), Text(label)]),
+                  ),
               ])),
               select<String>('Video display', '${bg['fit'] ?? 'cover'}', const [('cover', 'Fill frame'), ('contain', 'Show the full video')], (f) => put('/canvas/background/fit', f)),
               Align(
@@ -357,6 +381,7 @@ class _InspectorState extends State<Inspector> {
               Align(alignment: Alignment.centerLeft, child: OutlinedButton(onPressed: bg['assetId'] == null ? null : () => put('/canvas/background/assetId', null), child: const Text('Remove photo'))),
             ]),
           Wrap(spacing: 8, runSpacing: 8, children: [
+            OutlinedButton(key: const ValueKey('reset-design'), onPressed: _resetDesign, child: const Text('Reset design')),
             OutlinedButton(onPressed: () => setText('headline', ''), child: const Text('Clear headline')),
             OutlinedButton(
               onPressed: () async {
@@ -391,6 +416,82 @@ class _InspectorState extends State<Inspector> {
         ]),
       ),
     ]);
+  }
+
+  String? _logoPath() {
+    final id = (doc['video'] as Map?)?['logoAssetId'];
+    if (id is! String) return null;
+    final p = widget.state.engine.getPref('asset:$id');
+    return p is String && File(p).existsSync() ? p : null;
+  }
+
+  Future<void> _pickLogo() async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final r = await MediaService.pickLogo();
+      if (r == null || !mounted) return;
+      final path = r['path'] as String;
+      final id = 'ast_logo_${DateTime.now().millisecondsSinceEpoch}';
+      widget.state.engine.registerAsset(id, 'image/png', path);
+      widget.state.engine.setPref('asset:$id', path);
+      s.setAsset(id, path);
+      HapticFeedback.selectionClick();
+      put('/video/logoAssetId', id);
+    } on Object catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text('Could not open that logo: $e')));
+    }
+  }
+
+  /// Web resetDesign(): restore the design's template (or the starter) and empty the headline. Media stays.
+  Future<void> _resetDesign() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('Reset design?'),
+        content: const Text('Restore the template and clear the headline? Your photo or video stays.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Restore')),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    HapticFeedback.mediumImpact();
+    final tid = doc['templateId'];
+    Map<String, dynamic>? tpl;
+    for (final t in widget.state.engine.listTemplates()) {
+      if (t['id'] == tid) tpl = t;
+    }
+    s.beginGroup();
+    if (tpl != null) {
+      s.applyTemplate(jsonEncode(tpl));
+    } else {
+      final fresh = widget.state.engine.newDocument(DesignKind.fromId('${doc['kind']}'));
+      final f = fresh.document;
+      fresh.dispose();
+      final bg = Map<String, dynamic>.from(doc['canvas']['background'] as Map);
+      final vid = doc['video'] is Map ? Map<String, dynamic>.from(doc['video'] as Map) : null;
+      for (final k in ['blocks', 'overlay', 'showFooter']) {
+        if (f.containsKey(k)) s.set('/$k', f[k]);
+      }
+      final canvas = Map<String, dynamic>.from(f['canvas'] as Map);
+      final fbg = Map<String, dynamic>.from(canvas['background'] as Map);
+      for (final k in ['assetId', 'fit', 'focus']) {
+        if (bg.containsKey(k)) fbg[k] = bg[k];
+      }
+      canvas['background'] = fbg;
+      s.set('/canvas', canvas);
+      if (f['video'] is Map && vid != null) {
+        final fv = Map<String, dynamic>.from(f['video'] as Map);
+        for (final k in ['trimStart', 'trimEnd', 'sourceDuration', 'logoAssetId']) {
+          if (vid.containsKey(k)) fv[k] = vid[k];
+        }
+        s.set('/video', fv);
+      }
+    }
+    s.endGroup();
+    setText('headline', '');
+    _done();
   }
 
   static String _mastFillOf(Map<String, dynamic> t) {

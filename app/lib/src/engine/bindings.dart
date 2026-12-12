@@ -45,6 +45,7 @@ class CoreBindings {
         storeDeleteDesign = l.lookupFunction<Int32 Function(H, S), int Function(H, S)>('cc_store_delete_design'),
         storeListTemplates = l.lookupFunction<S Function(H, S), S Function(H, S)>('cc_store_list_templates_json'),
         storePutTemplate = l.lookupFunction<Int32 Function(H, S), int Function(H, S)>('cc_store_put_template'),
+        storeDeleteTemplate = l.lookupFunction<Int32 Function(H, S), int Function(H, S)>('cc_store_delete_template'),
         storeRegisterAsset = l.lookupFunction<Int32 Function(H, S, S, S), int Function(H, S, S, S)>('cc_store_register_asset'),
         storeSetPref = l.lookupFunction<Int32 Function(H, S, S), int Function(H, S, S)>('cc_store_set_pref'),
         storeGetPref = l.lookupFunction<S Function(H, S), S Function(H, S)>('cc_store_get_pref');
@@ -81,6 +82,7 @@ class CoreBindings {
   final S Function(H, S) storeGetDesign;
   final int Function(H, S) storePutDesign;
   final int Function(H, S) storeDeleteDesign;
+  final int Function(H, S) storeDeleteTemplate;
   final S Function(H, S) storeListTemplates;
   final int Function(H, S) storePutTemplate;
   final int Function(H, S, S, S) storeRegisterAsset;

@@ -96,6 +96,11 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     final doc = ss.document;
     final bg = doc['canvas']['background'] as Map<String, dynamic>;
     final e = widget.state.engine;
+    final logoId = (doc['video'] as Map?)?['logoAssetId'];
+    if (logoId is String) {
+      final lp = e.getPref('asset:$logoId');
+      if (lp is String && File(lp).existsSync()) ss.setAsset(logoId, lp);
+    }
     if (bg['type'] == 'image' && bg['assetId'] is String) {
       final p = e.getPref('asset:${bg['assetId']}');
       if (p is String) ss.setAsset(bg['assetId'] as String, p);
@@ -214,9 +219,18 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     if (mounted) setState(() {});
   }
 
-  void _flash(String msg) {
+  void _flash(String msg, {String? share}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(msg),
+      duration: Duration(seconds: share == null ? 4 : 8),
+      action: share == null
+          ? null
+          : SnackBarAction(label: 'Share', onPressed: () {
+              HapticFeedback.selectionClick();
+              MediaService.share(share).catchError((Object e) => _flash('Could not share: $e'));
+            }),
+    ));
   }
 
   @override
@@ -354,6 +368,24 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
             child: Stack(fit: StackFit.expand, children: [
               if (kind == DesignKind.captionCard) const CustomPaint(painter: _Checker()),
               if (isVideo) const ColoredBox(color: Colors.black),
+              // contain fit: blurred, cover-scaled copy of the same video behind the fitted picture
+              if (isVideo && v != null && bg['fit'] == 'contain')
+                ClipRect(
+                  child: ImageFiltered(
+                    imageFilter: ui.ImageFilter.blur(sigmaX: 28, sigmaY: 28, tileMode: TileMode.clamp),
+                    child: ColorFiltered(
+                      colorFilter: const ColorFilter.mode(Color(0x59000000), BlendMode.srcATop),
+                      child: FittedBox(
+                        fit: BoxFit.cover,
+                        child: SizedBox(
+                          width: v.displayWidth.clamp(1, 8000),
+                          height: v.displayHeight.clamp(1, 8000),
+                          child: RotatedBox(quarterTurns: v.quarterTurns, child: SizedBox(width: v.width.toDouble(), height: v.height.toDouble(), child: Texture(textureId: v.id))),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
               if (isVideo && v != null)
                 ClipRect(
                   child: FittedBox(
@@ -427,6 +459,28 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
             builder: (context, p, child) => Text('${_clock(p)} / ${_clock(dur)}', style: const TextStyle(color: studioMuted, fontFeatures: [ui.FontFeature.tabularFigures()])),
           ),
         ]),
+        if (dur > 0)
+          SizedBox(
+            height: 28,
+            child: ValueListenableBuilder<double>(
+              valueListenable: _pos,
+              builder: (context, p, child) => SliderTheme(
+                data: SliderTheme.of(context).copyWith(trackHeight: 3, thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7), overlayShape: SliderComponentShape.noOverlay),
+                child: Slider(
+                  key: const ValueKey('playhead'),
+                  semanticFormatterCallback: (x) => 'Playhead ${_clock(x)}',
+                  min: 0,
+                  max: dur,
+                  value: p.clamp(0, dur).toDouble(),
+                  onChangeStart: (_) => HapticFeedback.selectionClick(),
+                  onChanged: (x) {
+                    _pos.value = x;
+                    _video?.seek(x);
+                  },
+                ),
+              ),
+            ),
+          ),
         const SizedBox(height: 6),
         SizedBox(
           height: 46,
@@ -662,7 +716,8 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
       debugPrint('[chameleon] CC_EXPORT_MP4 $r in ${sw.elapsedMilliseconds} ms');
       if (dialogOpen) navigator.pop();
       final mb = ((r['bytes'] as num) / (1024 * 1024)).toStringAsFixed(1);
-      _flash('Saved to ${r['saved']} ($mb MB, ${((r['durationMs'] as num) / 1000).toStringAsFixed(1)} s)');
+      HapticFeedback.mediumImpact();
+      _flash('Saved to ${r['saved']} ($mb MB, ${((r['durationMs'] as num) / 1000).toStringAsFixed(1)} s)', share: r['saved'] as String?);
     } on PlatformException catch (e) {
       if (dialogOpen) navigator.pop();
       debugPrint('[chameleon] CC_EXPORT_MP4 failed ${e.code} ${e.message}');
@@ -691,7 +746,8 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
       debugPrint('[chameleon] CC_EXPORT png in ${sw.elapsedMilliseconds} ms err=$err');
       if (err != null) throw StateError(err);
       final saved = await MediaService.savePng(path, name);
-      _flash('Saved to ${saved ?? path}');
+      HapticFeedback.mediumImpact();
+      _flash('Saved to ${saved ?? path}', share: saved);
     } on Object catch (e) {
       _flash('Export failed: $e');
     } finally {

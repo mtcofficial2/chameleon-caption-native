@@ -72,10 +72,10 @@ char* cc_fonts_catalog_json(void) {
   return dup(a.dump());
 }
 cc_status cc_fonts_register(const char* token, const char* path) {
-  return run([&] { if (!token || !path || !isFontToken(token)) throw Error(1, "unknown font token"); if (!registerFontFile(token, 400, path)) throw Error(3, "font unreadable"); });
+  return run([&] { if (!token || !path || !(isFontToken(token) || std::string(token) == "emoji")) throw Error(1, "unknown font token"); if (!registerFontFile(token, 400, path)) throw Error(3, "font unreadable"); });
 }
 cc_status cc_fonts_register_bytes(const char* token, int32_t weight, const uint8_t* data, size_t len) {
-  return run([&] { if (!token || !isFontToken(token) || !data || !len) throw Error(1, "bad font argument"); if (!registerFontBytes(token, weight, data, len)) throw Error(2, "not a TrueType font"); });
+  return run([&] { if (!token || !(isFontToken(token) || std::string(token) == "emoji") || !data || !len) throw Error(1, "bad font argument"); if (!registerFontBytes(token, weight, data, len)) throw Error(2, "not a TrueType font"); });
 }
 int32_t cc_text_backend(void) { return defaultShaper().backendId(); }
 

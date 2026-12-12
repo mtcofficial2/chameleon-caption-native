@@ -6,6 +6,8 @@ import 'package:flutter/material.dart';
 import '../app_state.dart';
 import '../engine/engine.dart';
 import '../media.dart';
+import 'account_screen.dart' show SyncPill;
+import 'template_actions.dart';
 import 'theme.dart';
 
 /// Port of the web app's src/routes/+page.svelte: "Create a post", two hero format cards,
@@ -77,7 +79,7 @@ class _HomeScreenState extends State<HomeScreen> {
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 20, 16, 24),
       children: [
-        Text(designs ? 'Designs' : 'Chameleon Studio', style: t.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
+        Row(children: [Expanded(child: Text(designs ? 'Designs' : 'Chameleon Studio', style: t.headlineSmall?.copyWith(fontWeight: FontWeight.w700))), SyncPill(account: state.account)]),
         const SizedBox(height: 16),
         if (designs)
           Padding(
@@ -151,7 +153,11 @@ class _HomeScreenState extends State<HomeScreen> {
                   Text('${tpl['name']}', style: const TextStyle(fontWeight: FontWeight.w700)),
                   const Text('Video look · headline starts empty', style: TextStyle(color: studioMuted, fontSize: 12)),
                   const SizedBox(height: 8),
-                  FilledButton(onPressed: () => state.startFromTemplate(jsonEncode(tpl), DesignKind.video), child: const Text('Use on Video')),
+                  Row(children: [
+                    FilledButton(onPressed: () => state.startFromTemplate(jsonEncode(tpl), DesignKind.video), child: const Text('Use on Video')),
+                    const Spacer(),
+                    IconButton(tooltip: 'Template options', icon: const Icon(Icons.more_vert), onPressed: () => showTemplateActions(context, state, tpl)),
+                  ]),
                 ]),
               ),
             ),
@@ -168,6 +174,7 @@ class _HomeScreenState extends State<HomeScreen> {
               title: Text('${tpl['name']}'),
               subtitle: Text('${_kindLabel('${tpl['kind']}')} · headline starts empty', style: const TextStyle(color: studioMuted)),
               onTap: () => state.startFromTemplate(jsonEncode(tpl), DesignKind.fromId('${tpl['kind']}')),
+              trailing: IconButton(tooltip: 'Template options', icon: const Icon(Icons.more_vert), onPressed: () => showTemplateActions(context, state, tpl)),
             ),
         ],
       ],

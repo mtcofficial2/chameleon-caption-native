@@ -29,16 +29,53 @@ class MainActivity : FlutterActivity() {
     private val exportIo = Executors.newSingleThreadExecutor()
     private var pendingKind = "image"
     private val io = Executors.newSingleThreadExecutor()
+    private val savedUris = HashMap<String, Pair<Uri, String>>()
+    private var mediaChannelRef: MethodChannel? = null
+    private var pendingAuthUrl: String? = null
+
+    override fun onCreate(savedInstanceState: android.os.Bundle?) {
+        super.onCreate(savedInstanceState)
+        captureAuth(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        captureAuth(intent)
+    }
+
+    /** chameleon://auth/callback#access_token=... from magic link or Google sign-in in the system browser. */
+    private fun captureAuth(i: Intent?) {
+        val d = i?.data ?: return
+        if (d.scheme != "chameleon") return
+        pendingAuthUrl = d.toString()
+        mediaChannelRef?.invokeMethod("authCallback", d.toString())
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         flutterEngine.plugins.add(ChameleonTexturePlugin())
         flutterEngine.plugins.add(VideoPlayerPlugin())
         val mediaChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "chameleon/media")
+        mediaChannelRef = mediaChannel
         mediaChannel.setMethodCallHandler { call, result ->
             when (call.method) {
                 "pickImage" -> pick("image", result)
                 "pickVideo" -> pick("video", result)
+                "pickLogo" -> pick("logo", result)
+                "share" -> {
+                    val key = call.argument<String>("saved") ?: ""
+                    val hit = savedUris[key]
+                    if (hit == null) { result.error("share", "Nothing to share yet", null) } else {
+                        val send = Intent(Intent.ACTION_SEND).apply { type = hit.second; putExtra(Intent.EXTRA_STREAM, hit.first); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+                        startActivity(Intent.createChooser(send, "Share"))
+                        result.success(true)
+                    }
+                }
+                "openUrl" -> {
+                    runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(call.argument<String>("url")!!)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                        .fold({ result.success(true) }, { result.error("open", it.message, null) })
+                }
+                "consumeAuthUrl" -> { result.success(pendingAuthUrl); pendingAuthUrl = null }
                 "videoFrame" -> io.execute {
                     val r = runCatching { posterFrame(call.argument<String>("path")!!, (call.argument<Number>("seconds") ?: 0).toDouble()) }
                     runOnUiThread { r.fold({ result.success(it) }, { result.error("frame", it.message, null) }) }
@@ -106,6 +143,7 @@ class MainActivity : FlutterActivity() {
         val uri = contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: throw IllegalStateException("MediaStore refused the video")
         contentResolver.openOutputStream(uri)!!.use { out -> file.inputStream().use { it.copyTo(out) } }
         if (Build.VERSION.SDK_INT >= 29) { values.clear(); values.put(MediaStore.Video.Media.IS_PENDING, 0); contentResolver.update(uri, values, null, null) }
+        savedUris["Movies/Chameleon/" + name] = uri to "video/mp4"
         return "Movies/Chameleon/" + name
     }
 
@@ -126,7 +164,8 @@ class MainActivity : FlutterActivity() {
         if (pending != null) { result.error("busy", "picker already open", null); return }
         pending = result
         pendingKind = kind
-        val mime = if (kind == "image") "image/*" else "video/*"
+        val mime = if (kind == "video") "video/*" else "image/*"
+        // Single selection is the photo picker default; the clipData fallback below covers pickers that still return a ClipData.
         val intent = if (Build.VERSION.SDK_INT >= 33) {
             Intent(MediaStore.ACTION_PICK_IMAGES).apply { type = mime }
         } else {
@@ -158,7 +197,7 @@ class MainActivity : FlutterActivity() {
         if (resultCode != Activity.RESULT_OK || uri == null) { result.success(null); return }
         val kind = pendingKind
         io.execute {
-            val r = runCatching { if (kind == "image") importImage(uri) else importVideo(uri) }
+            val r = runCatching { when (kind) { "image" -> importImage(uri); "logo" -> importLogo(uri); else -> importVideo(uri) } }
             runOnUiThread { r.fold({ result.success(it) }, { result.error("import", it.message, null) }) }
         }
     }
@@ -185,6 +224,17 @@ class MainActivity : FlutterActivity() {
         val out = File(cacheDir, stamp("photo", ".jpg"))
         FileOutputStream(out).use { bmp.compress(Bitmap.CompressFormat.JPEG, 92, it) }
         return mapOf("path" to out.absolutePath, "width" to bmp.width, "height" to bmp.height, "contentType" to "image/jpeg")
+    }
+
+    /** Logo: decoded, scaled so the long edge is at most 512 px, kept as PNG (alpha preserved) in app storage. */
+    private fun importLogo(uri: Uri): Map<String, Any> {
+        var bmp = contentResolver.openInputStream(uri)!!.use { BitmapFactory.decodeStream(it) } ?: throw IllegalStateException("Could not read that image")
+        val long = maxOf(bmp.width, bmp.height)
+        if (long > 512) { val s = 512f / long; bmp = Bitmap.createScaledBitmap(bmp, maxOf(1, (bmp.width * s).toInt()), maxOf(1, (bmp.height * s).toInt()), true) }
+        val dir = File(filesDir, "logos").apply { mkdirs() }
+        val out = File(dir, stamp("logo", ".png"))
+        FileOutputStream(out).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        return mapOf("path" to out.absolutePath, "width" to bmp.width, "height" to bmp.height, "contentType" to "image/png")
     }
 
     /** Copies the clip into app storage (it never leaves the phone) and extracts a poster frame. */
@@ -231,6 +281,7 @@ class MainActivity : FlutterActivity() {
             values.clear(); values.put(MediaStore.Images.Media.IS_PENDING, 0)
             contentResolver.update(uri, values, null, null)
         }
+        savedUris["Pictures/Chameleon/" + name] = uri to "image/png"
         return "Pictures/Chameleon/" + name
     }
 

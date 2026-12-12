@@ -76,38 +76,53 @@ function TapNode($n) { if ($n -and $n.bounds -match '\[(\d+),(\d+)\]\[(\d+),(\d+
 & $adb shell mkdir -p /sdcard/Pictures/ChameleonQA /sdcard/Movies/ChameleonQA
 & $adb push (Join-Path $PSScriptRoot 'qa\qa-photo.jpg') /sdcard/Pictures/ChameleonQA/qa-photo.jpg 2>&1 | Out-Null
 & $adb push (Join-Path $PSScriptRoot 'qa\qa-clip.mp4') /sdcard/Movies/ChameleonQA/qa-clip.mp4 2>&1 | Out-Null
-& $adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Movies/ChameleonQA/qa-clip.mp4 2>&1 | Out-Null
-& $adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Pictures/ChameleonQA/qa-photo.jpg 2>&1 | Out-Null
 Start-Sleep -Seconds 3
 if ((Fg) -match 'photopicker') { & $adb shell input keyevent 4; Start-Sleep -Seconds 1 }
-"FG_START=$(Fg)"
 & $adb shell am force-stop $pkg
 & $adb logcat -c
 & $adb shell monkey -p $pkg -c android.intent.category.LAUNCHER 1 2>&1 | Out-Null
-Start-Sleep -Seconds 5
+Start-Sleep -Seconds 6
 Guard; Shot 'v00-home'
+"FONTS=$((& $adb logcat -d | Select-String 'fonts loaded' | Select-Object -Last 1).Line)"
+Tap '^Photo graphic' | Out-String
+Start-Sleep -Seconds 4
+Guard; "PHOTO_DESCS: $((Descs '^Photo taken') -join ' ; ')"
+TapNode (Find '^Photo taken') | Out-String
+Start-Sleep -Seconds 2
+if ((Fg) -match 'photopicker') { $d = Find '^Done$|^Add$'; if ($d) { TapNode $d | Out-String } }
+Start-Sleep -Seconds 4
+Guard; Shot 'v01-photo-picked'
+"MEDIA_LOG=$((& $adb logcat -d | Select-String 'ChameleonMedia' | ForEach-Object { $_.Line }) -join ' || ')"
+Tap '^Export' | Out-String
+Start-Sleep -Seconds 4
+Shot 'v02-photo-export'
+Tap '^Back' | Out-String
+Start-Sleep -Seconds 1
 Tap '^Video post' | Out-String
 Start-Sleep -Seconds 4
-Guard; "VIDEO_DESCS: $((Descs '^Video') -join ' ; ')"
-$n = Find '^Video taken.*duration 00:08'
-TapNode $n | Out-String
+Guard; "VIDEO_DESCS: $((Descs '^Video taken') -join ' ; ')"
+TapNode (Find '^Video taken.*duration 00:08') | Out-String
+Start-Sleep -Seconds 2
+if ((Fg) -match 'photopicker') { $d = Find '^Done$|^Add$'; if ($d) { TapNode $d | Out-String } }
 Start-Sleep -Seconds 6
 Guard; Shot 'v03-video-loaded'
-Tap '^Play' | Out-String
+"MEDIA_LOG2=$((& $adb logcat -d | Select-String 'ChameleonMedia|ChameleonVideo' | Select-Object -Last 6 | ForEach-Object { $_.Line }) -join ' || ')"
+Tap '^Play$' | Out-String
 Start-Sleep -Seconds 2
 Shot 'v04-playing-a'
 Start-Sleep -Seconds 2
 Shot 'v05-playing-b'
 "PLAYER_LOG=$((& $adb logcat -d | Select-String 'ChameleonVideo' | Select-Object -Last 8 | ForEach-Object { $_.Line }) -join ' || ')"
-Tap '^Pause' | Out-String
+Tap '^Pause$' | Out-String
+Start-Sleep -Seconds 1
 Tap '^Export' | Out-String
-Start-Sleep -Seconds 2
+Start-Sleep -Seconds 3
 Shot 'v06-exporting'
 $done = $false
-for ($i = 0; $i -lt 60 -and -not $done; $i++) { Start-Sleep -Seconds 2; if (& $adb logcat -d | Select-String 'CC_EXPORT_MP4|ChameleonExport.*(fail|error|Exception)') { $done = $true } }
+for ($i = 0; $i -lt 75 -and -not $done; $i++) { Start-Sleep -Seconds 2; if (& $adb logcat -d | Select-String 'CC_EXPORT_MP4') { $done = $true } }
 Start-Sleep -Seconds 2
 Shot 'v07-exported'
-"MP4_LOG=$((& $adb logcat -d | Select-String 'CC_EXPORT_MP4|ChameleonExport|MPEG4Writer|Exception' | Select-Object -Last 12 | ForEach-Object { $_.Line }) -join ' || ')"
+"MP4_LOG=$((& $adb logcat -d | Select-String 'CC_EXPORT_MP4|ChameleonExport' | Select-Object -Last 8 | ForEach-Object { $_.Line }) -join ' || ')"
 $newest = (& $adb shell 'ls -t /sdcard/Movies/Chameleon/ 2>/dev/null | head -1')
 if ($newest) { $newest = "$newest".Trim(); & $adb pull "/sdcard/Movies/Chameleon/$newest" (Join-Path $shots 'export.mp4') 2>&1 | Out-Null; "MP4_PULLED=$newest" } else { 'MP4_PULLED=none' }
 Tap '^Back' | Out-String
