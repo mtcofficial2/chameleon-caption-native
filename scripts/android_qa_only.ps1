@@ -132,6 +132,8 @@ Guard; Shot 'p12-video-loaded'
 Tap '^Play' | Out-String
 Start-Sleep -Seconds 3
 Shot 'p13-video-playing'
+Start-Sleep -Seconds 2
+Shot 'p13b-video-playing2'
 Tap 'Style & Settings' | Out-String
 Start-Sleep -Seconds 2
 Shot 'p14-video-inspector'

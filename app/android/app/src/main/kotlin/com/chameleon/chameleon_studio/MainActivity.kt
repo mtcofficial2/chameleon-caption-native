@@ -152,7 +152,9 @@ class MainActivity : FlutterActivity() {
         if (requestCode != REQ_PICK) return
         val result = pending ?: return
         pending = null
-        val uri = data?.data
+        // Some Android 13 photo pickers (e.g. AQUOS R7) return the choice in clipData, not data.
+        val uri = data?.data ?: data?.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
+        android.util.Log.i("ChameleonMedia", "pick result=$resultCode uri=$uri clip=${data?.clipData?.itemCount}")
         if (resultCode != Activity.RESULT_OK || uri == null) { result.success(null); return }
         val kind = pendingKind
         io.execute {
