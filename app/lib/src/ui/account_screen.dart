@@ -11,7 +11,7 @@ import 'google_widgets.dart';
 import 'pro_widgets.dart';
 import 'theme.dart';
 
-/// Screen 8: Account & Cloud Sync. Your own Supabase project, Continue with Google (OAuth + PKCE), email sign-in, Sync now,
+/// Screen 8: Account & Cloud Sync. Built-in Supabase backend (optional custom server under Advanced), Continue with Google (OAuth + PKCE), email sign-in, Sync now,
 /// custom server disclosure, setup SQL, and local Backup / Restore / Reset.
 class AccountScreen extends StatefulWidget {
   const AccountScreen({super.key, required this.state});
@@ -169,7 +169,7 @@ class _AccountScreenState extends State<AccountScreen> with WidgetsBindingObserv
               Expanded(
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   Text(a.signedIn ? (a.displayName ?? a.email ?? '') : 'Not signed in', key: const ValueKey('profile-name'), style: Pro.bodyStrong, maxLines: 1, overflow: TextOverflow.ellipsis),
-                  Text(a.signedIn ? (a.displayName != null ? (a.email ?? '') : (a.config?.url ?? '')) : (a.config?.url ?? 'Works fully offline on this phone'),
+                  Text(a.signedIn ? (a.displayName != null ? (a.email ?? '') : (a.email ?? '')) : 'Sign in to back up and sync your designs',
                       style: Pro.caption, maxLines: 1, overflow: TextOverflow.ellipsis),
                   if (a.signedInWithGoogle) const Padding(padding: EdgeInsets.only(top: 6), child: ProviderBadge()),
                 ]),
@@ -244,34 +244,32 @@ class _AccountScreenState extends State<AccountScreen> with WidgetsBindingObserv
                 padding: const EdgeInsets.only(top: 2),
                 child: Text(a.message, key: const ValueKey('auth-message'), textAlign: TextAlign.center, style: Pro.caption.copyWith(color: a.state == SyncState.error ? Pro.red : Pro.text2)),
               ),
-            if (a.config == null)
-              const Padding(padding: EdgeInsets.only(top: 6), child: Text('Connect your Supabase project under Server below to turn on sign-in and Cloud Sync.', textAlign: TextAlign.center, style: Pro.caption)),
           ],
-          _eyebrow('SERVER'),
+          _eyebrow('ADVANCED'),
           Container(
             decoration: BoxDecoration(color: Pro.surface, borderRadius: Pro.r12, border: Pro.hairlineBox),
             clipBehavior: Clip.antiAlias,
             child: ExpansionTile(
               key: const ValueKey('custom-server'),
-              initiallyExpanded: a.config == null,
+              initiallyExpanded: false,
               leading: const Icon(Icons.dns_outlined, size: 20, color: Pro.text2),
               title: const Text('Custom Supabase server', style: Pro.body),
-              trailing: Text(a.config == null ? 'Off' : 'On', style: Pro.mono),
+              trailing: Text(a.usingBuiltIn ? 'Built-in' : 'Custom', key: const ValueKey('server-mode'), style: Pro.mono),
               childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
               expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                if (a.config == null) ...[
-                  const Text('Sync uses your own free Supabase project. 1) Create a project at supabase.com. 2) Run the setup SQL in its SQL editor. 3) Enable Google and add the redirect URL below in Authentication. 4) Paste the project URL and the anon or publishable key.', style: Pro.caption),
+                if (a.usingBuiltIn) ...[
+                  const Text('Chameleon signs you in and syncs through its built-in server, so nothing needs setting up. Only fill this in to self-host sync on your own Supabase project: run the setup SQL there, enable Google, add the redirect URL below, then paste its project URL and anon or publishable key.', style: Pro.caption),
                   const SizedBox(height: 12),
                   TextField(controller: _url, keyboardType: TextInputType.url, decoration: const InputDecoration(labelText: 'Project URL', hintText: 'https://your-project.supabase.co')),
                   const SizedBox(height: 10),
                   TextField(controller: _key, obscureText: true, decoration: const InputDecoration(labelText: 'Public key', hintText: 'anon or publishable key')),
                   const SizedBox(height: 12),
-                  FilledButton(onPressed: () => _snack(a.connect(_url.text, _key.text)), child: const Text('Save project')),
+                  FilledButton(onPressed: () => _snack(a.connect(_url.text, _key.text)), child: const Text('Use custom server')),
                 ] else ...[
-                  Text(a.config!.url, style: Pro.mono),
+                  Text(a.config.url, style: Pro.mono),
                   const SizedBox(height: 10),
-                  OutlinedButton(onPressed: () => a.changeProject(), child: const Text('Use a different project')),
+                  OutlinedButton(key: const ValueKey('use-built-in'), onPressed: () => a.useBuiltInServer(), child: const Text('Use built-in server')),
                 ],
                 const SizedBox(height: 14),
                 const Text('GOOGLE SIGN-IN REDIRECT URL', style: Pro.eyebrow),
@@ -293,7 +291,7 @@ class _AccountScreenState extends State<AccountScreen> with WidgetsBindingObserv
                   ),
                 ),
                 const SizedBox(height: 8),
-                const Text('One-time setup in Supabase Dashboard → Authentication: under Sign In / Providers enable Google (paste your Google OAuth client ID and secret), and under URL Configuration add this URL to Redirect URLs.', style: Pro.caption),
+                const Text('Only for a custom server: in its Supabase Dashboard → Authentication, enable Google under Sign In / Providers and add this URL to Redirect URLs.', style: Pro.caption),
                 const SizedBox(height: 10),
                 OutlinedButton.icon(onPressed: _copySql, icon: const Icon(Icons.copy_rounded, size: 16), label: const Text('Copy setup SQL')),
               ],
