@@ -60,8 +60,18 @@ Layout computeLayout(const Json& doc, TextShaper& shaper) {
   if (doc.value("kind", std::string()) == "caption-card") cardWU = L.frameW;
   // composeCard(): inset = min(max(36, 5.2%), 11%) of the card width
   float insetU = std::min(std::max(36.f, std::round(cardWU * 0.052f)), std::round(cardWU * 0.11f));
+  // Quote screenshot (video only): aspect-fit inside the headline block, never cropped or stretched.
+  const Json& vid = doc.contains("video") && doc["video"].is_object() ? doc["video"] : Json::object();
+  const bool quote = vid.is_object() && vid.contains("quoteAssetId") && vid["quoteAssetId"].is_string() && !vid["quoteAssetId"].get<std::string>().empty() &&
+                     num(vid, "quoteAspect", 0) > 0;
+  const float quoteAspect = num(vid, "quoteAspect", 1), quoteScale = std::clamp(num(vid, "quoteScale", 1), 0.6f, 1.f);
+  const float frameHc = fixed && canvas["height"].is_number() ? canvas["height"].get<float>() : 0.f;
+  const float sizeK = fixed ? capScale : 1.f;
+  float outsideH = 0;
+  L.quote = quote;
   auto build = [&](float t) -> float {
   float y = 0;
+  outsideH = 0;
   L.blocks.clear(); outside.clear();
   for (auto& b : doc["blocks"]) {
     std::string role = b["role"];
@@ -85,7 +95,9 @@ Layout computeLayout(const Json& doc, TextShaper& shaper) {
     bl.w = L.cardW;
     bl.padX = std::round(insetU * (fixed ? capScale : 1.f));
     std::string text = b["text"];
-    if (role == "headline" && text.empty()) text = "Your headline goes here";
+    const bool q = quote && role == "headline";
+    const bool hasText = text.find_first_not_of(" \t\r\n") != std::string::npos;
+    if (role == "headline" && text.empty() && !q) text = "Your headline goes here";
     float avail = bl.w - 2 * bl.padX;
     auto lines = wrapText(shaper, text, bl.family, bl.weight, size, bl.tracking, avail);
     while (static_cast<int>(lines.size()) > maxLines && size > mn) {  // auto-fit down to min
@@ -93,15 +105,35 @@ Layout computeLayout(const Json& doc, TextShaper& shaper) {
       lines = wrapText(shaper, text, bl.family, bl.weight, size, bl.tracking, avail);
     }
     if (static_cast<int>(lines.size()) > maxLines) lines.resize(static_cast<size_t>(maxLines));
+    if (q && !hasText) lines.clear();  // quote-only: the screenshot is the headline
     bl.fontSize = size;
     bl.lineHeight = std::round(size * f["leading"].get<float>());
     float padTop = role == "masthead" ? 0.4f : role == "headline" ? 0.7f : role == "footer" ? 0.52f : 0.3f;
     float padBot = role == "headline" ? 0.58f : padTop;
     bl.padTop = std::round(size * padTop);
     bl.h = bl.padTop + bl.lineHeight * static_cast<float>(lines.size()) + std::round(size * padBot);
+    if (q) {
+      // Width follows the user's scale (60-100% of the inner card width); tight frames shrink it a little with t.
+      float qW = std::round(avail * quoteScale * (0.72f + 0.28f * t)), qH = std::round(qW / quoteAspect);
+      if (frameHc > 0) {  // tall screenshots: cap the height so the card always fits between header and footer
+        float maxH = std::round(frameHc * 0.42f * sizeK);
+        if (qH > maxH) { qH = maxH; qW = std::round(qH * quoteAspect); }
+      }
+      float pad = bl.padX;  // the same editorial margin on every side of the insert
+      bl.hasQuote = true;
+      bl.quoteW = qW; bl.quoteH = qH;
+      bl.quoteX = bl.padX + std::round((avail - qW) / 2);
+      bl.quoteRadius = std::round(L.frameW * 0.015f * sizeK);
+      if (lines.empty()) { bl.padTop = pad; bl.quoteY = pad; bl.h = pad + qH + pad; }
+      else {
+        float gap = std::round(std::max(size * 0.5f, pad * 0.6f));
+        bl.quoteY = bl.padTop + bl.lineHeight * static_cast<float>(lines.size()) + gap;
+        bl.h = bl.quoteY + qH + pad;
+      }
+    }
     bl.lines = std::move(lines);
     if (bl.insideCard) { bl.y = y; y += bl.h; L.blocks.push_back(std::move(bl)); }
-    else outside.push_back(std::move(bl));
+    else { outsideH += bl.h; outside.push_back(std::move(bl)); }
   }
   return y;
   };
@@ -110,6 +142,8 @@ Layout computeLayout(const Json& doc, TextShaper& shaper) {
     float Hc = canvas["height"].get<float>();
     float top = doc.contains("video") ? std::max(0.f, doc["video"].value("captionY", 0.7f) * Hc - Hc * 0.18f) : Hc * num(ov, "topPercent", 0) / 100.f;
     float room = std::max(48.f, Hc - top - std::round(L.frameW * 0.08f)) * capScale;
+    if (quote)  // keep the whole card clear of the date badge / brand header and the footer bug
+      room = std::max(48.f, Hc - static_cast<float>(headerBottom(L.frameW, Hc, vid.value("frame", std::string("newsroom")))) - std::round(L.frameW * 0.11f) - outsideH - 8);
     if (y > room) {
       float tight = build(0);
       if (tight <= room) {
@@ -133,6 +167,11 @@ Layout computeLayout(const Json& doc, TextShaper& shaper) {
     }
     L.cardX = std::clamp(cx - L.cardW / 2, 0.f, std::max(0.f, L.frameW - L.cardW));
     L.cardY = std::clamp(cy - L.cardH / 2, 0.f, std::max(0.f, L.frameH - L.cardH));
+    if (quote && doc.contains("video")) {
+      float top = static_cast<float>(headerBottom(L.frameW, L.frameH, vid.value("frame", std::string("newsroom"))));
+      float bottom = L.frameH - std::round(L.frameW * 0.11f) - outsideH - 8 - L.cardH;
+      L.cardY = bottom >= top ? std::clamp(L.cardY, top, bottom) : top;
+    }
   }
   for (auto& b : L.blocks) { b.x = L.cardX; b.y += L.cardY; }
   float ty = L.cardY + L.cardH + 8;
@@ -148,7 +187,9 @@ Json layoutToJson(const Layout& l) {
   for (auto& b : l.blocks) {
     Json lines = Json::array();
     for (auto& ln : b.lines) lines.push_back({{"text", ln.text}, {"width", ln.width}});
-    bs.push_back({{"id", b.id}, {"role", b.role}, {"x", b.x}, {"y", b.y}, {"width", b.w}, {"height", b.h}, {"fontSize", b.fontSize}, {"lineHeight", b.lineHeight}, {"lines", lines}});
+    Json bj = {{"id", b.id}, {"role", b.role}, {"x", b.x}, {"y", b.y}, {"width", b.w}, {"height", b.h}, {"fontSize", b.fontSize}, {"lineHeight", b.lineHeight}, {"lines", lines}};
+    if (b.hasQuote) bj["quote"] = {{"x", b.x + b.quoteX}, {"y", b.y + b.quoteY}, {"width", b.quoteW}, {"height", b.quoteH}, {"radius", b.quoteRadius}};
+    bs.push_back(bj);
   }
   j["blocks"] = bs;
   return j;

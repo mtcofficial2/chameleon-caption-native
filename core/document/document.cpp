@@ -154,6 +154,8 @@ Json defaultVideoSettings(const std::string& today) {
   Json s; for (auto id : kSocials) s[id] = true; v["socials"] = s;
   v["captionX"] = 0.5; v["captionY"] = 0.7; v["trimStart"] = 0; v["trimEnd"] = 0; v["sourceDuration"] = 0;
   v["exportQuality"] = "1080"; v["logoAssetId"] = nullptr;
+  // Optional quote screenshot inside the headline card (aspect = width / height of the picked image).
+  v["quoteAssetId"] = nullptr; v["quoteAspect"] = nullptr; v["quoteScale"] = 1;
   return v;
 }
 
@@ -187,6 +189,13 @@ Json readVideoSettings(const Json& row, const std::string& today) {
   o["exportQuality"] = at(row, "exportQuality") == "720" ? "720" : "1080";
   auto logo = str("logoAssetId");
   o["logoAssetId"] = logo && notBlank(*logo) ? Json(*text(Json(*logo), 80)) : Json(nullptr);
+  auto quote = str("quoteAssetId");
+  auto aspect = at(row, "quoteAspect").is_number() ? numberIn(at(row, "quoteAspect"), kQuoteAspectMin, kQuoteAspectMax) : std::nullopt;
+  bool hasQuote = quote && notBlank(*quote) && aspect;
+  o["quoteAssetId"] = hasQuote ? Json(*text(Json(*quote), 80)) : Json(nullptr);
+  o["quoteAspect"] = hasQuote ? num(*aspect) : Json(nullptr);
+  o["quoteScale"] = at(row, "quoteScale").is_number() && at(row, "quoteScale").get<double>() >= kQuoteScaleMin && at(row, "quoteScale").get<double>() <= kQuoteScaleMax
+      ? num(at(row, "quoteScale").get<double>()) : Json(1);
   return o;
 }
 

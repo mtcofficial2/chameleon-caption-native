@@ -103,6 +103,11 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
       final lp = e.getPref('asset:$logoId');
       if (lp is String && File(lp).existsSync()) ss.setAsset(logoId, lp);
     }
+    final quoteId = (doc['video'] as Map?)?['quoteAssetId'];
+    if (quoteId is String) {
+      final qp = e.getPref('asset:$quoteId');
+      if (qp is String && File(qp).existsSync()) ss.setAsset(quoteId, qp);
+    }
     if (bg['type'] == 'image' && bg['assetId'] is String) {
       final p = e.getPref('asset:${bg['assetId']}');
       if (p is String) ss.setAsset(bg['assetId'] as String, p);

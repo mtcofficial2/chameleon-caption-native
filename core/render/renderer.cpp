@@ -23,6 +23,7 @@ uint64_t overlayCacheKey(const Json& doc, const std::string& today, float scale)
 void Renderer::setAsset(const std::string& id, const std::string& path) {
   std::lock_guard<std::mutex> l(m_);
   assetPaths_[id] = path;
+  if (id.rfind("__", 0) != 0) overlay_.reset();  // a logo / quote file arrived: re-rasterize (video frames never do)
   for (auto it = assetCache_.begin(); it != assetCache_.end();) it = it->first.rfind(id + "@", 0) == 0 ? assetCache_.erase(it) : std::next(it);
 }
 
@@ -107,6 +108,90 @@ static void drawText(Bitmap& b, TextShaper& sh, const BlockLayout& bl, float s) 
       x += run.advances[i];
     }
     baseline += bl.lineHeight * s;
+  }
+}
+
+// Separable resampling weights for one axis: area-averaging (box) when shrinking, bilinear when enlarging.
+// Keeps small screenshot text crisp at 1080p without stretching or ringing.
+namespace {
+struct Taps { std::vector<int> start, count; std::vector<float> w; int maxTaps = 0; };
+Taps resampleTaps(int src, int dst) {
+  Taps t; t.start.resize(dst); t.count.resize(dst);
+  const double f = static_cast<double>(src) / dst;
+  std::vector<std::vector<float>> rows(dst);
+  for (int d = 0; d < dst; ++d) {
+    std::vector<float>& ws = rows[d];
+    int s0, s1;
+    if (f >= 1) {  // box: exact fractional overlap of [d*f, (d+1)*f)
+      double a = d * f, b = (d + 1) * f;
+      s0 = static_cast<int>(std::floor(a)); s1 = std::min(src - 1, static_cast<int>(std::ceil(b)) - 1);
+      for (int s = s0; s <= s1; ++s) ws.push_back(static_cast<float>(std::min<double>(b, s + 1) - std::max<double>(a, s)));
+    } else {  // tent
+      double c = (d + 0.5) * f - 0.5;
+      s0 = std::clamp(static_cast<int>(std::floor(c)), 0, src - 1); s1 = std::min(src - 1, s0 + 1);
+      float fr = static_cast<float>(std::clamp(c - s0, 0.0, 1.0));
+      ws.push_back(s1 == s0 ? 1.f : 1 - fr); if (s1 != s0) ws.push_back(fr);
+    }
+    float sum = 0; for (float x : ws) sum += x;
+    for (float& x : ws) x /= sum > 0 ? sum : 1;
+    t.start[d] = s0; t.count[d] = static_cast<int>(ws.size()); t.maxTaps = std::max(t.maxTaps, t.count[d]);
+  }
+  t.w.assign(static_cast<size_t>(dst) * t.maxTaps, 0.f);
+  for (int d = 0; d < dst; ++d) for (int k = 0; k < t.count[d]; ++k) t.w[static_cast<size_t>(d) * t.maxTaps + k] = rows[d][k];
+  return t;
+}
+}  // namespace
+
+// The quote screenshot: aspect-fit into (x, y, w, h) device px (pixel-snapped), high-quality resampled,
+// clipped to anti-aliased rounded corners, with a 1px hairline border so dark screenshots read as an intentional insert.
+void drawQuoteImage(Bitmap& b, const Image& img, float x, float y, float w, float h, float radius, RGBA hairline, float stroke) {
+  if (img.w <= 0 || img.h <= 0 || w < 2 || h < 2) return;
+  // contain: never crop, never stretch (layout already matches the aspect; this guards stale aspects)
+  float s = std::min(w / img.w, h / img.h);
+  int dw = std::max(1, static_cast<int>(std::lround(img.w * s))), dh = std::max(1, static_cast<int>(std::lround(img.h * s)));
+  int dx = static_cast<int>(std::lround(x + (w - dw) / 2)), dy = static_cast<int>(std::lround(y + (h - dh) / 2));
+  Taps tx = resampleTaps(img.w, dw), ty = resampleTaps(img.h, dh);
+  std::vector<float> mid(static_cast<size_t>(img.h) * dw * 4);  // horizontal pass
+  for (int sy = 0; sy < img.h; ++sy) {
+    const uint8_t* sr = img.px.data() + static_cast<size_t>(sy) * img.w * 4;
+    float* mr = mid.data() + static_cast<size_t>(sy) * dw * 4;
+    for (int i = 0; i < dw; ++i) {
+      float acc[4] = {0, 0, 0, 0};
+      const float* wt = tx.w.data() + static_cast<size_t>(i) * tx.maxTaps;
+      for (int k = 0; k < tx.count[i]; ++k) { const uint8_t* p = sr + (tx.start[i] + k) * 4; for (int c = 0; c < 4; ++c) acc[c] += p[c] * wt[k]; }
+      for (int c = 0; c < 4; ++c) mr[i * 4 + c] = acc[c];
+    }
+  }
+  const float r = std::max(0.f, std::min({radius, dw / 2.f, dh / 2.f}));
+  const float hx = dw / 2.f, hy = dh / 2.f;
+  auto cov = [](float d) { return std::clamp(0.5f - d, 0.f, 1.f); };
+  for (int j = 0; j < dh; ++j) {
+    int py = dy + j;
+    if (py < 0 || py >= b.h) continue;
+    uint8_t* row = b.row(py);
+    const float* wt = ty.w.data() + static_cast<size_t>(j) * ty.maxTaps;
+    for (int i = 0; i < dw; ++i) {
+      int px = dx + i;
+      if (px < 0 || px >= b.w) continue;
+      float c4[4] = {0, 0, 0, 0};
+      for (int k = 0; k < ty.count[j]; ++k) { const float* m = mid.data() + (static_cast<size_t>(ty.start[j] + k) * dw + i) * 4; for (int c = 0; c < 4; ++c) c4[c] += m[c] * wt[k]; }
+      // signed distance to the rounded rect (negative inside)
+      float qx = std::abs(i + 0.5f - hx) - (hx - r), qy = std::abs(j + 0.5f - hy) - (hy - r);
+      float d = std::sqrt(std::max(qx, 0.f) * std::max(qx, 0.f) + std::max(qy, 0.f) * std::max(qy, 0.f)) + std::min(std::max(qx, qy), 0.f) - r;
+      float inside = cov(d);
+      if (inside <= 0) continue;
+      float ring = std::clamp(inside - cov(d + stroke), 0.f, 1.f) * hairline.a;  // inner hairline
+      float a = std::clamp(c4[3], 0.f, 255.f) / 255.f;
+      uint8_t* dpx = row + px * 4;
+      float src[4];
+      for (int c = 0; c < 3; ++c) {
+        float ink = (c == 0 ? hairline.r : c == 1 ? hairline.g : hairline.b) * 255.f;
+        src[c] = std::clamp(c4[c], 0.f, 255.f) * (1 - ring) + ink * ring;  // premultiplied
+      }
+      float sa = a * (1 - ring) + ring;
+      for (int c = 0; c < 3; ++c) dpx[c] = static_cast<uint8_t>(std::clamp(std::lround(src[c] * inside + dpx[c] * (1 - sa * inside)), 0L, 255L));
+      dpx[3] = static_cast<uint8_t>(std::clamp(std::lround(sa * inside * 255.f + dpx[3] * (1 - sa * inside)), 0L, 255L));
+    }
   }
 }
 
@@ -346,6 +431,19 @@ std::shared_ptr<const Bitmap> Renderer::overlay(const Json& doc, const std::stri
   fillRoundRect(mask, L.cardX * scale, L.cardY * scale, L.cardW * scale, L.cardH * scale, L.radius * scale, {1, 1, 1, 1});
   for (size_t i = 0; i < card.px.size(); i += 4) { unsigned m = mask.px[i + 3]; for (int k = 0; k < 4; ++k) card.px[i + k] = static_cast<uint8_t>(card.px[i + k] * m / 255); }
   composite(*bmp, card);
+  if (L.quote && doc.contains("video")) {  // quote screenshot inside the headline card (preview, PNG and MP4 overlay alike)
+    const Json& qid = doc["video"].value("quoteAssetId", Json());
+    for (auto& b : L.blocks) {
+      if (!b.hasQuote || !qid.is_string()) continue;
+      int tw = std::max(1, static_cast<int>(std::lround(b.quoteW * scale))), th = std::max(1, static_cast<int>(std::lround(b.quoteH * scale)));
+      auto img = loadAsset(qid.get<std::string>(), tw, th);
+      if (!img) continue;
+      RGBA fill = parseColor(b.fill);
+      bool lightCard = (0.2126f * fill.r + 0.7152f * fill.g + 0.0722f * fill.b) > 0.5f || fill.a < 0.5f;
+      RGBA hair = lightCard ? RGBA{0, 0, 0, 0.08f} : RGBA{1, 1, 1, 0.12f};
+      drawQuoteImage(*bmp, *img, (b.x + b.quoteX) * scale, (b.y + b.quoteY) * scale, b.quoteW * scale, b.quoteH * scale, b.quoteRadius * scale, hair, std::max(1.f, scale));
+    }
+  }
   for (auto& b : L.blocks) {
     if (!b.insideCard && b.fill != "transparent") fillRect(*bmp, b.x * scale, b.y * scale, b.w * scale, b.h * scale, parseColor(b.fill));
     drawText(*bmp, sh, b, scale);

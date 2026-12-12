@@ -62,6 +62,7 @@ class MainActivity : FlutterActivity() {
                 "pickImage" -> pick("image", result)
                 "pickVideo" -> pick("video", result)
                 "pickLogo" -> pick("logo", result)
+                "pickQuote" -> pick("quote", result)
                 "share" -> {
                     val key = call.argument<String>("saved") ?: ""
                     val hit = savedUris[key]
@@ -197,7 +198,7 @@ class MainActivity : FlutterActivity() {
         if (resultCode != Activity.RESULT_OK || uri == null) { result.success(null); return }
         val kind = pendingKind
         io.execute {
-            val r = runCatching { when (kind) { "image" -> importImage(uri); "logo" -> importLogo(uri); else -> importVideo(uri) } }
+            val r = runCatching { when (kind) { "image" -> importImage(uri); "logo" -> importLogo(uri); "quote" -> importQuote(uri); else -> importVideo(uri) } }
             runOnUiThread { r.fold({ result.success(it) }, { result.error("import", it.message, null) }) }
         }
     }
@@ -233,6 +234,22 @@ class MainActivity : FlutterActivity() {
         if (long > 512) { val s = 512f / long; bmp = Bitmap.createScaledBitmap(bmp, maxOf(1, (bmp.width * s).toInt()), maxOf(1, (bmp.height * s).toInt()), true) }
         val dir = File(filesDir, "logos").apply { mkdirs() }
         val out = File(dir, stamp("logo", ".png"))
+        FileOutputStream(out).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        return mapOf("path" to out.absolutePath, "width" to bmp.width, "height" to bmp.height, "contentType" to "image/png")
+    }
+
+    /** Quote screenshot (e.g. an X post): long edge <= 2400 px, kept lossless as PNG in app storage so small text stays crisp. */
+    private fun importQuote(uri: Uri): Map<String, Any> {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        contentResolver.openInputStream(uri)!!.use { BitmapFactory.decodeStream(it, null, bounds) }
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 2400) sample *= 2
+        var bmp = contentResolver.openInputStream(uri)!!.use { BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample }) }
+            ?: throw IllegalStateException("Could not read that image")
+        val long = maxOf(bmp.width, bmp.height)
+        if (long > 2400) { val s = 2400f / long; bmp = Bitmap.createScaledBitmap(bmp, maxOf(1, (bmp.width * s).toInt()), maxOf(1, (bmp.height * s).toInt()), true) }
+        val dir = File(filesDir, "quotes").apply { mkdirs() }
+        val out = File(dir, stamp("quote", ".png"))
         FileOutputStream(out).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
         return mapOf("path" to out.absolutePath, "width" to bmp.width, "height" to bmp.height, "contentType" to "image/png")
     }

@@ -29,6 +29,8 @@ class MediaService {
   static Future<String?> savePng(String path, String name) => _ch.invokeMethod<String>('savePng', {'path': path, 'name': name});
   static Future<String?> saveJson(String json, String name) => _ch.invokeMethod<String>('saveJson', {'json': json, 'name': name});
   static Future<String?> pickJson() => _ch.invokeMethod<String>('pickJson');
+  /// Quote screenshot for the video headline card (lossless PNG in app storage; returns path, width, height).
+  static Future<Map<String, dynamic>?> pickQuote() async => (await _ch.invokeMethod<Map>('pickQuote'))?.cast<String, dynamic>();
   static Future<Map<String, dynamic>?> pickLogo() async => (await _ch.invokeMethod<Map>('pickLogo'))?.cast<String, dynamic>();
   /// Opens the Android share sheet for a file saved by savePng / exportVideo (MediaStore content URI).
   static Future<void> share(String saved) => _ch.invokeMethod('share', {'saved': saved});

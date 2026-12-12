@@ -10,9 +10,13 @@ struct BlockLayout {
   float x = 0, y = 0, w = 0, h = 0, fontSize = 0, lineHeight = 0, padX = 0, padTop = 0, tracking = 0;
   bool insideCard = true;
   std::vector<LineBox> lines;
+  // Optional quote screenshot (video headline): rect relative to the block's top-left, in frame units.
+  bool hasQuote = false;
+  float quoteX = 0, quoteY = 0, quoteW = 0, quoteH = 0, quoteRadius = 0;
 };
 struct Layout {
   float frameW = 0, frameH = 0, cardX = 0, cardY = 0, cardW = 0, cardH = 0, radius = 0;
+  bool quote = false;  // a quote screenshot sits inside the headline block
   std::vector<BlockLayout> blocks;
 };
 struct SnapResult { double x, y; std::vector<std::string> guides; };

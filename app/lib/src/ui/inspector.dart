@@ -49,6 +49,7 @@ class _InspectorState extends State<Inspector> {
   EditorSession get s => widget.session;
   Map<String, dynamic> get doc => s.document;
   String _fontTarget = 'headline';
+  int _headlineNonce = 0; // bumps the headline field key so "Clear" empties it on screen too
 
   void _done() {
     widget.onChanged();
@@ -183,7 +184,24 @@ class _InspectorState extends State<Inspector> {
     final pubRange = isCard ? (36.0, 96.0) : (44.0, 132.0);
     const weights = [(400, 'Regular'), (500, 'Medium'), (700, 'Bold'), (800, 'Black')];
     return [
-      ProSection(first: true, label: 'Headline', child: input('Headline', text('headline'), (t) => setText('headline', t), maxLines: 4, maxLength: 2000, key: ValueKey('insp-headline-${s.revision ~/ 100000}'))),
+      ProSection(
+        first: true,
+        label: 'Headline',
+        trailing: text('headline').isEmpty
+            ? null
+            : TextButton(
+                key: const ValueKey('clear-headline'),
+                onPressed: () {
+                  HapticFeedback.selectionClick();
+                  setText('headline', '');
+                  setState(() => _headlineNonce++);
+                },
+                child: const Text('Clear'),
+              ),
+        child: input(_hasQuote ? 'Headline (optional with a quote image)' : 'Headline', text('headline'), (t) => setText('headline', t),
+            maxLines: 4, maxLength: 2000, key: ValueKey('insp-headline-${s.revision ~/ 100000}-$_headlineNonce')),
+      ),
+      if (isVideo && video != null) _quoteSection(),
       ProSection(label: 'Subtitle', child: Column(children: [
         input('Publication / kicker', text('masthead'), (t) => setText('masthead', t), maxLength: 80),
         ProToggle(label: 'Show footer', value: doc['showFooter'] != false, onChanged: (b) => put('/showFooter', b)),
@@ -458,6 +476,106 @@ class _InspectorState extends State<Inspector> {
     ];
   }
 
+  bool get _hasQuote => video?['quoteAssetId'] is String;
+
+  String? _quotePath() {
+    final id = video?['quoteAssetId'];
+    if (id is! String) return null;
+    final p = widget.state.engine.getPref('asset:$id');
+    return p is String && File(p).existsSync() ? p : null;
+  }
+
+  /// "Headline quote image": a screenshot (e.g. an X post) placed inside the caption card, aspect-fit by the C++ core.
+  Widget _quoteSection() {
+    final v = video!;
+    final path = _quotePath();
+    final scale = ((v['quoteScale'] as num?) ?? 1).toDouble();
+    return ProSection(
+      label: 'Headline quote image',
+      trailing: const Text('PNG / JPG'),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        if (!_hasQuote)
+          Material(
+            color: Pro.control,
+            shape: RoundedRectangleBorder(borderRadius: Pro.r12, side: Pro.hairline),
+            child: InkWell(
+              key: const ValueKey('choose-quote'),
+              borderRadius: Pro.r12,
+              onTap: _pickQuote,
+              child: SizedBox(
+                height: 64,
+                child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                  const Icon(Icons.format_quote_rounded, size: 20, color: Pro.text2),
+                  const SizedBox(width: 8),
+                  Text('Add a quote screenshot', style: Pro.body.copyWith(color: Pro.text2)),
+                ]),
+              ),
+            ),
+          )
+        else ...[
+          Container(
+            key: const ValueKey('quote-thumb'),
+            clipBehavior: Clip.antiAlias,
+            decoration: BoxDecoration(color: Colors.black, borderRadius: Pro.r12, border: Pro.hairlineBox),
+            constraints: const BoxConstraints(maxHeight: 140),
+            alignment: Alignment.center,
+            child: path != null
+                ? Image.file(File(path), fit: BoxFit.contain, filterQuality: FilterQuality.high)
+                : const Padding(padding: EdgeInsets.all(18), child: Text('Image not on this phone yet', style: Pro.caption)),
+          ),
+          const SizedBox(height: 8),
+          Row(children: [
+            Expanded(child: OutlinedButton.icon(key: const ValueKey('replace-quote'), onPressed: _pickQuote, icon: const Icon(Icons.swap_horiz_rounded, size: 18), label: const Text('Replace'))),
+            const SizedBox(width: 10),
+            Expanded(
+              child: OutlinedButton.icon(
+                key: const ValueKey('remove-quote'),
+                onPressed: () {
+                  HapticFeedback.selectionClick();
+                  s.beginGroup();
+                  s.set('/video/quoteAssetId', null);
+                  s.set('/video/quoteAspect', null);
+                  s.endGroup();
+                  _done();
+                },
+                icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                label: const Text('Remove'),
+              ),
+            ),
+          ]),
+          slider('Quote width', scale * 100, 60, 100, '%', (p) => put('/video/quoteScale', p / 100)),
+          const Padding(
+            padding: EdgeInsets.only(top: 6),
+            child: Text('Fits inside the card without cropping. Clear the headline to use the screenshot as the headline.', style: Pro.caption),
+          ),
+        ],
+      ]),
+    );
+  }
+
+  Future<void> _pickQuote() async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final r = await MediaService.pickQuote();
+      if (r == null || !mounted) return;
+      final path = r['path'] as String;
+      final w = (r['width'] as num?)?.toDouble() ?? 0, h = (r['height'] as num?)?.toDouble() ?? 0;
+      if (w <= 0 || h <= 0) throw StateError('That image has no size');
+      final id = 'ast_quote_${DateTime.now().millisecondsSinceEpoch}';
+      widget.state.engine.registerAsset(id, 'image/png', path);
+      widget.state.engine.setPref('asset:$id', path);
+      s.setAsset(id, path);
+      HapticFeedback.selectionClick();
+      s.beginGroup();
+      s.set('/video/quoteAspect', (w / h).clamp(0.2, 8.0));
+      s.set('/video/quoteAssetId', id);
+      s.endGroup();
+      _done();
+    } on Object catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text('Could not open that image: $e')));
+    }
+  }
+
   String? _logoPath() {
     final id = (doc['video'] as Map?)?['logoAssetId'];
     if (id is! String) return null;
@@ -513,7 +631,7 @@ class _InspectorState extends State<Inspector> {
       s.set('/canvas', canvas);
       if (f['video'] is Map && vid != null) {
         final fv = Map<String, dynamic>.from(f['video'] as Map);
-        for (final k in ['trimStart', 'trimEnd', 'sourceDuration', 'logoAssetId']) {
+        for (final k in ['trimStart', 'trimEnd', 'sourceDuration', 'logoAssetId', 'quoteAssetId', 'quoteAspect', 'quoteScale']) {
           if (vid.containsKey(k)) fv[k] = vid[k];
         }
         s.set('/video', fv);

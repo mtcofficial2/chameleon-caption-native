@@ -15,6 +15,7 @@ bool isFontToken(const std::string& id);
 
 constexpr double kCaptionScaleMin = 0.45, kCaptionScaleMax = 1.25, kTextScaleMin = 0.5, kTextScaleMax = 1.3;
 constexpr double kMaxExportSeconds = 180.0;
+constexpr double kQuoteScaleMin = 0.6, kQuoteScaleMax = 1.0, kQuoteAspectMin = 0.2, kQuoteAspectMax = 8.0;
 extern const char* const kSocials[6];
 
 // The validated, normalized DesignDocument v1 is held as ordered JSON whose key order

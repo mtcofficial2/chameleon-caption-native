@@ -33,5 +33,6 @@ class Renderer {
   std::mutex m_;
 };
 
+void drawQuoteImage(Bitmap& b, const Image& img, float x, float y, float w, float h, float radius, RGBA hairline, float stroke);
 uint64_t overlayCacheKey(const Json& doc, const std::string& today, float scale);
 }  // namespace cc
