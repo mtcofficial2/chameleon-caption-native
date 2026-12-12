@@ -1,7 +1,11 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../app_state.dart';
+import '../engine/engine.dart';
+import '../media.dart';
 
 /// Rename / Duplicate / Delete for a saved template (web: +page.svelte and Inspector.svelte template rows).
 Future<void> showTemplateActions(BuildContext context, AppState state, Map<String, dynamic> tpl, {VoidCallback? onChanged}) async {
@@ -11,8 +15,10 @@ Future<void> showTemplateActions(BuildContext context, AppState state, Map<Strin
     builder: (c) => SafeArea(
       child: Column(mainAxisSize: MainAxisSize.min, children: [
         ListTile(title: Text('${tpl['name']}', style: const TextStyle(fontWeight: FontWeight.w700))),
-        ListTile(leading: const Icon(Icons.edit_outlined), title: const Text('Rename'), onTap: () => Navigator.pop(c, 'rename')),
+        ListTile(leading: const Icon(Icons.play_arrow_rounded), title: const Text('Use'), onTap: () => Navigator.pop(c, 'use')),
         ListTile(leading: const Icon(Icons.copy_all_outlined), title: const Text('Duplicate'), onTap: () => Navigator.pop(c, 'duplicate')),
+        ListTile(leading: const Icon(Icons.edit_outlined), title: const Text('Rename'), onTap: () => Navigator.pop(c, 'rename')),
+        ListTile(leading: const Icon(Icons.ios_share_rounded), title: const Text('Export .chameleon.json'), onTap: () => Navigator.pop(c, 'export')),
         ListTile(leading: const Icon(Icons.delete_outline), title: const Text('Delete'), onTap: () => Navigator.pop(c, 'delete')),
       ]),
     ),
@@ -20,6 +26,16 @@ Future<void> showTemplateActions(BuildContext context, AppState state, Map<Strin
   if (action == null || !context.mounted) return;
   final id = '${tpl['id']}';
   switch (action) {
+    case 'use':
+      state.startFromTemplate(jsonEncode(tpl), DesignKind.fromId('${tpl['kind']}'));
+    case 'export':
+      final messenger = ScaffoldMessenger.of(context);
+      try {
+        final where = await MediaService.saveJson(jsonEncode(tpl), '${'${tpl['name']}'.replaceAll(RegExp(r'[^A-Za-z0-9_-]+'), '-')}.chameleon.json');
+        messenger.showSnackBar(SnackBar(content: Text('Saved to $where')));
+      } on Object catch (e) {
+        messenger.showSnackBar(SnackBar(content: Text('Could not save: $e')));
+      }
     case 'rename':
       final ctl = TextEditingController(text: '${tpl['name']}');
       final name = await showDialog<String>(

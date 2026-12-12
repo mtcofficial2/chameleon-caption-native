@@ -64,3 +64,13 @@ int heightForAspect(String aspect, [int width = 1080]) {
   final a = [...photoAspects].firstWhere((x) => x.$1 == aspect, orElse: () => photoAspects.first);
   return (width * a.$4 / a.$3).round();
 }
+
+/// Frame / card styles the C++ renderer draws. "newsroom" is the user's original classic newsroom card
+/// (3-line date badge with binder rings, inset white caption card, open bottom-left frame, logo/monogram,
+/// red footer divider, six social marks) and stays the default.
+const frameStyles = <(String, String, String)>[
+  ('newsroom', 'Newsroom', 'Classic · original card'),
+  ('minimal', 'Minimal', 'Thin frame, pill date'),
+];
+const accentColors = <String>['#e5484d', '#0750ad', '#10233f', '#8d1d2c', '#0f6a4c', '#1a1a1a'];
+const badgeColors = <String>['#0750ad', '#e5484d', '#141820', '#ffffff', '#0f6a4c'];

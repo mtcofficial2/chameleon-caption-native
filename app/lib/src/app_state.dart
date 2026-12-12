@@ -31,7 +31,7 @@ class AppState extends ChangeNotifier {
     } on Object {
       // No platform channel in tests.
     }
-    if (account.signedIn) unawaited(account.sync());
+    if (account.signedIn && syncEnabled) unawaited(account.sync());
   }
   /// Set when a Photo graphic / Video post is started so the editor opens the gallery picker.
   bool pendingPick = false;
@@ -111,6 +111,28 @@ class AppState extends ChangeNotifier {
   }
 
   void refresh() => notifyListeners();
+
+  /// Cloud Sync switch on the Account screen (automatic sync at launch). Defaults to on.
+  bool get syncEnabled => engine.getPref('sync:enabled') != false;
+  set syncEnabled(bool v) {
+    engine.setPref('sync:enabled', v);
+    if (v && account.signedIn) unawaited(account.sync());
+    notifyListeners();
+  }
+
+  /// Deletes every local design and template (Account › Reset app data).
+  void resetLocalData() {
+    session?.dispose();
+    session = null;
+    for (final d in engine.listDesigns()) {
+      engine.deleteDesign('${d['id']}');
+    }
+    for (final t in engine.listTemplates()) {
+      engine.deleteTemplate('${t['id']}');
+    }
+    tab = AppTab.home;
+    notifyListeners();
+  }
 
   Map<String, dynamic>? _template(String id) {
     for (final t in engine.listTemplates()) {

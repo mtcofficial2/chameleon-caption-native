@@ -4,10 +4,14 @@ import '../app_state.dart';
 import 'account_screen.dart';
 import 'editor_screen.dart';
 import 'home_screen.dart';
+import 'templates_screen.dart';
 
+/// Projects · Templates · Account, with the full-screen editor on top.
 class AppShell extends StatelessWidget {
   const AppShell({super.key, required this.state});
   final AppState state;
+
+  static const navTabs = [AppTab.home, AppTab.designs, AppTab.account];
 
   @override
   Widget build(BuildContext context) {
@@ -16,9 +20,9 @@ class AppShell extends StatelessWidget {
       builder: (context, _) {
         final studio = state.tab == AppTab.studio;
         final body = switch (state.tab) {
-          AppTab.home => HomeScreen(state: state, designsTab: false),
+          AppTab.home => HomeScreen(state: state),
           AppTab.studio => EditorScreen(state: state),
-          AppTab.designs => HomeScreen(state: state, designsTab: true),
+          AppTab.designs => TemplatesScreen(state: state),
           AppTab.account => AccountScreen(state: state),
         };
         return PopScope(
@@ -28,18 +32,19 @@ class AppShell extends StatelessWidget {
           },
           child: Scaffold(
             body: SafeArea(child: body),
-            // The editor is full-screen; Studio in the bar reopens the last design.
             bottomNavigationBar: studio
                 ? null
-                : NavigationBar(
-                    selectedIndex: state.tab.index,
-                    onDestinationSelected: (i) => state.selectTab(AppTab.values[i]),
-                    destinations: const [
-                      NavigationDestination(icon: Icon(Icons.home_outlined), selectedIcon: Icon(Icons.home), label: 'Home'),
-                      NavigationDestination(icon: Icon(Icons.edit_outlined), selectedIcon: Icon(Icons.edit), label: 'Studio'),
-                      NavigationDestination(icon: Icon(Icons.grid_view_outlined), selectedIcon: Icon(Icons.grid_view), label: 'Designs'),
-                      NavigationDestination(icon: Icon(Icons.person_outline), selectedIcon: Icon(Icons.person), label: 'Account'),
-                    ],
+                : DecoratedBox(
+                    decoration: const BoxDecoration(border: Border(top: BorderSide(color: Color(0xFF262A33)))),
+                    child: NavigationBar(
+                      selectedIndex: navTabs.indexOf(state.tab).clamp(0, navTabs.length - 1),
+                      onDestinationSelected: (i) => state.selectTab(navTabs[i]),
+                      destinations: const [
+                        NavigationDestination(icon: Icon(Icons.folder_outlined), selectedIcon: Icon(Icons.folder_rounded), label: 'Projects'),
+                        NavigationDestination(icon: Icon(Icons.dashboard_outlined), selectedIcon: Icon(Icons.dashboard_rounded), label: 'Templates'),
+                        NavigationDestination(icon: Icon(Icons.person_outline_rounded), selectedIcon: Icon(Icons.person_rounded), label: 'Account'),
+                      ],
+                    ),
                   ),
           ),
         );

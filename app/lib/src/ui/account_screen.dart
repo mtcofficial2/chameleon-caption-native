@@ -1,12 +1,17 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../app_state.dart';
+import '../media.dart';
 import '../sync/account_service.dart';
 import '../sync/sync_copy.dart';
+import 'pro_widgets.dart';
 import 'theme.dart';
 
-/// Native port of Account.svelte: your own Supabase project, magic link or Google sign-in, Sync now, Sign out.
+/// Screen 8: Account & Cloud Sync. Your own Supabase project, magic link / Google sign-in, Sync now,
+/// custom server disclosure, setup SQL, and local Backup / Restore / Reset.
 class AccountScreen extends StatefulWidget {
   const AccountScreen({super.key, required this.state});
   final AppState state;
@@ -22,20 +27,20 @@ class SyncPill extends StatelessWidget {
         listenable: account,
         builder: (context, _) {
           final (label, color) = !account.signedIn
-              ? ('On this phone', studioMuted)
+              ? ('On this phone', Pro.text2)
               : switch (account.state) {
-                  SyncState.syncing => ('Syncing…', studioAccent),
-                  SyncState.error => ('Sync error', Colors.redAccent),
-                  _ => ('Synced', Colors.greenAccent),
+                  SyncState.syncing => ('Syncing…', Pro.accent),
+                  SyncState.error => ('Sync error', Pro.red),
+                  _ => ('Synced', Pro.ok),
                 };
           return Container(
             key: const ValueKey('sync-pill'),
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-            decoration: BoxDecoration(borderRadius: BorderRadius.circular(20), border: Border.all(color: color.withValues(alpha: 0.6))),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            decoration: BoxDecoration(color: Pro.control, borderRadius: BorderRadius.circular(999), border: Pro.hairlineBox),
             child: Row(mainAxisSize: MainAxisSize.min, children: [
-              Icon(account.signedIn ? Icons.cloud_done_outlined : Icons.phone_android, size: 14, color: color),
+              Container(width: 6, height: 6, decoration: BoxDecoration(color: color, shape: BoxShape.circle)),
               const SizedBox(width: 6),
-              Text(label, style: TextStyle(fontSize: 12, color: color, fontWeight: FontWeight.w600)),
+              Text(label, style: TextStyle(fontFamily: Pro.font, fontSize: 11.5, color: color, fontWeight: FontWeight.w700)),
             ]),
           );
         },
@@ -47,9 +52,10 @@ class _AccountScreenState extends State<AccountScreen> {
   final _key = TextEditingController();
   final _email = TextEditingController();
   AccountService get a => widget.state.account;
+  AppState get st => widget.state;
 
   void _snack(String? m) {
-    if (m != null && mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m)));
+    if (m != null && mounted) proToast(context, m);
   }
 
   Future<void> _copySql() async {
@@ -59,68 +65,183 @@ class _AccountScreenState extends State<AccountScreen> {
     _snack('Setup SQL copied. Paste it in the Supabase SQL editor and run it.');
   }
 
+  Widget _row(IconData icon, String label, {Widget? trailing, VoidCallback? onTap, Color? color, Key? key}) => InkWell(
+        key: key,
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+          child: Row(children: [
+            Icon(icon, size: 20, color: color ?? Pro.text2),
+            const SizedBox(width: 14),
+            Expanded(child: Text(label, style: Pro.body.copyWith(color: color ?? Pro.text))),
+            if (trailing != null) trailing else if (onTap != null) const Icon(Icons.chevron_right_rounded, size: 20, color: Pro.text3),
+          ]),
+        ),
+      );
+
+  Widget _group(List<Widget> rows) => Container(
+        decoration: BoxDecoration(color: Pro.surface, borderRadius: Pro.r12, border: Pro.hairlineBox),
+        clipBehavior: Clip.antiAlias,
+        child: Column(children: [
+          for (var i = 0; i < rows.length; i++) ...[
+            if (i > 0) const Divider(height: 1, indent: 50),
+            rows[i],
+          ],
+        ]),
+      );
+
+  Widget _eyebrow(String t) => Padding(padding: const EdgeInsets.fromLTRB(4, 24, 4, 10), child: Text(t, style: Pro.eyebrow));
+
   @override
   Widget build(BuildContext context) {
-    final t = Theme.of(context).textTheme;
     return ListenableBuilder(
       listenable: a,
-      builder: (context, _) => ListView(padding: const EdgeInsets.all(20), children: [
-        Row(children: [
-          Expanded(child: Text(a.signedIn ? 'Account' : 'Sign in', key: const ValueKey('account-title'), style: t.headlineSmall)),
-          SyncPill(account: a),
-        ]),
-        const SizedBox(height: 12),
-        if (a.signedIn) ...[
-          ListTile(contentPadding: EdgeInsets.zero, leading: const Icon(Icons.person_outline), title: Text(a.email ?? ''), subtitle: Text(a.config?.url ?? '')),
-          if (a.message.isNotEmpty) Text(a.message, style: const TextStyle(color: studioMuted)),
-          const SizedBox(height: 12),
-          Wrap(spacing: 8, runSpacing: 8, children: [
-            FilledButton.icon(
-              onPressed: a.state == SyncState.syncing ? null : () async { HapticFeedback.selectionClick(); _snack(await a.sync()); widget.state.refresh(); },
-              icon: const Icon(Icons.sync),
-              label: const Text('Sync now'),
+      builder: (context, _) {
+        final designs = st.engine.listDesigns().length, templates = st.engine.listTemplates().length;
+        final enabled = st.syncEnabled;
+        return ListView(padding: const EdgeInsets.fromLTRB(20, 16, 20, 32), children: [
+          Row(children: [
+            Expanded(child: Text(a.signedIn ? 'Account' : 'Sign in', key: const ValueKey('account-title'), style: Pro.title)),
+            SyncPill(account: a),
+          ]),
+          const SizedBox(height: 18),
+          ProCard(
+            child: Row(children: [
+              Container(
+                width: 46,
+                height: 46,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(color: Pro.control, shape: BoxShape.circle, border: Pro.hairlineBox),
+                child: Text(a.signedIn && (a.email ?? '').isNotEmpty ? a.email!.characters.first.toUpperCase() : 'C', style: Pro.heading),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(a.signedIn ? (a.email ?? '') : 'Not signed in', style: Pro.bodyStrong, maxLines: 1, overflow: TextOverflow.ellipsis),
+                  Text(a.config?.url ?? 'Works fully offline on this phone', style: Pro.caption, maxLines: 1, overflow: TextOverflow.ellipsis),
+                ]),
+              ),
+              if (a.signedIn) TextButton(onPressed: () async { HapticFeedback.mediumImpact(); await a.signOut(); st.refresh(); }, child: const Text('Sign out')),
+            ]),
+          ),
+          _eyebrow('CLOUD SYNC'),
+          _group([
+            _row(Icons.cloud_outlined, 'Cloud Sync', key: const ValueKey('sync-toggle'), trailing: Switch(value: enabled, onChanged: (v) => setState(() => st.syncEnabled = v))),
+            _row(
+              Icons.sync_rounded,
+              a.signedIn ? (a.message.isEmpty ? 'Sync status' : a.message) : 'Sign in to sync',
+              trailing: TextButton.icon(
+                key: const ValueKey('sync-now'),
+                onPressed: !a.signedIn || !enabled || a.state == SyncState.syncing ? null : () async { HapticFeedback.selectionClick(); _snack(await a.sync()); st.refresh(); },
+                icon: a.state == SyncState.syncing ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.refresh_rounded, size: 16),
+                label: const Text('Sync Now'),
+              ),
             ),
-            OutlinedButton(onPressed: () async { HapticFeedback.mediumImpact(); await a.signOut(); widget.state.refresh(); }, child: const Text('Sign out')),
+            _row(Icons.folder_outlined, 'Designs', trailing: Text('$designs', style: Pro.mono)),
+            _row(Icons.dashboard_outlined, 'Templates', trailing: Text('$templates', style: Pro.mono)),
+            _row(Icons.photo_outlined, 'Media', trailing: const Text('Photos · video stays local', style: Pro.caption)),
           ]),
-          const SizedBox(height: 16),
-          Text(SyncCopy.photo(signedIn: true), style: const TextStyle(color: studioMuted)),
-          const SizedBox(height: 6),
-          const Text(SyncCopy.video, style: TextStyle(color: studioMuted)),
-        ] else if (a.config == null) ...[
-          const Text('Sync uses your own free Supabase project. Designs, templates and photos sync; video clips never leave this phone.'),
-          const SizedBox(height: 8),
-          const Text('1. Create a project at supabase.com.\n2. Open the SQL editor, paste the setup, and run it.\n3. Add chameleon://auth/callback to Auth → URL Configuration → Redirect URLs.\n4. Paste the project URL and the anon or publishable key below.', style: TextStyle(color: studioMuted)),
-          const SizedBox(height: 12),
-          TextField(controller: _url, keyboardType: TextInputType.url, decoration: const InputDecoration(labelText: 'Project URL', hintText: 'https://your-project.supabase.co')),
-          const SizedBox(height: 8),
-          TextField(controller: _key, obscureText: true, decoration: const InputDecoration(labelText: 'Public key', hintText: 'anon or publishable key')),
-          const SizedBox(height: 12),
-          Wrap(spacing: 8, runSpacing: 8, children: [
-            OutlinedButton.icon(onPressed: _copySql, icon: const Icon(Icons.copy), label: const Text('Copy setup SQL')),
-            FilledButton(onPressed: () => _snack(a.connect(_url.text, _key.text)), child: const Text('Save project')),
+          Padding(padding: const EdgeInsets.fromLTRB(4, 10, 4, 0), child: Text('${SyncCopy.photo(signedIn: a.signedIn)} ${SyncCopy.video}', style: Pro.caption)),
+          if (!a.signedIn && a.config != null) ...[
+            _eyebrow('SIGN IN'),
+            OutlinedButton.icon(
+              onPressed: a.busy ? null : () async { HapticFeedback.mediumImpact(); _snack(await a.signInWithGoogle()); },
+              icon: const Icon(Icons.g_mobiledata, size: 26),
+              label: const Text('Continue with Google'),
+            ),
+            const SizedBox(height: 10),
+            TextField(controller: _email, keyboardType: TextInputType.emailAddress, autofillHints: const [AutofillHints.email], decoration: const InputDecoration(labelText: 'Email')),
+            const SizedBox(height: 10),
+            FilledButton(onPressed: a.busy ? null : () async { _snack(await a.sendMagicLink(_email.text)); }, child: Text(a.busy ? 'Sending…' : 'Email me a sign-in link')),
+            if (a.message.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 10), child: Text(a.message, style: Pro.caption)),
+          ],
+          _eyebrow('SERVER'),
+          Container(
+            decoration: BoxDecoration(color: Pro.surface, borderRadius: Pro.r12, border: Pro.hairlineBox),
+            clipBehavior: Clip.antiAlias,
+            child: ExpansionTile(
+              key: const ValueKey('custom-server'),
+              initiallyExpanded: a.config == null,
+              leading: const Icon(Icons.dns_outlined, size: 20, color: Pro.text2),
+              title: const Text('Custom Supabase server', style: Pro.body),
+              trailing: Text(a.config == null ? 'Off' : 'On', style: Pro.mono),
+              childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+              expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (a.config == null) ...[
+                  const Text('Sync uses your own free Supabase project. 1) Create a project at supabase.com. 2) Run the setup SQL in its SQL editor. 3) Add chameleon://auth/callback to Auth › URL Configuration › Redirect URLs. 4) Paste the project URL and the anon or publishable key.', style: Pro.caption),
+                  const SizedBox(height: 12),
+                  TextField(controller: _url, keyboardType: TextInputType.url, decoration: const InputDecoration(labelText: 'Project URL', hintText: 'https://your-project.supabase.co')),
+                  const SizedBox(height: 10),
+                  TextField(controller: _key, obscureText: true, decoration: const InputDecoration(labelText: 'Public key', hintText: 'anon or publishable key')),
+                  const SizedBox(height: 12),
+                  FilledButton(onPressed: () => _snack(a.connect(_url.text, _key.text)), child: const Text('Save project')),
+                ] else ...[
+                  Text(a.config!.url, style: Pro.mono),
+                  const SizedBox(height: 10),
+                  OutlinedButton(onPressed: () => a.changeProject(), child: const Text('Use a different project')),
+                ],
+                const SizedBox(height: 10),
+                OutlinedButton.icon(onPressed: _copySql, icon: const Icon(Icons.copy_rounded, size: 16), label: const Text('Copy setup SQL')),
+              ],
+            ),
+          ),
+          _eyebrow('DATA'),
+          _group([
+            _row(Icons.save_alt_rounded, 'Backup to file', key: const ValueKey('backup'), onTap: _backup),
+            _row(Icons.restore_rounded, 'Restore from backup', key: const ValueKey('restore'), onTap: _restore),
+            _row(Icons.delete_forever_outlined, 'Reset app data', key: const ValueKey('reset-data'), color: Pro.red, onTap: _reset),
           ]),
-        ] else ...[
-          const Text('Sign in to sync designs, templates and photos between your devices.'),
-          const SizedBox(height: 4),
-          const Text(SyncCopy.video, style: TextStyle(color: studioMuted)),
-          const SizedBox(height: 16),
-          OutlinedButton.icon(
-            onPressed: a.busy ? null : () async { HapticFeedback.mediumImpact(); _snack(await a.signInWithGoogle()); },
-            icon: const Icon(Icons.g_mobiledata, size: 28),
-            label: const Text('Continue with Google'),
-          ),
-          const SizedBox(height: 12),
-          TextField(controller: _email, keyboardType: TextInputType.emailAddress, autofillHints: const [AutofillHints.email], decoration: const InputDecoration(labelText: 'Email')),
-          const SizedBox(height: 8),
-          FilledButton(
-            onPressed: a.busy ? null : () async { _snack(await a.sendMagicLink(_email.text)); },
-            child: Text(a.busy ? 'Sending…' : 'Email me a sign-in link'),
-          ),
-          if (a.message.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 10), child: Text(a.message, style: const TextStyle(color: studioMuted))),
-          const SizedBox(height: 12),
-          TextButton(onPressed: () => a.changeProject(), child: const Text('Use a different project')),
-        ],
-      ]),
+          const SizedBox(height: 24),
+          const Center(child: Text('Chameleon 1.0.0 · native C++20 core', style: Pro.caption)),
+        ]);
+      },
     );
+  }
+
+  Future<void> _backup() async {
+    try {
+      final e = st.engine;
+      final designs = [for (final d in e.listDesigns()) if (e.loadDesign('${d['id']}') case final j?) jsonDecode(j)];
+      final bundle = jsonEncode({'chameleonBackup': 1, 'createdAt': DateTime.now().toUtc().toIso8601String(), 'designs': designs, 'templates': e.listTemplates()});
+      final where = await MediaService.saveJson(bundle, 'chameleon-backup-${DateTime.now().millisecondsSinceEpoch}.chameleon.json');
+      _snack('Backup saved to $where');
+    } on Object catch (e) {
+      _snack('Backup failed: $e');
+    }
+  }
+
+  Future<void> _restore() async {
+    try {
+      final json = await MediaService.pickJson();
+      if (json == null) return;
+      final m = jsonDecode(json);
+      if (m is Map && m['chameleonBackup'] != null) {
+        var n = 0;
+        for (final d in (m['designs'] as List? ?? const [])) {
+          final s = st.engine.openDocument(jsonEncode(d)); // validated by the C++ core
+          st.engine.saveDesign(s.toJson());
+          s.dispose();
+          n++;
+        }
+        for (final t in (m['templates'] as List? ?? const [])) {
+          st.engine.saveTemplate(jsonEncode(t));
+        }
+        st.refresh();
+        _snack('Restored $n designs and ${(m['templates'] as List? ?? const []).length} templates');
+      } else {
+        _snack(st.importDesign(json) ?? 'Design imported');
+      }
+    } on Object catch (e) {
+      _snack('Restore failed: $e');
+    }
+  }
+
+  Future<void> _reset() async {
+    final ok = await proConfirm(context, title: 'Reset app data?', body: 'Every design and template on this phone will be deleted. Make a backup first if you need them.', ok: 'Reset', destructive: true);
+    if (!ok) return;
+    HapticFeedback.heavyImpact();
+    st.resetLocalData();
+    _snack('App data reset');
   }
 }

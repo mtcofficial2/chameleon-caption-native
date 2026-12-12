@@ -15,7 +15,10 @@ import '../media.dart';
 import '../video_player.dart';
 import 'fonts.dart';
 import 'inspector.dart';
+import 'export_sheet.dart';
+import 'pro_widgets.dart';
 import 'templates_sheet.dart';
+import 'timeline.dart';
 import 'theme.dart';
 
 /// Port of the web editor (src/routes/edit/+page.svelte): top bar, padded live preview with
@@ -41,7 +44,6 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
   bool _busy = false;
   double _pinchBase = 1;
   int? _liveScale;
-  String? _toast;
   // video
   NativeVideo? _video;
   List<String> _film = const [];
@@ -239,7 +241,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     if (ss == null) {
       return Center(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
-          const Text('No design open'),
+          const Text('No design open', style: Pro.heading),
           const SizedBox(height: 12),
           FilledButton(onPressed: () => widget.state.selectTab(AppTab.home), child: const Text('Start a design')),
         ]),
@@ -249,39 +251,120 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     final doc = ss.document;
     final kind = DesignKind.fromId(doc['kind'] as String);
     final keyboard = MediaQuery.viewInsetsOf(context).bottom > 0;
-    return Column(children: [
-      _topBar(ss, doc),
-      Expanded(child: Padding(padding: const EdgeInsets.fromLTRB(14, 12, 14, 8), child: _stage(ss, kind))),
-      if (kind == DesignKind.video && !keyboard) _playDock(ss),
-      _headlineBar(ss),
-      if (!keyboard) _toolStrip(ss, kind),
-      if (_toast != null) Padding(padding: const EdgeInsets.only(bottom: 6), child: Text(_toast!, style: const TextStyle(color: studioMuted, fontSize: 12))),
-    ]);
+    return ColoredBox(
+      color: Pro.bg,
+      child: Column(children: [
+        _topBar(ss, doc, kind),
+        Expanded(child: Padding(padding: const EdgeInsets.fromLTRB(20, 16, 20, 12), child: _stage(ss, kind))),
+        if (kind == DesignKind.video && !keyboard) _playDock(ss),
+        if (!keyboard) _dock(ss, kind),
+      ]),
+    );
   }
 
-  Widget _topBar(EditorSession ss, Map<String, dynamic> doc) {
+  void _syncHead(EditorSession ss) => _head.text = _text(ss, 'headline');
+
+  Widget _topBar(EditorSession ss, Map<String, dynamic> doc, DesignKind kind) {
+    final aspect = kind == DesignKind.captionCard ? 'Card' : '${doc['canvas']['aspectRatio'] ?? '9/16'}'.replaceAll('/', ':');
     return Container(
-      decoration: const BoxDecoration(color: editorBg, border: Border(bottom: BorderSide(color: studioLine))),
-      padding: const EdgeInsets.fromLTRB(4, 6, 12, 6),
+      height: 56,
+      decoration: const BoxDecoration(color: Pro.bg, border: Border(bottom: Pro.hairline)),
+      padding: const EdgeInsets.symmetric(horizontal: 6),
       child: Row(children: [
-        IconButton(onPressed: () => widget.state.selectTab(AppTab.home), icon: const Icon(Icons.arrow_back), tooltip: 'Back'),
+        IconButton(onPressed: () => widget.state.selectTab(AppTab.home), icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 18), tooltip: 'Back'),
+        Container(width: 1, height: 20, color: Pro.line),
+        IconButton(onPressed: ss.canUndo ? () { ss.undo(); _syncHead(ss); _changed(); } : null, icon: const Icon(Icons.undo_rounded, size: 20), tooltip: 'Undo'),
+        IconButton(onPressed: ss.canRedo ? () { ss.redo(); _syncHead(ss); _changed(); } : null, icon: const Icon(Icons.redo_rounded, size: 20), tooltip: 'Redo'),
         Expanded(
           child: GestureDetector(
             onTap: () => _rename(ss),
-            child: Text((doc['name'] as String).isEmpty ? 'Untitled' : doc['name'] as String,
-                maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 16.3, fontWeight: FontWeight.w700, color: studioText)),
+            child: Text((doc['name'] as String).isEmpty ? 'Untitled' : doc['name'] as String, maxLines: 1, overflow: TextOverflow.ellipsis, textAlign: TextAlign.center, style: Pro.caption.copyWith(color: Pro.text2, fontWeight: FontWeight.w700)),
           ),
         ),
-        IconButton(onPressed: ss.canUndo ? () { ss.undo(); _head.text = _text(ss, 'headline'); _changed(); } : null, icon: const Icon(Icons.undo, size: 20), tooltip: 'Undo'),
-        IconButton(onPressed: ss.canRedo ? () { ss.redo(); _head.text = _text(ss, 'headline'); _changed(); } : null, icon: const Icon(Icons.redo, size: 20), tooltip: 'Redo'),
-        FilledButton.icon(
-          key: const ValueKey('export-button'),
-          onPressed: _busy ? null : () => _export(ss, DesignKind.fromId(doc['kind'] as String)),
-          icon: _busy ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)) : const Icon(Icons.download_rounded, size: 16),
-          label: const Text('Export'),
+        Material(
+          color: Pro.control,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10), side: Pro.hairline),
+          child: InkWell(
+            key: const ValueKey('aspect-pill'),
+            borderRadius: BorderRadius.circular(10),
+            onTap: () => _openPanel(ss, InspectorPanel.layout),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                const Icon(Icons.crop_portrait_rounded, size: 16, color: Pro.text2),
+                const SizedBox(width: 4),
+                Text(aspect, style: Pro.timecode.copyWith(fontSize: 12.5)),
+              ]),
+            ),
+          ),
+        ),
+        PopupMenuButton<String>(
+          key: const ValueKey('editor-more'),
+          tooltip: 'More',
+          icon: const Icon(Icons.more_horiz_rounded, size: 22),
+          onSelected: (v) => _menu(ss, v),
+          itemBuilder: (_) => const [
+            PopupMenuItem(value: 'templates', child: Text('Templates')),
+            PopupMenuItem(value: 'save-template', child: Text('Save as template')),
+            PopupMenuItem(value: 'rename', child: Text('Rename')),
+            PopupMenuItem(value: 'open', child: Text('Open design (.chameleon.json)')),
+            PopupMenuItem(value: 'download', child: Text('Download design (.chameleon.json)')),
+          ],
+        ),
+        Padding(
+          padding: const EdgeInsets.only(right: 6),
+          child: FilledButton(
+            key: const ValueKey('export-button'),
+            style: FilledButton.styleFrom(minimumSize: const Size(0, 36), padding: const EdgeInsets.symmetric(horizontal: 16)),
+            onPressed: _busy ? null : () => _openExport(ss),
+            child: const Text('Export'),
+          ),
         ),
       ]),
     );
+  }
+
+  Future<void> _menu(EditorSession ss, String v) async {
+    final messenger = ScaffoldMessenger.of(context);
+    switch (v) {
+      case 'templates':
+        await showTemplatesSheet(context, widget.state, ss, () { _syncHead(ss); _changed(); });
+      case 'save-template':
+        await _saveTemplate(ss);
+      case 'rename':
+        await _rename(ss);
+      case 'open':
+        final json = await MediaService.pickJson();
+        if (json == null) return;
+        final err = widget.state.importDesign(json);
+        messenger.showSnackBar(SnackBar(content: Text(err ?? 'Design imported')));
+      case 'download':
+        try {
+          final name = '${(ss.document['name'] as String).replaceAll(RegExp(r'[^A-Za-z0-9_-]+'), '-')}.chameleon.json';
+          final where = await MediaService.saveJson(ss.toJson(), name);
+          messenger.showSnackBar(SnackBar(content: Text('Saved to $where')));
+        } on Object catch (e) {
+          messenger.showSnackBar(SnackBar(content: Text('Could not save: $e')));
+        }
+    }
+  }
+
+  Future<void> _openPanel(EditorSession ss, InspectorPanel panel) async {
+    await showInspector(context, state: widget.state, session: ss, onChanged: _changed, onPickMedia: _pickMedia, panel: panel);
+    _syncHead(ss);
+    _changed();
+  }
+
+  Future<void> _openExport(EditorSession ss) async {
+    final kind = DesignKind.fromId(ss.document['kind'] as String);
+    if (_playing) await _togglePlay();
+    if (!mounted) return;
+    setState(() => _busy = true);
+    try {
+      await showExportSheet(context, session: ss, onChanged: _changed, run: (mp4) => mp4 && kind == DesignKind.video ? _exportVideo(ss) : _exportPng(ss));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   Future<void> _rename(EditorSession ss) async {
@@ -402,9 +485,9 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
               else
                 const Center(child: SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2))),
               if (_guides.contains('cx') || _guides.contains('left') || _guides.contains('right'))
-                Positioned(left: dw * (_guides.contains('left') ? 0.04 : _guides.contains('right') ? 0.96 : 0.5), top: 0, bottom: 0, child: Container(width: 1, color: Colors.pinkAccent)),
+                Positioned(left: dw * (_guides.contains('left') ? 0.04 : _guides.contains('right') ? 0.96 : 0.5), top: 0, bottom: 0, child: Container(width: 1, color: Pro.accent)),
               if (_guides.contains('cy') || _guides.contains('top') || _guides.contains('bottom'))
-                Positioned(top: dh * (_guides.contains('top') ? 0.04 : _guides.contains('bottom') ? 0.96 : 0.5), left: 0, right: 0, child: Container(height: 1, color: Colors.pinkAccent)),
+                Positioned(top: dh * (_guides.contains('top') ? 0.04 : _guides.contains('bottom') ? 0.96 : 0.5), left: 0, right: 0, child: Container(height: 1, color: Pro.accent)),
               if (_liveScale != null)
                 Positioned(
                   top: 10,
@@ -429,144 +512,127 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     });
   }
 
-  static String _clock(double s) {
-    final t = s.isFinite ? s.round() : 0;
-    return '${t ~/ 60}:${(t % 60).toString().padLeft(2, '0')}';
-  }
-
   Widget _playDock(EditorSession ss) {
     final v = _video;
     final dur = v?.duration ?? 0;
     final (start, end) = _trim(ss);
     final limited = dur > 0 && end - start > maxExportSeconds;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(14, 0, 14, 6),
+    final fit = (ss.document['canvas']['background'] as Map)['fit'] == 'contain' ? 'Fit' : 'Fill';
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+      decoration: const BoxDecoration(color: Pro.bg, border: Border(top: Pro.hairline)),
       child: Column(children: [
         Row(children: [
-          _DockButton(onTap: v == null ? null : _togglePlay, child: Icon(_playing ? Icons.pause_rounded : Icons.play_arrow_rounded, size: 20, semanticLabel: _playing ? 'Pause' : 'Play')),
-          const SizedBox(width: 8),
-          _DockButton(
-            onTap: v == null ? null : _toggleSound,
-            child: Row(mainAxisSize: MainAxisSize.min, children: [
-              Icon(_soundOn ? Icons.volume_up_rounded : Icons.volume_off_rounded, size: 18),
-              const SizedBox(width: 4),
-              Text(_soundOn ? 'Sound' : 'Muted', style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
-            ]),
+          Material(
+            color: Pro.text,
+            shape: const CircleBorder(),
+            child: InkWell(
+              customBorder: const CircleBorder(),
+              onTap: v == null ? null : _togglePlay,
+              child: SizedBox(width: 38, height: 38, child: Icon(_playing ? Icons.pause_rounded : Icons.play_arrow_rounded, size: 22, color: Pro.bg, semanticLabel: _playing ? 'Pause' : 'Play')),
+            ),
           ),
-          const Spacer(),
+          const SizedBox(width: 12),
           ValueListenableBuilder<double>(
             valueListenable: _pos,
-            builder: (context, p, child) => Text('${_clock(p)} / ${_clock(dur)}', style: const TextStyle(color: studioMuted, fontFeatures: [ui.FontFeature.tabularFigures()])),
+            builder: (context, p, child) => Text.rich(
+              TextSpan(children: [
+                TextSpan(text: clock(p), style: Pro.timecode),
+                TextSpan(text: '  /  ${clock(dur)}', style: Pro.timecode.copyWith(color: Pro.text2)),
+              ]),
+              key: const ValueKey('timecode'),
+            ),
+          ),
+          const Spacer(),
+          ProIconButton(icon: _soundOn ? Icons.volume_up_outlined : Icons.volume_off_outlined, tooltip: _soundOn ? 'Mute' : 'Unmute', onTap: v == null ? null : _toggleSound),
+          const SizedBox(width: 8),
+          ProPill(
+            key: const ValueKey('fit-pill'),
+            dense: true,
+            label: fit,
+            icon: fit == 'Fit' ? Icons.fit_screen_outlined : Icons.crop_free,
+            on: false,
+            onTap: () {
+              if (ss.set('/canvas/background/fit', fit == 'Fit' ? 'cover' : 'contain')) _changed();
+            },
           ),
         ]),
-        if (dur > 0)
-          SizedBox(
-            height: 28,
-            child: ValueListenableBuilder<double>(
-              valueListenable: _pos,
-              builder: (context, p, child) => SliderTheme(
-                data: SliderTheme.of(context).copyWith(trackHeight: 3, thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7), overlayShape: SliderComponentShape.noOverlay),
-                child: Slider(
-                  key: const ValueKey('playhead'),
-                  semanticFormatterCallback: (x) => 'Playhead ${_clock(x)}',
-                  min: 0,
-                  max: dur,
-                  value: p.clamp(0, dur).toDouble(),
-                  onChangeStart: (_) => HapticFeedback.selectionClick(),
-                  onChanged: (x) {
-                    _pos.value = x;
-                    _video?.seek(x);
-                  },
-                ),
+        if (dur > 0) ...[
+          const SizedBox(height: 12),
+          TrimBar(
+            duration: dur,
+            start: start,
+            end: end,
+            position: _pos,
+            film: _film,
+            onTrimStart: ss.beginGroup,
+            onTrim: (a, b) {
+              ss.set('/video/trimStart', (a * 10).round() / 10);
+              ss.set('/video/trimEnd', (b * 10).round() / 10);
+              _video?.seek(a);
+              _pos.value = a;
+              _changed();
+            },
+            onTrimEnd: (a) {
+              ss.endGroup();
+              _video?.seek(a);
+              _pos.value = a;
+            },
+            onSeek: (x) {
+              _pos.value = x;
+              _video?.seek(x);
+            },
+          ),
+          const SizedBox(height: 8),
+          Row(children: [
+            Text('IN ${clock(start, tenths: true)}', style: Pro.mono.copyWith(fontSize: 11)),
+            const SizedBox(width: 12),
+            Text('OUT ${clock(end, tenths: true)}', style: Pro.mono.copyWith(fontSize: 11)),
+            const Spacer(),
+            Text(limited ? 'Export keeps 03:00' : 'MAX 03:00', style: Pro.mono.copyWith(fontSize: 11, color: limited ? Pro.accent : Pro.text3)),
+          ]),
+        ] else if (v == null)
+          const Padding(padding: EdgeInsets.only(top: 8), child: Align(alignment: Alignment.centerLeft, child: Text('Choose a clip in Media to trim and play it here.', style: Pro.caption))),
+      ]),
+    );
+  }
+
+  Widget _dock(EditorSession ss, DesignKind kind) {
+    const items = [
+      (InspectorPanel.media, Icons.perm_media_outlined, 'Media', 'media-button'),
+      (InspectorPanel.text, Icons.text_fields_rounded, 'Text', 'tool-text'),
+      (InspectorPanel.layout, Icons.dashboard_outlined, 'Layout', 'tool-layout'),
+      (InspectorPanel.style, Icons.tune_rounded, 'Style', 'tool-settings'),
+      (InspectorPanel.brand, Icons.verified_outlined, 'Brand', 'tool-brand'),
+      (InspectorPanel.social, Icons.alternate_email_rounded, 'Social', 'tool-social'),
+    ];
+    return Container(
+      decoration: const BoxDecoration(color: Pro.surface, border: Border(top: Pro.hairline)),
+      padding: const EdgeInsets.fromLTRB(6, 8, 6, 8),
+      child: Row(children: [
+        for (final (panel, icon, label, key) in items)
+          Expanded(
+            child: InkWell(
+              key: ValueKey(key),
+              borderRadius: Pro.r12,
+              onTap: () {
+                HapticFeedback.lightImpact();
+                if (panel == InspectorPanel.media && kind != DesignKind.captionCard && _video == null && (ss.document['canvas']['background'] as Map)['assetId'] == null) {
+                  _pickMedia();
+                } else {
+                  _openPanel(ss, panel);
+                }
+              },
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  Icon(icon, size: 22, color: Pro.text2),
+                  const SizedBox(height: 5),
+                  Text(label, style: const TextStyle(fontFamily: Pro.font, fontSize: 11, fontWeight: FontWeight.w700, color: Pro.text2)),
+                ]),
               ),
             ),
           ),
-        const SizedBox(height: 6),
-        SizedBox(
-          height: 46,
-          child: Stack(fit: StackFit.expand, children: [
-            ClipRRect(
-              borderRadius: BorderRadius.circular(10),
-              child: _film.isEmpty
-                  ? Container(color: toolCardBg)
-                  : Row(children: [for (final f in _film) Expanded(child: Image.file(File(f), fit: BoxFit.cover, height: 46, gaplessPlayback: true))]),
-            ),
-            if (dur > 0)
-              SliderTheme(
-                data: SliderTheme.of(context).copyWith(
-                  trackHeight: 46,
-                  activeTrackColor: const Color(0x332563EB),
-                  inactiveTrackColor: const Color(0x99000000),
-                  rangeThumbShape: const RoundRangeSliderThumbShape(enabledThumbRadius: 9),
-                  thumbColor: Colors.white,
-                  overlayShape: SliderComponentShape.noOverlay,
-                  rangeTrackShape: const RectangularRangeSliderTrackShape(),
-                ),
-                child: RangeSlider(
-                  min: 0,
-                  max: dur,
-                  values: RangeValues(start, end),
-                  onChangeStart: (_) => ss.beginGroup(),
-                  onChangeEnd: (r) {
-                    ss.endGroup();
-                    _video?.seek(r.start);
-                    _pos.value = r.start;
-                  },
-                  onChanged: (r) {
-                    ss.set('/video/trimStart', (r.start * 10).round() / 10);
-                    ss.set('/video/trimEnd', (r.end * 10).round() / 10);
-                    _video?.seek(r.start);
-                    _changed();
-                  },
-                ),
-              ),
-          ]),
-        ),
-        if (limited) const Padding(padding: EdgeInsets.only(top: 4), child: Text('Export keeps the first 3:00.', style: TextStyle(color: studioMuted, fontSize: 12))),
-      ]),
-    );
-  }
-
-  Widget _headlineBar(EditorSession ss) {
-    return Container(
-      decoration: const BoxDecoration(border: Border(top: BorderSide(color: studioLine))),
-      padding: const EdgeInsets.fromLTRB(14, 12, 14, 4),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        const Text('HEADLINE', style: TextStyle(color: studioMuted, fontSize: 11, fontWeight: FontWeight.w800, letterSpacing: 1.8)),
-        const SizedBox(height: 8),
-        TextField(
-          key: const ValueKey('headline-field'),
-          controller: _head,
-          focusNode: _headFocus,
-          minLines: 1,
-          maxLines: 3,
-          maxLength: 2000,
-          textCapitalization: TextCapitalization.sentences,
-          decoration: const InputDecoration(hintText: 'Type the headline', counterText: '', suffixIcon: Icon(Icons.edit, size: 18, color: studioMuted)),
-          onChanged: (v) {
-            final i = _idx(ss, 'headline');
-            if (i >= 0 && ss.set('/blocks/$i/text', v)) _changed();
-          },
-        ),
-      ]),
-    );
-  }
-
-  Widget _toolStrip(EditorSession ss, DesignKind kind) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
-      child: Row(children: [
-        _ToolCard(key: const ValueKey('tool-settings'), icon: Icons.tune_rounded, label: 'Style & Settings', onTap: () async {
-          await showInspector(context, state: widget.state, session: ss, onChanged: _changed, onPickMedia: _pickMedia);
-          _head.text = _text(ss, 'headline');
-          _changed();
-        }),
-        const SizedBox(width: 10),
-        _ToolCard(key: const ValueKey('templates-button'), icon: Icons.grid_view_rounded, label: 'Templates', onTap: () => showTemplatesSheet(context, widget.state, ss, () { _head.text = _text(ss, 'headline'); _changed(); })),
-        const SizedBox(width: 10),
-        _ToolCard(key: const ValueKey('save-template'), icon: Icons.bookmark_add_outlined, label: 'Save as Template', onTap: () => _saveTemplate(ss)),
-        const SizedBox(width: 10),
-        _ToolCard(key: const ValueKey('media-button'), icon: Icons.perm_media_outlined, label: 'Media', onTap: _pickMedia),
       ]),
     );
   }
@@ -659,144 +725,52 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
 
   /// Hardware MP4 export: the C++ core renders the caption + frame chrome once (transparent where the
   /// clip shows), then VideoExporter.kt decodes, composites in GLES and encodes with MediaCodec.
-  Future<void> _exportVideo(EditorSession ss) async {
+  Future<ExportOutcome> _exportVideo(EditorSession ss) async {
     final clip = widget.state.engine.getPref('clip:${ss.document['id']}');
-    if (_video == null || clip is! String) {
-      _flash('Choose a video first (Media).');
-      return;
-    }
-    if (_playing) await _togglePlay();
-    if (!mounted) return;
-    setState(() => _busy = true);
-    final navigator = Navigator.of(context);
-    var dialogOpen = true;
-    showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Exporting MP4'),
-        content: ValueListenableBuilder<double>(
-          valueListenable: MediaService.exportProgress,
-          builder: (_, p, child) => Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-            LinearProgressIndicator(value: p),
-            const SizedBox(height: 8),
-            Text('${(p * 100).round()}% · encoding on this phone'),
-          ]),
-        ),
-        actions: [TextButton(onPressed: MediaService.cancelExport, child: const Text('Cancel'))],
-      ),
-    ).whenComplete(() => dialogOpen = false);
-    try {
-      widget.state.saveCurrent();
-      final doc = ss.document;
-      final layout = ss.layout();
-      final fw = (layout['frame']['width'] as num).toDouble(), fh = (layout['frame']['height'] as num).toDouble();
-      final quality = (doc['video']?['exportQuality'] ?? '1080') == '720' ? 720.0 : 1080.0;
-      final scale = quality / math.min(fw, fh);
-      int even(double x) => (x.round() ~/ 2) * 2;
-      final dir = await getTemporaryDirectory();
-      final overlay = '${dir.path}/overlay_${DateTime.now().millisecondsSinceEpoch}.png';
-      final err = await ss.exportPng(overlay);
-      if (err != null) throw StateError(err);
-      final (start, end) = _trim(ss);
-      final bg = doc['canvas']['background'] as Map<String, dynamic>;
-      final sw = Stopwatch()..start();
-      final r = await MediaService.exportVideo({
-        'src': clip,
-        'overlay': overlay,
-        'width': even(fw * scale),
-        'height': even(fh * scale),
-        'fit': bg['fit'] ?? 'cover',
-        'focusX': (bg['focus']?['x'] as num?)?.toDouble() ?? 0.5,
-        'focusY': (bg['focus']?['y'] as num?)?.toDouble() ?? 0.5,
-        'trimStart': start,
-        'trimEnd': math.min(end, start + maxExportSeconds),
-        'audio': true,
-      });
-      debugPrint('[chameleon] CC_EXPORT_MP4 $r in ${sw.elapsedMilliseconds} ms');
-      if (dialogOpen) navigator.pop();
-      final mb = ((r['bytes'] as num) / (1024 * 1024)).toStringAsFixed(1);
-      HapticFeedback.mediumImpact();
-      _flash('Saved to ${r['saved']} ($mb MB, ${((r['durationMs'] as num) / 1000).toStringAsFixed(1)} s)', share: r['saved'] as String?);
-    } on PlatformException catch (e) {
-      if (dialogOpen) navigator.pop();
-      debugPrint('[chameleon] CC_EXPORT_MP4 failed ${e.code} ${e.message}');
-      _flash(e.code == 'cancelled' ? 'Export cancelled' : 'Export failed: ${e.message}');
-    } on Object catch (e) {
-      if (dialogOpen) navigator.pop();
-      _flash('Export failed: $e');
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
+    if (_video == null || clip is! String) throw StateError('Choose a video first (Media).');
+    widget.state.saveCurrent();
+    final doc = ss.document;
+    final layout = ss.layout();
+    final fw = (layout['frame']['width'] as num).toDouble(), fh = (layout['frame']['height'] as num).toDouble();
+    final quality = (doc['video']?['exportQuality'] ?? '1080') == '720' ? 720.0 : 1080.0;
+    final scale = quality / math.min(fw, fh);
+    int even(double x) => (x.round() ~/ 2) * 2;
+    final dir = await getTemporaryDirectory();
+    final overlay = '${dir.path}/overlay_${DateTime.now().millisecondsSinceEpoch}.png';
+    final err = await ss.exportPng(overlay);
+    if (err != null) throw StateError(err);
+    final (start, end) = _trim(ss);
+    final bg = doc['canvas']['background'] as Map<String, dynamic>;
+    final sw = Stopwatch()..start();
+    final r = await MediaService.exportVideo({
+      'src': clip,
+      'overlay': overlay,
+      'width': even(fw * scale),
+      'height': even(fh * scale),
+      'fit': bg['fit'] ?? 'cover',
+      'focusX': (bg['focus']?['x'] as num?)?.toDouble() ?? 0.5,
+      'focusY': (bg['focus']?['y'] as num?)?.toDouble() ?? 0.5,
+      'trimStart': start,
+      'trimEnd': math.min(end, start + maxExportSeconds),
+      'audio': true,
+    });
+    debugPrint('[chameleon] CC_EXPORT_MP4 $r in ${sw.elapsedMilliseconds} ms');
+    final mb = ((r['bytes'] as num) / (1024 * 1024)).toStringAsFixed(1);
+    return ExportOutcome(r['saved'] as String?, 'Saved MP4 · $mb MB · ${((r['durationMs'] as num) / 1000).toStringAsFixed(1)} s');
   }
 
-  Future<void> _export(EditorSession ss, DesignKind kind) async {
-    if (kind == DesignKind.video) {
-      await _exportVideo(ss);
-      return;
-    }
-    setState(() => _busy = true);
-    try {
-      widget.state.saveCurrent();
-      final dir = await getTemporaryDirectory();
-      final name = 'chameleon-${DateTime.now().millisecondsSinceEpoch}.png';
-      final path = '${dir.path}/$name';
-      final sw = Stopwatch()..start();
-      final err = await ss.exportPng(path);
-      debugPrint('[chameleon] CC_EXPORT png in ${sw.elapsedMilliseconds} ms err=$err');
-      if (err != null) throw StateError(err);
-      final saved = await MediaService.savePng(path, name);
-      HapticFeedback.mediumImpact();
-      _flash('Saved to ${saved ?? path}', share: saved);
-    } on Object catch (e) {
-      _flash('Export failed: $e');
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
+  Future<ExportOutcome> _exportPng(EditorSession ss) async {
+    widget.state.saveCurrent();
+    final dir = await getTemporaryDirectory();
+    final name = 'chameleon-${DateTime.now().millisecondsSinceEpoch}.png';
+    final path = '${dir.path}/$name';
+    final sw = Stopwatch()..start();
+    final err = await ss.exportPng(path);
+    debugPrint('[chameleon] CC_EXPORT png in ${sw.elapsedMilliseconds} ms err=$err');
+    if (err != null) throw StateError(err);
+    final saved = await MediaService.savePng(path, name);
+    return ExportOutcome(saved, 'Saved PNG to ${saved ?? path}');
   }
-}
-
-class _ToolCard extends StatelessWidget {
-  const _ToolCard({super.key, required this.icon, required this.label, required this.onTap});
-  final IconData icon;
-  final String label;
-  final VoidCallback? onTap;
-  @override
-  Widget build(BuildContext context) => Expanded(
-        child: Material(
-          color: toolCardBg,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16), side: const BorderSide(color: studioLine)),
-          child: InkWell(
-            borderRadius: BorderRadius.circular(16),
-            onTap: onTap == null ? null : () { HapticFeedback.lightImpact(); onTap!(); },
-            child: Container(
-              constraints: const BoxConstraints(minHeight: 76),
-              padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
-              child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-                Icon(icon, size: 22, color: studioText),
-                const SizedBox(height: 6),
-                Text(label, textAlign: TextAlign.center, style: const TextStyle(fontSize: 11, height: 1.15, color: studioText)),
-              ]),
-            ),
-          ),
-        ),
-      );
-}
-
-class _DockButton extends StatelessWidget {
-  const _DockButton({required this.child, required this.onTap});
-  final Widget child;
-  final VoidCallback? onTap;
-  @override
-  Widget build(BuildContext context) => Material(
-        color: toolCardBg,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: const BorderSide(color: studioLine)),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(12),
-          onTap: onTap,
-          child: Padding(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8), child: IconTheme(data: IconThemeData(color: onTap == null ? studioMuted : studioText), child: child)),
-        ),
-      );
 }
 
 class _Checker extends CustomPainter {
