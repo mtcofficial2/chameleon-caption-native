@@ -189,3 +189,22 @@ TEST(QuoteEdit, PairMustBeWrittenInOneSet) {
   EXPECT_EQ(atomic.json()["video"]["quoteAssetId"], "ast_quote_1");
 }
 
+
+// Quality: backgrounds and logos are resampled (box when shrinking, bilinear when enlarging), never nearest-neighbour.
+TEST(QuoteEdit, BlitResampledAveragesInsteadOfDroppingPixels) {
+  Image chk; chk.w = 64; chk.h = 64; chk.px.resize(64 * 64 * 4);
+  for (int y = 0; y < 64; ++y) for (int x = 0; x < 64; ++x) {
+    uint8_t v = ((x + y) & 1) ? 255 : 0; uint8_t* p = chk.px.data() + (y * 64 + x) * 4; p[0] = p[1] = p[2] = v; p[3] = 255;
+  }
+  Bitmap small; small.resize(16, 16);
+  blitResampled(small, chk, 0, 0, 0.25f, 0.25f);  // 4:1 shrink of a 1px checkerboard -> flat mid grey (nearest gives 0 or 255)
+  for (int y = 0; y < 16; ++y) for (int x = 0; x < 16; ++x) { EXPECT_NEAR(small.row(y)[x * 4], 127.5, 2.0); EXPECT_EQ(small.row(y)[x * 4 + 3], 255); }
+  Image ramp; ramp.w = 2; ramp.h = 1; ramp.px = {0, 0, 0, 255, 255, 255, 255, 255};
+  Bitmap big; big.resize(8, 1);
+  blitResampled(big, ramp, 0, 0, 4.f, 1.f);  // enlarge: smooth ramp, not two hard blocks
+  int distinct = 0; for (int x = 1; x < 8; ++x) distinct += big.row(0)[x * 4] != big.row(0)[(x - 1) * 4];
+  EXPECT_GE(distinct, 4);
+  Bitmap off; off.resize(8, 8);
+  blitResampled(off, ramp, 100, 100, 1, 1);  // fully outside: untouched
+  for (auto v : off.px) EXPECT_EQ(v, 0);
+}

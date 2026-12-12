@@ -581,7 +581,7 @@ class _InspectorState extends State<Inspector> {
         if (path == null || !File(path).existsSync()) throw StateError('The picked image could not be saved on this phone');
         final w = (r['width'] as num?)?.toDouble() ?? 0, h = (r['height'] as num?)?.toDouble() ?? 0;
         final id = 'ast_quote_${DateTime.now().millisecondsSinceEpoch}';
-        widget.state.engine.registerAsset(id, 'image/png', path);
+        widget.state.engine.registerAsset(id, '${r['contentType'] ?? 'image/png'}', path);
         widget.state.engine.setPref('asset:$id', path);
         s.setAsset(id, path);
         error = QuoteEdit.apply(s, id: id, width: w, height: h);
@@ -615,7 +615,7 @@ class _InspectorState extends State<Inspector> {
       if (r == null || !mounted) return;
       final path = r['path'] as String;
       final id = 'ast_logo_${DateTime.now().millisecondsSinceEpoch}';
-      widget.state.engine.registerAsset(id, 'image/png', path);
+      widget.state.engine.registerAsset(id, '${r['contentType'] ?? 'image/png'}', path);
       widget.state.engine.setPref('asset:$id', path);
       s.setAsset(id, path);
       HapticFeedback.selectionClick();

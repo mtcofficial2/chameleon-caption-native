@@ -59,6 +59,71 @@ std::shared_ptr<const Image> Renderer::loadAsset(const std::string& id, int maxW
   return img;
 }
 
+
+// High-quality scaled blit of a premultiplied image: out(x, y) <- img((x - ox) / sx, (y - oy) / sy), "over" blended.
+// Area-averaging (box) where it shrinks, bilinear where it enlarges; streamed row by row so a 4K photo costs
+// one float row of memory. Pixels whose centre falls outside the image are left untouched (same as the old nearest blit).
+namespace {
+struct AxisTaps { int lo = 0, hi = -1; std::vector<int> start, count; std::vector<float> w; int maxTaps = 1; };
+AxisTaps axisTaps(int src, int dstLen, float o, float sc) {
+  AxisTaps t; t.start.assign(dstLen, 0); t.count.assign(dstLen, 0);
+  std::vector<std::vector<float>> rows(dstLen);
+  for (int d = 0; d < dstLen; ++d) {
+    double c = (d + 0.5 - o) / sc;  // source position of the pixel centre
+    if (c < 0 || c >= src) continue;
+    std::vector<float>& ws = rows[d];
+    int s0, s1;
+    if (sc < 1) {  // shrinking: exact overlap of [a, b)
+      double a = std::max<double>(0.0, (d - o) / sc), b = std::min<double>(src, (d + 1 - o) / sc);
+      s0 = static_cast<int>(std::floor(a)); s1 = std::max(s0, std::min(src - 1, static_cast<int>(std::ceil(b)) - 1));
+      for (int q = s0; q <= s1; ++q) ws.push_back(static_cast<float>(std::max(0.0, std::min<double>(b, q + 1) - std::max<double>(a, q))));
+    } else {  // enlarging: tent
+      double cc = c - 0.5;
+      s0 = std::clamp(static_cast<int>(std::floor(cc)), 0, src - 1); s1 = std::min(src - 1, s0 + 1);
+      float fr = static_cast<float>(std::clamp(cc - s0, 0.0, 1.0));
+      ws.push_back(s1 == s0 ? 1.f : 1 - fr); if (s1 != s0) ws.push_back(fr);
+    }
+    float sum = 0; for (float x : ws) sum += x;
+    if (sum <= 0) { ws.clear(); continue; }
+    for (float& x : ws) x /= sum;
+    t.start[d] = s0; t.count[d] = static_cast<int>(ws.size()); t.maxTaps = std::max(t.maxTaps, t.count[d]);
+    if (t.hi < t.lo) t.lo = d;
+    t.hi = d;
+  }
+  t.w.assign(static_cast<size_t>(dstLen) * t.maxTaps, 0.f);
+  for (int d = 0; d < dstLen; ++d) for (int k = 0; k < t.count[d]; ++k) t.w[static_cast<size_t>(d) * t.maxTaps + k] = rows[d][k];
+  return t;
+}
+}  // namespace
+
+void blitResampled(Bitmap& out, const Image& img, float ox, float oy, float sx, float sy) {
+  if (img.w <= 0 || img.h <= 0 || out.w <= 0 || out.h <= 0 || sx <= 0 || sy <= 0) return;
+  AxisTaps tx = axisTaps(img.w, out.w, ox, sx), ty = axisTaps(img.h, out.h, oy, sy);
+  if (tx.hi < tx.lo || ty.hi < ty.lo) return;
+  std::vector<float> vrow(static_cast<size_t>(img.w) * 4);
+  for (int y = ty.lo; y <= ty.hi; ++y) {
+    int n = ty.count[y]; if (n == 0) continue;
+    std::fill(vrow.begin(), vrow.end(), 0.f);
+    for (int k = 0; k < n; ++k) {
+      float wk = ty.w[static_cast<size_t>(y) * ty.maxTaps + k];
+      const uint8_t* sr = img.px.data() + static_cast<size_t>(ty.start[y] + k) * img.w * 4;
+      for (int i = 0; i < img.w * 4; ++i) vrow[i] += sr[i] * wk;
+    }
+    uint8_t* row = out.row(y);
+    for (int x = tx.lo; x <= tx.hi; ++x) {
+      int m = tx.count[x]; if (m == 0) continue;
+      float acc[4] = {0, 0, 0, 0};
+      for (int k = 0; k < m; ++k) {
+        float wk = tx.w[static_cast<size_t>(x) * tx.maxTaps + k];
+        const float* sp = vrow.data() + static_cast<size_t>(tx.start[x] + k) * 4;
+        for (int c = 0; c < 4; ++c) acc[c] += sp[c] * wk;
+      }
+      float ia = 1.f - std::clamp(acc[3], 0.f, 255.f) / 255.f;
+      for (int c = 0; c < 4; ++c) row[x * 4 + c] = static_cast<uint8_t>(std::clamp(acc[c] + row[x * 4 + c] * ia + 0.5f, 0.f, 255.f));
+    }
+  }
+}
+
 void Renderer::drawBackground(const Json& doc, Bitmap& out) {
   const Json& bg = doc["canvas"]["background"];
   std::string type = bg["type"];
@@ -77,18 +142,7 @@ void Renderer::drawBackground(const Json& doc, Bitmap& out) {
       float s = cover ? std::max(out.w / float(img->w), out.h / float(img->h)) : std::min(out.w / float(img->w), out.h / float(img->h));
       float dw = img->w * s, dh = img->h * s;
       float ox = (out.w - dw) * bg["focus"]["x"].get<float>(), oy = (out.h - dh) * bg["focus"]["y"].get<float>();
-      for (int y = 0; y < out.h; ++y) {
-        int sy = static_cast<int>((y - oy) / s);
-        if (sy < 0 || sy >= img->h) continue;
-        uint8_t* row = out.row(y);
-        for (int x = 0; x < out.w; ++x) {
-          int sx = static_cast<int>((x - ox) / s);
-          if (sx < 0 || sx >= img->w) continue;
-          const uint8_t* sp = img->px.data() + (static_cast<size_t>(sy) * img->w + sx) * 4;
-          int ia = 255 - sp[3];
-          for (int k = 0; k < 4; ++k) row[x * 4 + k] = static_cast<uint8_t>(sp[k] + row[x * 4 + k] * ia / 255);
-        }
-      }
+      blitResampled(out, *img, ox, oy, s, s);
     }
   }
   if (type == "image" && bg.value("scrim", false)) verticalGradient(out, out.h * 0.45f, static_cast<float>(out.h), {0, 0, 0, 0}, {0, 0, 0, 0.55f});
@@ -249,17 +303,24 @@ static void drawChrome(Bitmap& b, const Json& doc, const std::string& today, Tex
     circle(cx, cy + s * 0.02f, r * 1.04f, {0, 0, 0, 0.32f}, std::max(1.f, s * 0.16f));
     if (logo && logo->w > 0) {
       circle(cx, cy, r, white);
-      for (int yy = std::max(0, (int)y); yy < std::min(b.h, (int)std::ceil(y + s)); ++yy) {
-        uint8_t* row = b.row(yy);
-        for (int xx = std::max(0, (int)x); xx < std::min(b.w, (int)std::ceil(x + s)); ++xx) {
-          float dx = xx + .5f - cx, dy = yy + .5f - cy;
-          float cov = std::clamp(r - std::sqrt(dx * dx + dy * dy) + 0.5f, 0.f, 1.f);
-          if (cov <= 0) continue;
-          int sx = std::clamp((int)((xx + .5f - x) / s * logo->w), 0, logo->w - 1), sy = std::clamp((int)((yy + .5f - y) / s * logo->h), 0, logo->h - 1);
-          const uint8_t* sp = logo->px.data() + (static_cast<size_t>(sy) * logo->w + sx) * 4;
-          float a = sp[3] / 255.f * cov;
-          uint8_t* d = row + xx * 4;
-          for (int k = 0; k < 4; ++k) d[k] = static_cast<uint8_t>(std::min(255.f, sp[k] * cov + d[k] * (1 - a)));
+      // Resample the logo once to the monogram size (area-averaged, no nearest-neighbour jaggies), then clip to the circle.
+      int x0 = std::max(0, (int)std::floor(x)), y0 = std::max(0, (int)std::floor(y));
+      int x1 = std::min(b.w, (int)std::ceil(x + s)), y1 = std::min(b.h, (int)std::ceil(y + s));
+      if (x1 > x0 && y1 > y0) {
+        Bitmap lg; lg.resize(x1 - x0, y1 - y0);
+        blitResampled(lg, *logo, x - x0, y - y0, s / logo->w, s / logo->h);
+        for (int yy = y0; yy < y1; ++yy) {
+          uint8_t* row = b.row(yy);
+          const uint8_t* lr = lg.row(yy - y0);
+          for (int xx = x0; xx < x1; ++xx) {
+            float dx = xx + .5f - cx, dy = yy + .5f - cy;
+            float cov = std::clamp(r - std::sqrt(dx * dx + dy * dy) + 0.5f, 0.f, 1.f);
+            if (cov <= 0) continue;
+            const uint8_t* sp = lr + (xx - x0) * 4;
+            float a = sp[3] / 255.f * cov;
+            uint8_t* d = row + xx * 4;
+            for (int c = 0; c < 4; ++c) d[c] = static_cast<uint8_t>(std::min(255.f, sp[c] * cov + d[c] * (1 - a)));
+          }
         }
       }
     } else {

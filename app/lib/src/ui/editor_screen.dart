@@ -701,7 +701,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
         if (r == null || !mounted || !identical(s, ss)) return;
         final path = r['path'] as String;
         final id = 'ast_${DateTime.now().millisecondsSinceEpoch}';
-        widget.state.engine.registerAsset(id, 'image/jpeg', path);
+        widget.state.engine.registerAsset(id, '${r['contentType'] ?? 'image/jpeg'}', path);
         widget.state.engine.setPref('asset:$id', path);
         ss.setAsset(id, path);
         ss.set('/canvas/background/assetId', id);

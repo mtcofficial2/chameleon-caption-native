@@ -203,55 +203,68 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    /** Decodes with subsampling (long edge <= 2160), applies EXIF rotation, writes a JPEG to cache. */
-    private fun importImage(uri: Uri): Map<String, Any> {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        contentResolver.openInputStream(uri)!!.use { BitmapFactory.decodeStream(it, null, bounds) }
-        var sample = 1
-        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 2160) sample *= 2
-        var bmp = contentResolver.openInputStream(uri)!!.use { BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample }) }
-            ?: throw IllegalStateException("Could not read that photo")
-        val rotation = runCatching {
-            contentResolver.openInputStream(uri)!!.use {
-                when (ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
-                    ExifInterface.ORIENTATION_ROTATE_90 -> 90f
-                    ExifInterface.ORIENTATION_ROTATE_180 -> 180f
-                    ExifInterface.ORIENTATION_ROTATE_270 -> 270f
-                    else -> 0f
-                }
+    /** Background photo: the original file is kept byte for byte (no recompression) up to a 4096 px long edge. */
+    private fun importImage(uri: Uri): Map<String, Any> = importLossless(uri, "photos", "photo", 4096)
+
+    /** Logo: original bytes (or lossless PNG) up to 1024 px; the C++ core area-averages it into the monogram. */
+    private fun importLogo(uri: Uri): Map<String, Any> = importLossless(uri, "logos", "logo", 1024)
+
+    /** Quote screenshot (e.g. an X post): original bytes up to 4096 px so small text stays crisp. */
+    private fun importQuote(uri: Uri): Map<String, Any> = importLossless(uri, "quotes", "quote", 4096)
+
+    /** "jpg" / "png" when the file is one the C++ core decodes natively, else null (HEIC, WebP, GIF...). */
+    private fun sniff(uri: Uri): String? {
+        val b = ByteArray(8)
+        val n = contentResolver.openInputStream(uri)!!.use { it.read(b) }
+        if (n >= 3 && b[0] == 0xFF.toByte() && b[1] == 0xD8.toByte() && b[2] == 0xFF.toByte()) return "jpg"
+        if (n >= 8 && b[0] == 0x89.toByte() && b[1] == 'P'.code.toByte() && b[2] == 'N'.code.toByte() && b[3] == 'G'.code.toByte()) return "png"
+        return null
+    }
+
+    private fun exifRotation(uri: Uri): Float = runCatching {
+        contentResolver.openInputStream(uri)!!.use {
+            when (ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+                ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                else -> 0f
             }
-        }.getOrDefault(0f)
-        if (rotation != 0f) bmp = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, Matrix().apply { postRotate(rotation) }, true)
-        val out = File(cacheDir, stamp("photo", ".jpg"))
-        FileOutputStream(out).use { bmp.compress(Bitmap.CompressFormat.JPEG, 92, it) }
-        return mapOf("path" to out.absolutePath, "width" to bmp.width, "height" to bmp.height, "contentType" to "image/jpeg")
-    }
+        }
+    }.getOrDefault(0f)
 
-    /** Logo: decoded, scaled so the long edge is at most 512 px, kept as PNG (alpha preserved) in app storage. */
-    private fun importLogo(uri: Uri): Map<String, Any> {
-        var bmp = contentResolver.openInputStream(uri)!!.use { BitmapFactory.decodeStream(it) } ?: throw IllegalStateException("Could not read that image")
-        val long = maxOf(bmp.width, bmp.height)
-        if (long > 512) { val s = 512f / long; bmp = Bitmap.createScaledBitmap(bmp, maxOf(1, (bmp.width * s).toInt()), maxOf(1, (bmp.height * s).toInt()), true) }
-        val dir = File(filesDir, "logos").apply { mkdirs() }
-        val out = File(dir, stamp("logo", ".png"))
-        FileOutputStream(out).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
-        return mapOf("path" to out.absolutePath, "width" to bmp.width, "height" to bmp.height, "contentType" to "image/png")
-    }
-
-    /** Quote screenshot (e.g. an X post): long edge <= 2400 px, kept lossless as PNG in app storage so small text stays crisp. */
-    private fun importQuote(uri: Uri): Map<String, Any> {
+    /**
+     * Imports a picked image without losing quality. A JPEG/PNG that is upright and no larger than [maxEdge]
+     * is copied verbatim (zero recompression). Anything else (rotated by EXIF, HEIC/WebP, or bigger than
+     * [maxEdge]) is decoded at full quality, rotated / filter-scaled only as much as needed, and saved as a
+     * lossless PNG. Never JPEG re-encoding, never power-of-two subsampling below [maxEdge].
+     */
+    private fun importLossless(uri: Uri, dirName: String, prefix: String, maxEdge: Int): Map<String, Any> {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         contentResolver.openInputStream(uri)!!.use { BitmapFactory.decodeStream(it, null, bounds) }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) throw IllegalStateException("Could not read that image")
+        val dir = File(filesDir, dirName).apply { mkdirs() }
+        val fmt = sniff(uri)
+        val rotation = exifRotation(uri)
+        val long = maxOf(bounds.outWidth, bounds.outHeight)
+        if (fmt != null && rotation == 0f && long <= maxEdge) {
+            val out = File(dir, stamp(prefix, "." + fmt))
+            contentResolver.openInputStream(uri)!!.use { input -> FileOutputStream(out).use { input.copyTo(it) } }
+            android.util.Log.i("ChameleonMedia", "import " + prefix + " lossless copy " + bounds.outWidth + "x" + bounds.outHeight + " " + fmt + " " + out.length() + "B")
+            return mapOf("path" to out.absolutePath, "width" to bounds.outWidth, "height" to bounds.outHeight,
+                "contentType" to (if (fmt == "png") "image/png" else "image/jpeg"), "lossless" to true)
+        }
         var sample = 1
-        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 2400) sample *= 2
-        var bmp = contentResolver.openInputStream(uri)!!.use { BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample }) }
-            ?: throw IllegalStateException("Could not read that image")
-        val long = maxOf(bmp.width, bmp.height)
-        if (long > 2400) { val s = 2400f / long; bmp = Bitmap.createScaledBitmap(bmp, maxOf(1, (bmp.width * s).toInt()), maxOf(1, (bmp.height * s).toInt()), true) }
-        val dir = File(filesDir, "quotes").apply { mkdirs() }
-        val out = File(dir, stamp("quote", ".png"))
+        while (long / (sample * 2) >= maxEdge) sample *= 2  // only skips pixels the final size can't show anyway
+        var bmp = contentResolver.openInputStream(uri)!!.use {
+            BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample; inPreferredConfig = Bitmap.Config.ARGB_8888 })
+        } ?: throw IllegalStateException("Could not read that image")
+        if (rotation != 0f) bmp = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, Matrix().apply { postRotate(rotation) }, true)
+        val l2 = maxOf(bmp.width, bmp.height)
+        if (l2 > maxEdge) { val sc = maxEdge.toFloat() / l2; bmp = Bitmap.createScaledBitmap(bmp, maxOf(1, Math.round(bmp.width * sc)), maxOf(1, Math.round(bmp.height * sc)), true) }
+        val out = File(dir, stamp(prefix, ".png"))
         FileOutputStream(out).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
-        return mapOf("path" to out.absolutePath, "width" to bmp.width, "height" to bmp.height, "contentType" to "image/png")
+        android.util.Log.i("ChameleonMedia", "import " + prefix + " lossless png " + bmp.width + "x" + bmp.height + " from " + bounds.outWidth + "x" + bounds.outHeight + " rot=" + rotation)
+        return mapOf("path" to out.absolutePath, "width" to bmp.width, "height" to bmp.height, "contentType" to "image/png", "lossless" to true)
     }
 
     /** Copies the clip into app storage (it never leaves the phone) and extracts a poster frame. */

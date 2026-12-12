@@ -8,6 +8,8 @@
 
 namespace cc {
 struct Image { int w = 0, h = 0; std::vector<uint8_t> px; };  // premultiplied RGBA
+// High-quality scaled "over" blit (box when shrinking, bilinear when enlarging); out(x,y) <- img((x-ox)/sx, (y-oy)/sy).
+void blitResampled(Bitmap& out, const Image& img, float ox, float oy, float sx, float sy);
 
 class Renderer {
  public:
