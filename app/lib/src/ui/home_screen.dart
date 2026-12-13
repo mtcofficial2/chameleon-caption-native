@@ -153,7 +153,7 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _fromLink() async {
     final r = await showPostImportSheet(context);
     if (r == null || !mounted) return;
-    state.startFromPostImport(title: r.title, credit: r.creditJsonValue, imagePath: r.imagePath, quote: r.quote, clearHeadline: r.clearHeadline);
+    state.startFromPostImport(title: r.title, credit: r.creditJsonValue, imagePath: r.imagePath, quote: r.quote, clearHeadline: r.clearHeadline, tweet: r.tweet);
   }
 
   /// "From X / Tweet": a tweet with photos becomes a Blog-style photo card (tweet photo = main project photo, tweet text = headline,
@@ -163,9 +163,9 @@ class _HomeScreenState extends State<HomeScreen> {
     final r = await showXLinkSheet(context, outPath: () async => '${await postImageOutPath()}.png');
     if (r == null || !mounted) return;
     if (r.mode == XCardMode.photoCard) {
-      state.startFromPostImport(title: r.title, credit: r.credit, imagePath: r.imagePath, quote: r.quote, clearHeadline: r.clearHeadline);
+      state.startFromPostImport(title: r.title, credit: r.credit, imagePath: r.imagePath, quote: r.quote, clearHeadline: r.clearHeadline, tweet: r.tweet);
     } else {
-      state.startFromPostImport(title: '', credit: r.credit, quote: r.quote, clearHeadline: true);
+      state.startFromPostImport(title: '', credit: r.credit, quote: r.quote, clearHeadline: true, tweet: r.tweet);
     }
   }
 

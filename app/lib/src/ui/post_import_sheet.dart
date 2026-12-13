@@ -7,13 +7,14 @@ import 'package:path_provider/path_provider.dart';
 import '../post_importer.dart';
 import '../x_blog.dart';
 import '../x_edit_prefs.dart';
+import '../x_project_store.dart';
 import '../x_quote.dart';
 import 'pro_widgets.dart';
 import 'theme.dart';
 
 /// What the Import from Link / Blog sheet hands back.
 class PostImportResult {
-  const PostImportResult({required this.title, required this.creditText, this.creditUrl = '', this.showCredit = true, this.prefix = 'Source', this.imagePath, this.quote, this.clearHeadline = false, this.xPost});
+  const PostImportResult({required this.title, required this.creditText, this.creditUrl = '', this.showCredit = true, this.prefix = 'Source', this.imagePath, this.quote, this.clearHeadline = false, this.xPost, this.tweet});
   final String title, creditText, creditUrl, prefix;
   final bool showCredit;
   final String? imagePath;
@@ -26,6 +27,9 @@ class PostImportResult {
 
   /// The fetched X post when the link was a tweet (so the stats are right there without re-fetching).
   final XPost? xPost;
+
+  /// v2.1.10: the editable tweet (X links only), saved with the project so **Edit Tweet** works without re-pasting the link.
+  final XTweetSnapshot? tweet;
   Map<String, Object> get creditJsonValue => creditJson(text: creditText, url: creditUrl, show: showCredit, prefix: prefix);
 }
 
@@ -189,7 +193,26 @@ class _PostImportSheetState extends State<PostImportSheet> {
         quote: quote,
         clearHeadline: quote != null,
         xPost: post,
+        tweet: post == null ? null : _tweetSnapshot(post, md, quote != null),
       ),
+    );
+  }
+
+  XTweetSnapshot _tweetSnapshot(XPost post, PostMetadata? md, bool hasBar) {
+    final urls = md?.imageUrls ?? const <String>[];
+    final media = post.mediaSources;
+    final sel = _selected.clamp(0, media.isEmpty ? 0 : media.length - 1);
+    final main = _useImage && _imagePath != null && sel < urls.length ? urls[sel] : null;
+    return XTweetSnapshot.fromPost(
+      post,
+      url: md?.sourceUrl ?? '',
+      media: media,
+      mainIdx: sel,
+      mainSource: main,
+      imagePath: _useImage ? _imagePath : null,
+      mode: XCardMode.photoCard,
+      keepBar: hasBar,
+      headlineIsTweet: !hasBar && _title.text.trim().isNotEmpty,
     );
   }
 

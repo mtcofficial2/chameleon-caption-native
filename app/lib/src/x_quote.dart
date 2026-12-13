@@ -402,6 +402,7 @@ class TweetStyle {
     this.showQuotes = false,
     this.showShareIcon = true,
     this.showMedia = true,
+    this.highlightColor = 0xFFFACC15,
   });
   /// null = follow the Dark / Light switch (v2.0 look).
   final TweetTheme? theme;
@@ -421,6 +422,11 @@ class TweetStyle {
   /// v2.1.5: draw the tweet's photo(s) (fetched from X or attached by the user) between the text and the timestamp. Default on.
   final bool showMedia;
 
+  /// v2.1.10: colour of the `==highlighted==` marker behind tweet words (default newsroom yellow).
+  final int highlightColor;
+
+  static const highlightColors = [0xFFFACC15, 0xFFE5484D, 0xFF4F8CFF, 0xFF22C55E, 0xFFF97316, 0xFFFFFFFF];
+
   static const minScale = 0.8, maxScale = 1.5, maxBorder = 8.0, maxRadius = 32.0;
   static const borderColors = [0xFFFFFFFF, 0xFFE5484D, 0xFFF5B301, 0xFF1D9BF0, 0xFF000000];
 
@@ -432,7 +438,7 @@ class TweetStyle {
 
   bool get isDefault => toJson().toString() == const TweetStyle().toJson().toString();
 
-  TweetStyle copyWith({Object? theme = _keep, TweetWeight? weight, double? textScale, bool? tightLines, bool? boldName, bool? textShadow, double? borderWidth, int? borderColor, bool? accentStripe, int? accentColor, TweetShadow? shadow, double? radius, TweetPadding? padding, TweetBadge? badge, bool? showMetrics, bool? showViews, bool? showReposts, bool? showLikes, bool? showReplies, bool? showBookmarks, bool? showQuotes, bool? showShareIcon, bool? showMedia}) => TweetStyle(
+  TweetStyle copyWith({Object? theme = _keep, TweetWeight? weight, double? textScale, bool? tightLines, bool? boldName, bool? textShadow, double? borderWidth, int? borderColor, bool? accentStripe, int? accentColor, TweetShadow? shadow, double? radius, TweetPadding? padding, TweetBadge? badge, bool? showMetrics, bool? showViews, bool? showReposts, bool? showLikes, bool? showReplies, bool? showBookmarks, bool? showQuotes, bool? showShareIcon, bool? showMedia, int? highlightColor}) => TweetStyle(
         theme: identical(theme, _keep) ? this.theme : theme as TweetTheme?,
         weight: weight ?? this.weight,
         textScale: (textScale ?? this.textScale).clamp(minScale, maxScale).toDouble(),
@@ -456,6 +462,7 @@ class TweetStyle {
         showQuotes: showQuotes ?? this.showQuotes,
         showShareIcon: showShareIcon ?? this.showShareIcon,
         showMedia: showMedia ?? this.showMedia,
+        highlightColor: highlightColor ?? this.highlightColor,
       );
   static const _keep = Object();
 
@@ -465,6 +472,7 @@ class TweetStyle {
         'radius': radius, 'padding': padding.name, 'badge': badge.name,
         'showMetrics': showMetrics, 'showViews': showViews, 'showReposts': showReposts, 'showLikes': showLikes, 'showReplies': showReplies,
         'showBookmarks': showBookmarks, 'showQuotes': showQuotes, 'showShareIcon': showShareIcon, 'showMedia': showMedia,
+        'highlightColor': highlightColor,
       };
 
   static T _enum<T extends Enum>(List<T> values, Object? v, T fb) => values.where((e) => e.name == v).firstOrNull ?? fb;
@@ -496,6 +504,7 @@ class TweetStyle {
       showQuotes: _bool(m['showQuotes'], false),
       showShareIcon: _bool(m['showShareIcon'], true),
       showMedia: _bool(m['showMedia'], true),
+      highlightColor: m['highlightColor'] is int ? m['highlightColor'] as int : 0xFFFACC15,
     );
   }
 }
@@ -539,6 +548,46 @@ class XQuoteCardPainter {
         maxLines: maxLines,
         ellipsis: maxLines == null ? null : '…',
       )..layout(maxWidth: maxW ?? double.infinity);
+
+  /// Contrast ink for text sitting on the highlight marker.
+  Color get _markInk => Color(style.highlightColor).computeLuminance() > 0.5 ? const Color(0xFF111111) : const Color(0xFFFFFFFF);
+
+  /// The tweet body: `==highlighted==` spans lose their markers (see [parseTweetHighlights]) and use [_markInk] on top of the marker pill
+  /// painted by [paint]. Returns the painter plus the highlighted character ranges of the visible (marker-free) text.
+  (TextPainter, List<TextRange>) _bodyTp(String raw, double size, FontWeight w, Color c, {required double maxW, required double height, List<Shadow>? shadows}) {
+    final parts = parseTweetHighlights(raw);
+    final base = TextStyle(fontFamily: 'Figtree', fontSize: size * _k, fontWeight: w, color: c, height: height, shadows: shadows);
+    final marks = <TextRange>[];
+    var at = 0;
+    final spans = <TextSpan>[];
+    for (final p in parts) {
+      if (p.text.isEmpty) continue;
+      if (p.highlighted) {
+        marks.add(TextRange(start: at, end: at + p.text.length));
+        spans.add(TextSpan(text: p.text, style: base.copyWith(color: _markInk)));
+      } else {
+        spans.add(TextSpan(text: p.text));
+      }
+      at += p.text.length;
+    }
+    if (spans.isEmpty) spans.add(const TextSpan(text: ' '));
+    final tp = TextPainter(text: TextSpan(style: base, children: spans), textDirection: TextDirection.ltr)..layout(maxWidth: maxW);
+    return (tp, marks);
+  }
+
+  void _paintMarks(Canvas c, TextPainter body, List<TextRange> marks, Offset origin) {
+    if (marks.isEmpty) return;
+    final paint = Paint()..color = Color(style.highlightColor)..isAntiAlias = true;
+    for (final m in marks) {
+      for (final b in body.getBoxesForSelection(TextSelection(baseOffset: m.start, extentOffset: m.end))) {
+        final r = b.toRect();
+        if (r.width <= 0) continue;
+        final trim = r.height * 0.07;
+        final box = Rect.fromLTRB(r.left - 4 * _k, r.top + trim, r.right + 4 * _k, r.bottom - trim).shift(origin);
+        c.drawRRect(RRect.fromRectAndRadius(box, Radius.circular(6 * _k)), paint);
+      }
+    }
+  }
 
   bool get _badgeOn => post.verified && style.badge != TweetBadge.off;
 
@@ -641,7 +690,7 @@ class XQuoteCardPainter {
     return _MetricsLayout(rows: rows, rowH: rowH, rowGap: rowGap, barH: barH, iconGap: iconGap, minGap: minGap, avail: avail);
   }
 
-  ({TextPainter name, TextPainter handle, TextPainter body, TextPainter? time, _MetricsLayout? metrics, double mediaH, double height}) _layout() {
+  ({TextPainter name, TextPainter handle, TextPainter body, List<TextRange> marks, TextPainter? time, _MetricsLayout? metrics, double mediaH, double height}) _layout() {
     final pad = _pad, av = 56 * _k;
     final right = _shadowPad + _border + pad;
     final textLeft = _left + av + 14 * _k;
@@ -649,13 +698,13 @@ class XQuoteCardPainter {
     final name = _tp(post.name, style.boldName ? 21 : 19, style.boldName ? FontWeight.w900 : FontWeight.w800, ink, maxW: nameMax, maxLines: 1);
     final handle = _tp('@${post.handle}', 16, FontWeight.w400, sub, maxW: width - textLeft - right, maxLines: 1);
     final shadows = style.textShadow ? [Shadow(color: _lightBg ? const Color(0x33000000) : const Color(0x99000000), offset: Offset(0, 2 * _k), blurRadius: 4 * _k)] : null;
-    final body = _tp(post.text.trim().isEmpty ? ' ' : post.text.trim(), 22 * style.textScale, bodyWeight, ink,
+    final (body, marks) = _bodyTp(post.text.trim().isEmpty ? ' ' : post.text.trim(), 22 * style.textScale, bodyWeight, ink,
         maxW: width - _left - right, height: style.tightLines ? 1.18 : 1.38, shadows: shadows);
     final time = post.createdAt == null ? null : _tp(formatXTime(post.createdAt!), 15, FontWeight.w400, sub, maxW: width - _left - right, maxLines: 1);
     final metrics = _layoutMetrics(width - _left - right);
     final mediaH = _mediaHeight(width - _left - right);
     final h = _shadowPad + _border + pad + av + 18 * _k + body.height + (mediaH == 0 ? 0 : 14 * _k + mediaH) + (time == null ? 0 : 16 * _k + time.height) + (metrics?.barH ?? 0) + pad + _border + _shadowPad * 1.4;
-    return (name: name, handle: handle, body: body, time: time, metrics: metrics, mediaH: mediaH, height: h.ceilToDouble());
+    return (name: name, handle: handle, body: body, marks: marks, time: time, metrics: metrics, mediaH: mediaH, height: h.ceilToDouble());
   }
 
   double get height => _layout().height;
@@ -694,6 +743,7 @@ class XQuoteCardPainter {
     if (_badgeOn) _badge(c, Offset(textLeft + l.name.width + 13 * _k, nameY + l.name.height / 2), 10 * _k);
     l.handle.paint(c, Offset(textLeft, nameY + l.name.height + 1 * _k));
     final bodyY = top + av + 18 * _k;
+    _paintMarks(c, l.body, l.marks, Offset(_left, bodyY));
     if (style.weight == TweetWeight.heavy) {
       // synthetic extra emboldening: a hairline offset pass thickens the w800 strokes into a genuinely heavy look
       c.save();
@@ -907,3 +957,54 @@ void paintXMetricIcon(Canvas c, XMetricKind kind, Rect box, Color color) {
   c.restore();
 }
 
+
+
+/// One run of tweet text: [highlighted] runs came from `==...==` and have lost their markers.
+class TweetTextPart {
+  const TweetTextPart(this.text, this.highlighted);
+  final String text;
+  final bool highlighted;
+  @override
+  bool operator ==(Object other) => other is TweetTextPart && other.text == text && other.highlighted == highlighted;
+  @override
+  int get hashCode => Object.hash(text, highlighted);
+  @override
+  String toString() => highlighted ? '[[$text]]' : text;
+}
+
+/// Splits tweet text on `==highlight==` markers (same rule as the headline's cc::stripHighlights): an opening `==` only counts when a closing
+/// `==` follows, an unmatched `==` stays as literal text, and empty highlights (`====`) vanish. Joining the part texts gives the visible text.
+List<TweetTextPart> parseTweetHighlights(String text) {
+  final out = <TweetTextPart>[];
+  final buf = StringBuffer();
+  var on = false;
+  void flush() {
+    if (buf.isNotEmpty) out.add(TweetTextPart(buf.toString(), on));
+    buf.clear();
+  }
+
+  var i = 0;
+  while (i < text.length) {
+    if (text.startsWith('==', i)) {
+      if (on) {
+        flush();
+        on = false;
+        i += 2;
+        continue;
+      }
+      if (text.indexOf('==', i + 2) >= 0) {
+        flush();
+        on = true;
+        i += 2;
+        continue;
+      }
+    }
+    buf.write(text[i]);
+    i++;
+  }
+  flush();
+  return out;
+}
+
+/// The visible tweet text: every `==highlight==` marker removed.
+String stripTweetHighlights(String text) => parseTweetHighlights(text).map((p) => p.text).join();

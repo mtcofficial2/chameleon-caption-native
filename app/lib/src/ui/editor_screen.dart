@@ -36,6 +36,8 @@ import '../wave2d.dart';
 import 'wave2d_widgets.dart';
 import '../wave2b.dart';
 import 'theme.dart';
+import 'post_import_sheet.dart' show postImageOutPath;
+import 'x_link_sheet.dart';
 
 /// Pixel size the live editor preview is rendered at: the stage's on-screen size x devicePixelRatio (1 canvas pixel per device pixel), but never below
 /// 1080 px wide (supersampled, so captions and photos stay razor-sharp even on low-DPI screens) and never above 1440 x 2560 so editing stays fast.
@@ -55,8 +57,13 @@ Size previewRenderSize(double stageW, double stageH, double dpr) {
 /// Rendering runs off the UI thread in the C++ core; video plays through a native Texture.
 
 class EditorScreen extends StatefulWidget {
-  const EditorScreen({super.key, required this.state});
+  const EditorScreen({super.key, required this.state, this.tweetOutPath, this.tweetPhotoOutPath, this.tweetDownloadPhoto, this.tweetLoadAvatar});
   final AppState state;
+
+  /// Test seams for **Edit Tweet** (default: the app's assets folder / network).
+  final Future<String> Function()? tweetOutPath, tweetPhotoOutPath;
+  final Future<String?> Function(String url, String outPath)? tweetDownloadPhoto;
+  final Future<ui.Image?> Function(String? url)? tweetLoadAvatar;
   @override
   State<EditorScreen> createState() => _EditorScreenState();
 }
@@ -97,6 +104,9 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
   @override
   void initState() {
     super.initState();
+    widget.state.xTweets.init().then((_) {
+      if (mounted) setState(() {});
+    });
     widget.state.pendingShare.addListener(_askShare);
   }
 
@@ -530,6 +540,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
       child: Column(children: [
         _topBar(ss, doc, kind),
         Expanded(child: Padding(padding: const EdgeInsets.fromLTRB(20, 16, 20, 12), child: _stage(ss, kind))),
+        if (!keyboard && _hasTweet(ss)) _tweetBar(ss),
         if (kind == DesignKind.video && !keyboard) _playDock(ss),
         if (!keyboard && kind == DesignKind.photoGraphic) CarouselStrip(state: widget.state, projectId: doc['id'] as String),
         if (!keyboard) _dock(ss, kind),
@@ -580,6 +591,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
           icon: const Icon(Icons.more_horiz_rounded, size: 22),
           onSelected: (v) => _menu(ss, v),
           itemBuilder: (_) => [
+            if (_hasTweet(ss)) const PopupMenuItem(key: ValueKey('menu-edit-tweet'), value: 'edit-tweet', child: Text('Edit Tweet')),
             const PopupMenuItem(value: 'templates', child: Text('Templates')),
             if (ss.document['kind'] != 'video') const PopupMenuItem(key: ValueKey('menu-switch-video'), value: 'switch-video', child: Text('Switch to video (keep design)')),
             if (ss.document['kind'] != 'photo-graphic') const PopupMenuItem(key: ValueKey('menu-switch-photo'), value: 'switch-photo', child: Text('Switch to photo (keep design)')),
@@ -610,6 +622,59 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     );
   }
 
+  bool _hasTweet(EditorSession ss) => widget.state.xTweets.has('${ss.document['id']}');
+
+  /// One-tap strip for tweet projects: reopen the Tweet editor (no link needed) or jump straight to highlighting the tweet text.
+  Widget _tweetBar(EditorSession ss) {
+    return Container(
+      decoration: const BoxDecoration(color: Pro.surface, border: Border(top: Pro.hairline)),
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+      child: Row(children: [
+        Expanded(
+          child: FilledButton.icon(
+            key: const ValueKey('edit-tweet'),
+            onPressed: _busy ? null : () => _editTweet(ss),
+            icon: const Icon(Icons.alternate_email_rounded, size: 18),
+            label: const Text('Edit Tweet'),
+          ),
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: OutlinedButton.icon(
+            key: const ValueKey('edit-tweet-highlight'),
+            onPressed: _busy ? null : () => _editTweet(ss, focusText: true),
+            icon: const Icon(Icons.highlight_rounded, size: 18),
+            label: const Text('Highlight text'),
+          ),
+        ),
+      ]),
+    );
+  }
+
+  /// **Edit Tweet**: reopens the Tweet editor with this project's saved tweet (text, photos, counts, style, mode, highlights), no link
+  /// re-paste. "Save changes" updates THIS project in place (the tweet card is re-rendered at 2160 px and replaced; your photo / video,
+  /// trim, audio and other edits stay).
+  Future<void> _editTweet(EditorSession ss, {bool focusText = false}) async {
+    final saved = widget.state.xTweets.load('${ss.document['id']}');
+    if (saved == null) return;
+    final r = await Navigator.of(context).push<XLinkResult>(MaterialPageRoute(
+      fullscreenDialog: true,
+      builder: (_) => XLinkScreen(
+        outPath: widget.tweetOutPath ?? () async => '${await postImageOutPath()}.png',
+        photoOutPath: widget.tweetPhotoOutPath,
+        downloadPhoto: widget.tweetDownloadPhoto,
+        loadAvatar: widget.tweetLoadAvatar,
+        initial: saved,
+        focusText: focusText,
+      ),
+    ));
+    if (r == null || !mounted || widget.state.session != ss) return;
+    final err = widget.state.applyTweetEdit(ss, r);
+    _syncHead(ss);
+    _changed();
+    _flash(err == null ? 'Tweet updated' : 'Could not update the tweet: $err');
+  }
+
   Future<void> _menu(EditorSession ss, String v) async {
     final messenger = ScaffoldMessenger.of(context);
     if (v.startsWith('safe-')) {
@@ -617,6 +682,8 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
       return;
     }
     switch (v) {
+      case 'edit-tweet':
+        await _editTweet(ss);
       case 'switch-video':
         await _switchMedia(ss, DesignKind.video);
       case 'switch-photo':

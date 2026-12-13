@@ -13,12 +13,18 @@ import 'wave2c.dart';
 import 'sync/account_service.dart';
 import 'universal_templates.dart';
 import 'ui/quote_edit.dart';
+import 'ui/x_link_sheet.dart' show XLinkResult;
+import 'x_blog.dart';
+import 'x_project_store.dart';
 
 enum AppTab { home, studio, designs, account }
 
 class AppState extends ChangeNotifier {
-  AppState(this.engine);
+  AppState(this.engine, {XProjectStore? xTweets}) : xTweets = xTweets ?? XProjectStore();
   final ChameleonEngine engine;
+
+  /// v2.1.10: per-project saved tweets (the **Edit Tweet** data), kept beside the projects in the app data folder.
+  final XProjectStore xTweets;
   AppTab tab = AppTab.home;
   EditorSession? session;
   late final AccountService account = AccountService(engine)..onPulled = notifyListeners;
@@ -34,6 +40,7 @@ class AppState extends ChangeNotifier {
 
   /// chameleon://auth/callback deep links (cold start and while running) finish magic-link / Google sign-in.
   Future<void> listenForAuth() async {
+    unawaited(xTweets.init().then((_) => notifyListeners()));
     MediaService.wire();
     MediaService.authLinks.addListener(() {
       final l = MediaService.authLinks.value;
@@ -105,12 +112,21 @@ class AppState extends ChangeNotifier {
   /// v2.1: writes an imported post title + source credit (and optionally its featured image) into [ss] as one undo step.
   /// v2.1.6: [quote] (a rendered tweet header + traffic bar PNG) is attached to the card in the same undo step; the headline is then
   /// cleared ([clearHeadline]) so the tweet text is not shown twice.
-  void applyPostImport(EditorSession ss, {required String title, required Map<String, Object> credit, String? imagePath, ({String path, int width, int height})? quote, bool clearHeadline = false}) {
+  void applyPostImport(EditorSession ss, {required String title, required Map<String, Object> credit, String? imagePath, ({String path, int width, int height})? quote, bool clearHeadline = false, XTweetSnapshot? tweet}) {
     ss.beginGroup();
     final i = (ss.document['blocks'] as List).indexWhere((b) => b['role'] == 'headline');
     if (i >= 0 && title.trim().isNotEmpty) ss.set('/blocks/$i/text', title.trim());
     if (i >= 0 && clearHeadline && title.trim().isEmpty) ss.set('/blocks/$i/text', '');
     ss.set('/credit', credit);
+    _setMainPhoto(ss, imagePath);
+    if (quote != null) attachQuoteImage(ss, quote.path, quote.width.toDouble(), quote.height.toDouble(), save: false);
+    ss.endGroup();
+    if (tweet != null) recordTweet(ss, tweet, hasQuote: quote != null);
+    saveCurrent();
+    notifyListeners();
+  }
+
+  void _setMainPhoto(EditorSession ss, String? imagePath) {
     if (imagePath != null && ss.document['kind'] == 'photo-graphic') {
       final id = 'ast_post_${DateTime.now().millisecondsSinceEpoch}';
       final png = imagePath.toLowerCase().endsWith('.png');
@@ -119,10 +135,54 @@ class AppState extends ChangeNotifier {
       ss.setAsset(id, imagePath);
       ss.set('/canvas/background/assetId', id);
     }
-    if (quote != null) attachQuoteImage(ss, quote.path, quote.width.toDouble(), quote.height.toDouble(), save: false);
+  }
+
+  /// v2.1.10: remembers [tweet] for the open project (so **Edit Tweet** works without the link, now and after a restart).
+  /// [hasQuote]: the project's headline-card quote image is this tweet's card / bar, so Edit Tweet can replace it in place.
+  XTweetSnapshot recordTweet(EditorSession ss, XTweetSnapshot tweet, {required bool hasQuote}) {
+    final id = '${ss.document['id']}';
+    return xTweets.save(id, tweet.copyWith(quoteAssetId: hasQuote ? QuoteEdit.quoteId(ss.document) : null, clearQuote: !hasQuote));
+  }
+
+  /// v2.1.10 **Edit Tweet**: applies an edited tweet ([r], from the tweet editor opened with the project's saved tweet) to the open project
+  /// IN PLACE, in one undo step. The tweet card image is replaced on the headline card (its size / position setting stays); the main photo,
+  /// video, trim, audio and every other edit are untouched; the headline is only rewritten when it IS the tweet text.
+  /// Returns null on success, or a short reason.
+  String? applyTweetEdit(EditorSession ss, XLinkResult r) {
+    final t = r.tweet;
+    if (t == null) return 'Nothing to save';
+    final id = '${ss.document['id']}';
+    final prev = xTweets.load(id);
+    final kind = '${ss.document['kind']}';
+    final blocks = ss.document['blocks'] as List;
+    final hi = blocks.indexWhere((b) => b['role'] == 'headline');
+    final curQuote = QuoteEdit.quoteId(ss.document);
+    final ourQuote = prev?.quoteAssetId != null && prev!.quoteAssetId == curQuote;
+    String? err;
+    ss.beginGroup();
+    // credit: refresh it unless the user rewrote it by hand
+    final oldCredit = prev == null ? '' : '${xCreditJson(prev.toPost(), url: prev.url.isEmpty ? null : prev.url)['text']}';
+    final nowCredit = '${(ss.document['credit'] as Map?)?['text'] ?? ''}';
+    if (nowCredit.trim().isEmpty || nowCredit == oldCredit) ss.set('/credit', r.credit);
+    _setMainPhoto(ss, r.imagePath);
+    final newQuote = r.quote;
+    if (newQuote != null) {
+      err = attachQuoteImage(ss, newQuote.path, newQuote.width.toDouble(), newQuote.height.toDouble(), save: false);
+      if (hi >= 0 && (r.clearHeadline || prev?.headlineIsTweet == true)) ss.set('/blocks/$hi/text', '');
+    } else {
+      // clean Photo Card: the tweet text is the headline; the tweet card image from before goes away
+      if (ourQuote) QuoteEdit.clear(ss);
+      if (hi >= 0) ss.set('/blocks/$hi/text', r.title.trim());
+      if (kind != 'video' && t.text.contains('==')) {
+        final want = '#${(t.style.highlightColor & 0xFFFFFF).toRadixString(16).padLeft(6, '0')}';
+        if ('${CardEdit.card(ss.document)['highlightColor']}'.toLowerCase() != want) CardEdit.update(ss, {'highlightColor': want});
+      }
+    }
     ss.endGroup();
+    if (err == null) recordTweet(ss, t, hasQuote: newQuote != null);
     saveCurrent();
     notifyListeners();
+    return err;
   }
 
   /// Registers [path] as a quote asset and puts it on the headline card. Returns null on success or a short reason.
@@ -140,10 +200,10 @@ class AppState extends ChangeNotifier {
   }
 
   /// v2.1: a new Photo card from an imported post (opens the gallery picker only when there is no featured image).
-  void startFromPostImport({required String title, required Map<String, Object> credit, String? imagePath, ({String path, int width, int height})? quote, bool clearHeadline = false}) {
+  void startFromPostImport({required String title, required Map<String, Object> credit, String? imagePath, ({String path, int width, int height})? quote, bool clearHeadline = false, XTweetSnapshot? tweet}) {
     startDesign(DesignKind.photoGraphic);
     pendingPick = imagePath == null;
-    applyPostImport(session!, title: title, credit: credit, imagePath: imagePath, quote: quote, clearHeadline: clearHeadline);
+    applyPostImport(session!, title: title, credit: credit, imagePath: imagePath, quote: quote, clearHeadline: clearHeadline, tweet: tweet);
   }
 
   void startFromTemplate(String templateJson, DesignKind kind) {
@@ -200,6 +260,7 @@ class AppState extends ChangeNotifier {
       session = null;
     }
     engine.deleteDesign(id);
+    xTweets.delete(id);
     account.recordDeletion('project', id);
     final all = carousels;
     final c = carouselOf(all, id);
@@ -240,6 +301,7 @@ class AppState extends ChangeNotifier {
       final v = engine.getPref('$k:$id');
       if (v != null) engine.setPref('$k:${copy['id']}', v);
     }
+    xTweets.copy(id, copy['id'] as String);
     notifyListeners();
     return copy['id'] as String;
   }
@@ -334,6 +396,7 @@ class AppState extends ChangeNotifier {
     } on Object {
       return null;
     }
+    if (duplicate) xTweets.copy(afterId, copy['id'] as String);
     c.add(copy['id'] as String, after: afterId);
     _saveCarousels(all);
     if (open) switchSlide(copy['id'] as String);
@@ -423,6 +486,7 @@ class AppState extends ChangeNotifier {
     for (final t in engine.listTemplates()) {
       engine.deleteTemplate('${t['id']}');
     }
+    xTweets.clear();
     tab = AppTab.home;
     notifyListeners();
   }

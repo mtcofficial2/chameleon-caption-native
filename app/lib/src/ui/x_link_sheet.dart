@@ -8,12 +8,15 @@ import '../media.dart';
 import '../post_importer.dart';
 import '../x_blog.dart';
 import '../x_edit_prefs.dart';
+import '../x_highlight.dart';
+import '../x_project_store.dart';
 import '../x_quote.dart';
 import 'post_import_sheet.dart' show postImageOutPath;
 import 'theme.dart';
 
 export '../x_quote.dart' show parseXMetricInput;
 export '../x_blog.dart' show XCardMode;
+export '../x_project_store.dart' show XTweetSnapshot;
 
 /// What the X / Tweet screen hands back.
 /// - [XCardMode.photoCard] (Blog style, default when the post has photos): [imagePath] is the downloaded main photo saved in the app's
@@ -21,7 +24,7 @@ export '../x_blog.dart' show XCardMode;
 ///   tweet header + traffic bar PNG ("Keep Tweet header & traffic bar").
 /// - [XCardMode.tweetBox]: [quote] is the floating tweet card PNG (with its inline 1-4 photo grid).
 class XLinkResult {
-  const XLinkResult({required this.mode, this.quote, this.imagePath, this.title = '', this.credit = const {}, this.clearHeadline = false, this.post});
+  const XLinkResult({required this.mode, this.quote, this.imagePath, this.title = '', this.credit = const {}, this.clearHeadline = false, this.post, this.tweet});
   final XCardMode mode;
   final ({String path, int width, int height})? quote;
   final String? imagePath;
@@ -29,6 +32,10 @@ class XLinkResult {
   final Map<String, Object> credit;
   final bool clearHeadline;
   final XPost? post;
+
+  /// v2.1.10: the full editable tweet state, saved with the project so **Edit Tweet** can reopen it without re-pasting the link.
+  /// [XTweetSnapshot.imagePath] is the project's main photo (new or reused); [XTweetSnapshot.quoteAssetId] is filled in by the app once attached.
+  final XTweetSnapshot? tweet;
 }
 
 /// "Paste X link": fetch a public post, edit author / text, pick Dark or Light, and render a crisp 1200 px native quote card PNG,
@@ -41,12 +48,21 @@ Future<XLinkResult?> showXLinkSheet(BuildContext context, {required Future<Strin
 }
 
 class XLinkScreen extends StatefulWidget {
-  const XLinkScreen({super.key, required this.outPath, this.pickPhoto, this.fetchPost, this.allowPhotoCard = true, this.initialUrl = '', this.downloadPhoto, this.photoOutPath});
+  const XLinkScreen({super.key, required this.outPath, this.pickPhoto, this.fetchPost, this.allowPhotoCard = true, this.initialUrl = '', this.downloadPhoto, this.photoOutPath, this.initial, this.focusText = false, this.loadAvatar});
   final Future<String> Function() outPath;
 
   /// Blog style ("Photo Card") needs a project whose main photo can be replaced; false = Tweet Box Overlay only.
   final bool allowPhotoCard;
   final String initialUrl;
+
+  /// v2.1.10 **Edit Tweet**: the project's saved tweet. Opens pre-filled (no link needed) and "Save changes" updates the project in place.
+  final XTweetSnapshot? initial;
+
+  /// Edit Tweet: put the cursor in the tweet text straight away (the editor's quick Highlight pill).
+  final bool focusText;
+
+  /// Test seam: loads the author's avatar (default: [fetchAvatar]).
+  final Future<ui.Image?> Function(String? url)? loadAvatar;
 
   /// Test seams: download a tweet photo url to a file (default: [downloadImage]) and where the main photo is saved (default: app assets folder).
   final Future<String?> Function(String url, String outPath)? downloadPhoto;
@@ -77,6 +93,8 @@ class _XLinkScreenState extends State<XLinkScreen> {
   bool _mediaLoading = false;
   bool _dark = true, _busy = false, _keepBar = false;
   XCardMode? _modeChoice;
+  final _textFocus = FocusNode();
+  bool get _edit => widget.initial != null;
 
   /// v2.1.8: saved X edit settings. [_touched] = the user changed something here before the saved prefs finished loading.
   XEditPrefs _prefs = XEditPrefsStore.cached ?? XEditPrefs.defaults;
@@ -87,7 +105,12 @@ class _XLinkScreenState extends State<XLinkScreen> {
   String? _error;
 
   /// Photo Card (Blog style) is the default whenever the post has photos and the project can take one; otherwise the floating Tweet Box.
-  XCardMode get _mode => (!widget.allowPhotoCard || _media.isEmpty) ? XCardMode.tweetBox : (_modeChoice ?? XCardMode.photoCard);
+  XCardMode get _mode {
+    if (!widget.allowPhotoCard) return XCardMode.tweetBox;
+    // Edit Tweet keeps the project's own mode (a tweet-as-headline project has no photos but still is a Photo Card).
+    if (_edit) return _modeChoice ?? widget.initial!.mode;
+    return _media.isEmpty ? XCardMode.tweetBox : (_modeChoice ?? XCardMode.photoCard);
+  }
 
   /// Applies saved prefs to this screen (mode / keepBar only matter once a post is loaded).
   void _applyPrefs(XEditPrefs p) {
@@ -100,7 +123,13 @@ class _XLinkScreenState extends State<XLinkScreen> {
 
   Future<void> _loadPrefs() async {
     final p = await XEditPrefsStore.load();
-    if (!mounted || _touched) return;
+    if (!mounted) return;
+    if (_edit) {
+      _prefs = p; // Edit Tweet shows the project's own look, never the remembered defaults
+      _prefsLoaded = true;
+      return;
+    }
+    if (_touched) return;
     setState(() {
       _applyPrefs(p);
       _prefsLoaded = true;
@@ -131,19 +160,60 @@ class _XLinkScreenState extends State<XLinkScreen> {
     }
   }
 
+  void _loadInitial(XTweetSnapshot t) {
+    final p = t.toPost();
+    _post = p;
+    _media = List<String>.of(t.media);
+    _mainIdx = t.mainIdx.clamp(0, _media.isEmpty ? 0 : _media.length - 1);
+    _style = t.style;
+    _dark = t.dark;
+    _keepBar = t.keepBar;
+    _url.text = t.url;
+    _name.text = p.name;
+    _handle.text = p.handle;
+    _text.text = p.text;
+    for (final f in XCountField.values) {
+      final v = f.read(p);
+      _counts[f]!.text = v == null ? '' : '$v';
+    }
+    _touched = true;
+    _reloadMedia();
+    (widget.loadAvatar ?? fetchAvatar)(p.avatarUrl).then((a) {
+      if (!mounted) {
+        a?.dispose();
+        return;
+      }
+      setState(() => _avatar = a);
+    }).catchError((Object _) {});
+    if (widget.focusText) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _textFocus.requestFocus();
+      });
+    }
+  }
+
   @override
   void initState() {
     super.initState();
-    if (widget.initialUrl.trim().isNotEmpty) {
+    if (widget.initial != null) _loadInitial(widget.initial!);
+    if (widget.initialUrl.trim().isNotEmpty && widget.initial == null) {
       _url.text = widget.initialUrl.trim();
       WidgetsBinding.instance.addPostFrameCallback((_) => _fetch());
     }
-    if (XEditPrefsStore.cached != null) _applyPrefs(XEditPrefsStore.cached!);
+    if (XEditPrefsStore.cached != null) {
+      if (_edit) {
+        _prefs = XEditPrefsStore.cached!;
+      } else {
+        _applyPrefs(XEditPrefsStore.cached!);
+      }
+    }
     _loadPrefs();
-    Clipboard.getData(Clipboard.kTextPlain).then((d) {
-      final t = d?.text ?? '';
-      if (mounted && parseXStatusUrl(t) != null && _url.text.isEmpty) setState(() => _url.text = t.trim());
-    }).catchError((Object _) {});
+    if (!_edit) {
+      Clipboard.getData(Clipboard.kTextPlain).then((d) {
+        final t = d?.text ?? '';
+        if (mounted && parseXStatusUrl(t) != null && _url.text.isEmpty) setState(() => _url.text = t.trim());
+      }).catchError((Object _) {});
+    }
   }
 
   Future<void> _fetch() async {
@@ -255,18 +325,25 @@ class _XLinkScreenState extends State<XLinkScreen> {
     for (final c in [_url, _name, _handle, _text, ..._counts.values]) {
       c.dispose();
     }
+    _textFocus.dispose();
     super.dispose();
   }
 
   /// Blog style: saves the chosen tweet photo into the app's assets folder (so it persists and exports as the 8s Zoom In & Out video),
   /// and optionally renders the tweet header + traffic bar (no photo grid, so the photo is never duplicated).
   Future<XLinkResult?> _buildPhotoCard(XPost p) async {
-    final src = _media[_mainIdx.clamp(0, _media.length - 1)];
     final out = await (widget.photoOutPath ?? postImageOutPath)();
-    final saved = _isUrl(src) ? await (widget.downloadPhoto ?? (u, o) => downloadImage(u, o))(src, out) : await persistLocalPhoto(src, out);
-    if (saved == null) {
-      if (mounted) setState(() => _error = 'Could not save that photo. Check your connection and try again, pick another photo, or switch to Tweet Box Overlay.');
-      return null;
+    final src = _media.isEmpty ? null : _media[_mainIdx.clamp(0, _media.length - 1)];
+    final init = widget.initial;
+    // Edit Tweet: the project already has this exact main photo, so keep it (never re-download or replace the user's photo edits).
+    final reuse = src != null && init != null && init.mainSource == src && init.imagePath != null && File(init.imagePath!).existsSync();
+    String? saved;
+    if (src != null && !reuse) {
+      saved = _isUrl(src) ? await (widget.downloadPhoto ?? (u, o) => downloadImage(u, o))(src, out) : await persistLocalPhoto(src, out);
+      if (saved == null) {
+        if (mounted) setState(() => _error = 'Could not save that photo. Check your connection and try again, pick another photo, or switch to Tweet Box Overlay.');
+        return null;
+      }
     }
     ({String path, int width, int height})? quote;
     if (_keepBar) {
@@ -280,7 +357,30 @@ class _XLinkScreenState extends State<XLinkScreen> {
       credit: xCreditJson(p, url: _url.text.trim().isEmpty ? null : _url.text.trim()),
       clearHeadline: quote != null,
       post: p,
+      tweet: _snapshot(p, XCardMode.photoCard, mainSource: src, imagePath: saved ?? (reuse ? init.imagePath : null)),
     );
+  }
+
+  XTweetSnapshot _snapshot(XPost p, XCardMode mode, {String? mainSource, String? imagePath}) => XTweetSnapshot.fromPost(
+        p,
+        url: _url.text.trim(),
+        media: _media,
+        mainIdx: _mainIdx,
+        mainSource: mainSource,
+        imagePath: imagePath,
+        style: _style,
+        dark: _dark,
+        mode: mode,
+        keepBar: _keepBar,
+        headlineIsTweet: mode == XCardMode.photoCard && !_keepBar,
+      );
+
+  /// The Highlight button: smart `==...==` toggle on the selection / word under the cursor (see [toggleHighlight]).
+  void _highlight() {
+    final next = toggleHighlight(_text.value);
+    setState(() => _text.value = next);
+    _textFocus.requestFocus();
+    HapticFeedback.selectionClick();
   }
 
   Future<void> _insert() async {
@@ -299,7 +399,7 @@ class _XLinkScreenState extends State<XLinkScreen> {
       final path = await widget.outPath();
       await File(path).writeAsBytes(r.png, flush: true);
       if (mounted) {
-        Navigator.pop(context, XLinkResult(mode: XCardMode.tweetBox, quote: (path: path, width: r.width, height: r.height), credit: xCreditJson(p), post: p));
+        Navigator.pop(context, XLinkResult(mode: XCardMode.tweetBox, quote: (path: path, width: r.width, height: r.height), credit: xCreditJson(p), post: p, tweet: _snapshot(p, XCardMode.tweetBox)));
       }
     } on Object catch (e) {
       if (mounted) setState(() => _error = 'Could not build the card: $e');
@@ -308,6 +408,77 @@ class _XLinkScreenState extends State<XLinkScreen> {
     }
   }
 
+  /// Post text field + the quick Highlight button, colour chips and a live preview of the highlighted words.
+  List<Widget> _postTextBlock() {
+    final hlColor = Color(_style.highlightColor);
+    final parts = parseTweetHighlights(_text.text);
+    final hasMarks = parts.any((e) => e.highlighted);
+    final on = isHighlighted(_text.value);
+    final ink = hlColor.computeLuminance() > 0.5 ? const Color(0xFF111111) : Colors.white;
+    return [
+      TextField(
+        key: const ValueKey('x-text'),
+        controller: _text,
+        focusNode: _textFocus,
+        minLines: 3,
+        maxLines: 10,
+        textCapitalization: TextCapitalization.sentences,
+        decoration: const InputDecoration(labelText: 'Post text', alignLabelWithHint: true),
+        onChanged: (_) => setState(() {}),
+      ),
+      const SizedBox(height: 8),
+      Row(children: [
+        FilledButton.tonalIcon(
+          key: const ValueKey('x-highlight'),
+          style: FilledButton.styleFrom(backgroundColor: on ? hlColor : null, foregroundColor: on ? ink : null),
+          onPressed: _highlight,
+          icon: const Icon(Icons.highlight_rounded, size: 18),
+          label: Text(on ? 'Remove highlight' : 'Highlight'),
+        ),
+        const SizedBox(width: 10),
+        const Expanded(child: Text('Select words (or tap a word), then Highlight. Tap again to remove.', style: Pro.caption)),
+      ]),
+      const SizedBox(height: 8),
+      Row(children: [
+        const Text('Highlight colour', style: Pro.caption),
+        const SizedBox(width: 10),
+        for (var i = 0; i < TweetStyle.highlightColors.length; i++)
+          Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: GestureDetector(
+              key: ValueKey('x-hl-color-$i'),
+              onTap: () => setState(() {
+                _style = _style.copyWith(highlightColor: TweetStyle.highlightColors[i]);
+                _savePrefs();
+              }),
+              child: Container(
+                width: 26,
+                height: 26,
+                decoration: BoxDecoration(
+                  color: Color(TweetStyle.highlightColors[i]),
+                  shape: BoxShape.circle,
+                  border: Border.all(color: _style.highlightColor == TweetStyle.highlightColors[i] ? const Color(0xFF4F8CFF) : Colors.white24, width: _style.highlightColor == TweetStyle.highlightColors[i] ? 3 : 1),
+                ),
+              ),
+            ),
+          ),
+      ]),
+      if (hasMarks) ...[
+        const SizedBox(height: 8),
+        Container(
+          key: const ValueKey('x-text-preview'),
+          padding: const EdgeInsets.all(10),
+          decoration: BoxDecoration(color: Pro.control, borderRadius: Pro.r12),
+          child: Text.rich(TextSpan(children: [
+            for (final part in parts)
+              TextSpan(text: part.text, style: part.highlighted ? TextStyle(backgroundColor: hlColor, color: ink, fontWeight: FontWeight.w700) : null),
+          ]), style: Pro.body),
+        ),
+      ],
+    ];
+  }
+
+
   @override
   Widget build(BuildContext context) {
     final p = _edited;
@@ -315,7 +486,7 @@ class _XLinkScreenState extends State<XLinkScreen> {
       backgroundColor: Pro.bg,
       appBar: AppBar(
         backgroundColor: Pro.bg,
-        title: const Text('Quote from X link', style: Pro.heading),
+        title: Text(_edit ? 'Edit tweet' : 'Quote from X link', style: Pro.heading),
         actions: [
           IconButton(
             key: const ValueKey('x-reset-defaults'),
@@ -326,17 +497,21 @@ class _XLinkScreenState extends State<XLinkScreen> {
           if (p != null)
             Padding(
               padding: const EdgeInsets.only(right: 12),
-              child: FilledButton(key: const ValueKey('x-insert'), onPressed: _busy ? null : _insert, child: Text(_mode == XCardMode.photoCard ? 'Create Photo Card' : 'Insert')),
+              child: FilledButton(key: const ValueKey('x-insert'), onPressed: _busy ? null : _insert, child: Text(_edit ? 'Save changes' : (_mode == XCardMode.photoCard ? 'Create Photo Card' : 'Insert'))),
             ),
         ],
       ),
       body: ListView(padding: const EdgeInsets.all(20), children: [
+        if (_edit && p != null) ...[
+          ..._postTextBlock(),
+          const SizedBox(height: 16),
+        ],
         TextField(
           key: const ValueKey('x-url'),
           controller: _url,
           keyboardType: TextInputType.url,
           decoration: InputDecoration(
-            labelText: 'X / Twitter post link',
+            labelText: _edit ? 'Source link (optional)' : 'X / Twitter post link',
             hintText: 'https://x.com/user/status/...',
             suffixIcon: IconButton(
               tooltip: 'Paste',
@@ -354,12 +529,12 @@ class _XLinkScreenState extends State<XLinkScreen> {
           key: const ValueKey('x-fetch'),
           onPressed: _busy ? null : _fetch,
           icon: _busy ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.download_rounded, size: 18),
-          label: Text(_busy ? 'Loading...' : 'Fetch post'),
+          label: Text(_busy ? 'Loading...' : (_edit ? 'Re-fetch from link (replaces your edits)' : 'Fetch post')),
         ),
         if (_error != null) Padding(padding: const EdgeInsets.only(top: 10), child: Text(_error!, key: const ValueKey('x-error'), style: Pro.caption.copyWith(color: const Color(0xFFFF6B6B)))),
         if (p != null) ...[
           const SizedBox(height: 20),
-          if (widget.allowPhotoCard && _media.isNotEmpty) ...[
+          if (widget.allowPhotoCard && (_media.isNotEmpty || _edit)) ...[
             SegmentedButton<XCardMode>(
               key: const ValueKey('x-mode'),
               showSelectedIcon: false,
@@ -406,7 +581,7 @@ class _XLinkScreenState extends State<XLinkScreen> {
             const SizedBox(height: 14),
           ],
           if (_mode == XCardMode.photoCard) ...[
-            _MainPhotoPicker(media: _media, selected: _mainIdx, onSelect: (i) => setState(() => _mainIdx = i)),
+            if (_media.isNotEmpty) _MainPhotoPicker(media: _media, selected: _mainIdx, onSelect: (i) => setState(() => _mainIdx = i)),
             SwitchListTile(
               key: const ValueKey('x-keep-bar'),
               contentPadding: EdgeInsets.zero,
@@ -435,7 +610,7 @@ class _XLinkScreenState extends State<XLinkScreen> {
           const SizedBox(height: 10),
           TextField(controller: _handle, decoration: const InputDecoration(labelText: 'Handle', prefixText: '@'), onChanged: (_) => setState(() {})),
           const SizedBox(height: 10),
-          TextField(controller: _text, minLines: 2, maxLines: 8, decoration: const InputDecoration(labelText: 'Post text'), onChanged: (_) => setState(() {})),
+          if (!_edit) ..._postTextBlock(),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             title: const Text('Verified checkmark', style: Pro.body),

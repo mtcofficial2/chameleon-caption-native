@@ -10,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 import '../app_state.dart';
 import '../brand_kits.dart';
 import '../palette.dart';
+import '../x_highlight.dart';
 import '../engine/engine.dart';
 import '../media.dart';
 import 'caption_drag.dart';
@@ -908,7 +909,7 @@ class _InspectorState extends State<Inspector> {
     if (r == null || !mounted) return;
     if (r.mode == XCardMode.photoCard) {
       // Blog style: the tweet photo becomes the main project photo, the tweet text the headline, "Source: X (@handle)" the credit
-      widget.state.applyPostImport(s, title: r.title, credit: r.credit, imagePath: r.imagePath, quote: r.quote, clearHeadline: r.clearHeadline);
+      widget.state.applyPostImport(s, title: r.title, credit: r.credit, imagePath: r.imagePath, quote: r.quote, clearHeadline: r.clearHeadline, tweet: r.tweet);
       _headCtl.text = text_('headline');
       setState(() {
         _creditNonce++;
@@ -920,6 +921,8 @@ class _InspectorState extends State<Inspector> {
     final q = r.quote;
     if (q == null) return;
     await _runQuoteJob(() async => _attachQuote(q.path, q.width.toDouble(), q.height.toDouble(), 'image/png'));
+    final tweet = r.tweet;
+    if (tweet != null && mounted) widget.state.recordTweet(s, tweet, hasQuote: true);
   }
 
   // ---------------------------------------------------------------- v2.1 source credit
@@ -958,7 +961,7 @@ class _InspectorState extends State<Inspector> {
             onPressed: () async {
               final r = await showPostImportSheet(context, applyToCurrent: true);
               if (r == null || !mounted) return;
-              widget.state.applyPostImport(s, title: r.title, credit: r.creditJsonValue, imagePath: r.imagePath, quote: r.quote, clearHeadline: r.clearHeadline);
+              widget.state.applyPostImport(s, title: r.title, credit: r.creditJsonValue, imagePath: r.imagePath, quote: r.quote, clearHeadline: r.clearHeadline, tweet: r.tweet);
               _headCtl.text = text_('headline');
               setState(() {
                 _creditNonce++;
@@ -992,13 +995,12 @@ class _InspectorState extends State<Inspector> {
         OutlinedButton.icon(
           key: const ValueKey('highlight-selection'),
           onPressed: () {
-            final sel = _headCtl.selection;
-            final t = _headCtl.text;
-            final (next, a, b) = Highlight.toggle(t, sel.isValid ? sel.start : t.length, sel.isValid ? sel.end : t.length);
-            if (next == t) return;
-            _headCtl.value = TextEditingValue(text: next, selection: TextSelection(baseOffset: a, extentOffset: b));
+            // v2.1.10: also works on an empty field / no word under the cursor (inserts ==highlight== with the word selected)
+            final next = toggleHighlight(_headCtl.value);
+            if (next.text == _headCtl.text && next.selection == _headCtl.selection) return;
+            _headCtl.value = next;
             HapticFeedback.selectionClick();
-            setText('headline', next);
+            setText('headline', next.text);
           },
           icon: const Icon(Icons.highlight_rounded, size: 18),
           label: const Text('Highlight selection'),
