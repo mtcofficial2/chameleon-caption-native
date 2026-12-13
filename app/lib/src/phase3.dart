@@ -344,3 +344,45 @@ List<SubtitleCue> parseWhisperCues(String? src) {
 }
 
 String autoCaptionSummary(int n) => n == 0 ? 'No speech detected in this clip.' : 'Generated $n subtitle cue${n == 1 ? '' : 's'}';
+
+// ---------------------------------------------------------------- v2.1.1 export source checks
+/// True for a non-blank path (or content:// URI) — blank / "null" paths are treated as absent.
+bool hasMediaPath(Object? p) => p is String && p.trim().isNotEmpty && p.trim() != 'null';
+
+/// Checks every clip an exportVideo call will decode ('segments', else 'src') with [readable] before the
+/// native exporter runs. Returns a message the Export sheet can show, or null when all clips are readable.
+/// (A missing clip used to surface as Android's cryptic "Failed to instantiate extractor.")
+String? exportSourceProblem(Map<String, Object?> args, bool Function(String path) readable) {
+  final segs = [for (final s in (args['segments'] as List?) ?? const []) VideoSegment.fromJson(s)].whereType<VideoSegment>().toList();
+  final paths = segs.isNotEmpty ? [for (final s in segs) s.path] : [if (args['src'] != null) '${args['src']}'];
+  if (paths.isEmpty || paths.every((p) => !hasMediaPath(p))) return 'Choose a video first (Media).';
+  final seen = <String>{};
+  for (var i = 0; i < paths.length; i++) {
+    final p = paths[i];
+    if (!seen.add(p)) continue;
+    final label = paths.length > 1 ? 'Video clip ${i + 1}' : 'The video clip';
+    if (!hasMediaPath(p)) return '$label has no file. Choose it again in Media, then export.';
+    if (p.startsWith('content://')) continue;
+    if (!readable(p)) {
+      return '$label for this project is no longer on this phone (${p.split('/').last}). '
+          'It may have been deleted or the app was reinstalled. Choose the video again in Media, then export.';
+    }
+  }
+  return null;
+}
+
+/// Drops optional audio inputs (background music, voiceover) whose path is blank or unreadable, so the
+/// native mixer never receives "" or a stale file. The video still exports with the remaining audio.
+Map<String, Object?> sanitizeExportAudio(Map<String, Object?> args, bool Function(String path) readable) {
+  final out = Map<String, Object?>.from(args);
+  final bg = out['bgAudio'];
+  if (bg != null && (!hasMediaPath(bg) || !readable('$bg'))) out.remove('bgAudio');
+  final vo = out['voiceover'];
+  if (vo is Map) {
+    final p = vo['path'];
+    if (!hasMediaPath(p) || !readable('$p')) out.remove('voiceover');
+  } else if (vo != null) {
+    out.remove('voiceover');
+  }
+  return out;
+}

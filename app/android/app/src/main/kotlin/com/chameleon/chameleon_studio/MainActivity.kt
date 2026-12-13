@@ -138,7 +138,7 @@ class MainActivity : FlutterActivity() {
         val outW = (a["width"] as Number).toInt(); val outH = (a["height"] as Number).toInt()
         val mmr = MediaMetadataRetriever()
         val frame = try {
-            mmr.setDataSource(path)
+            MediaSources.attach(mmr, path, "video clip")
             mmr.getFrameAtTime((seconds * 1_000_000).toLong(), MediaMetadataRetriever.OPTION_CLOSEST) ?: throw IllegalStateException("No frame at that time")
         } finally { mmr.release() }
         val out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
@@ -166,6 +166,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        MediaSources.init(this)
         super.configureFlutterEngine(flutterEngine)
         flutterEngine.plugins.add(ChameleonTexturePlugin())
         flutterEngine.plugins.add(VideoPlayerPlugin())
@@ -253,9 +254,9 @@ class MainActivity : FlutterActivity() {
                             var last = -1
                             val r = runCatching {
                                 fun d(k: String, def: Double) = ((a[k] as Number?) ?: def).toDouble()
-                                val segs = (a["segments"] as List<*>?)?.mapNotNull { m -> (m as? Map<*, *>)?.let { Segment(it["path"] as String, ((it["startMs"] as Number).toLong()) * 1000, ((it["endMs"] as Number).toLong()) * 1000) } }
+                                val segs = (a["segments"] as List<*>?)?.mapNotNull { m -> (m as? Map<*, *>)?.let { Segment((it["path"] as String?) ?: "", ((it["startMs"] as Number).toLong()) * 1000, ((it["endMs"] as Number).toLong()) * 1000) } }
                                     ?.takeIf { it.isNotEmpty() }
-                                    ?: listOf(Segment(a["src"] as String, (d("trimStart", 0.0) * 1_000_000).toLong(), (d("trimEnd", 0.0) * 1_000_000).toLong()))
+                                    ?: listOf(Segment((a["src"] as String?) ?: "", (d("trimStart", 0.0) * 1_000_000).toLong(), (d("trimEnd", 0.0) * 1_000_000).toLong()))
                                 val cues = (a["subtitles"] as List<*>?)?.mapNotNull { m -> (m as? Map<*, *>)?.let {
                                     val words = (it["words"] as List<*>?)?.mapNotNull { x -> (x as? Map<*, *>)?.let { wd -> Word((wd["text"] as String?) ?: "", (wd["startMs"] as Number).toLong(), (wd["endMs"] as Number).toLong()) } } ?: emptyList()
                                     Cue((it["startMs"] as Number).toLong(), (it["endMs"] as Number).toLong(), (it["text"] as String?) ?: "", words) } } ?: emptyList()
@@ -277,7 +278,7 @@ class MainActivity : FlutterActivity() {
                                     cancelled = { exportCancel },
                                     bitrate = ((a["bitrate"] as Number?) ?: 0).toInt(),
                                     speed = d("speed", 1.0), clipVolume = d("clipVolume", 1.0), fadeInSec = d("fadeIn", 0.0), fadeOutSec = d("fadeOut", 0.0),
-                                    bgAudio = a["bgAudio"] as String?, bgVolume = d("bgVolume", 0.25),
+                                    bgAudio = MediaSources.present(a["bgAudio"] as String?), bgVolume = d("bgVolume", 0.25),
                                     layers = (a["layers"] as List<*>?)?.map { it as String }, layerW = ((a["layerW"] as Number?) ?: 0).toInt(), layerH = ((a["layerH"] as Number?) ?: 0).toInt(),
                                     animation = (a["animation"] as String?) ?: "none",
                                     cues = cues, subStyle = (a["subStyle"] as String?) ?: "boxed", subSize = d("subSize", 1.0), subY = d("subY", 0.82),
@@ -287,7 +288,7 @@ class MainActivity : FlutterActivity() {
                                     blurBg = a["blurBg"] == true, blurRadius = d("blurRadius", 0.5),
                                     grade = GradeParams.of(a["grade"] as Map<*, *>?), boxes = PrivacyBoxParam.list(a["privacyBoxes"] as List<*>?),
                                     transition = (a["transition"] as String?) ?: "none", transitionMs = ((a["transitionMs"] as Number?) ?: 400).toInt(),
-                                    voiceover = (a["voiceover"] as Map<*, *>?)?.let { vo -> (vo["path"] as String?)?.takeIf { File(it).exists() }?.let { path ->
+                                    voiceover = (a["voiceover"] as Map<*, *>?)?.let { vo -> MediaSources.present(vo["path"] as String?)?.takeIf { File(it).isFile && File(it).length() > 0 }?.let { path ->
                                         VoiceoverParams(path, ((vo["startOutMs"] as Number?) ?: 0).toLong() * 1000, ((vo["durationMs"] as Number?) ?: 0).toLong() * 1000,
                                             ((vo["volume"] as Number?) ?: 1.0).toDouble().coerceIn(0.0, 2.0), ((vo["originalVolume"] as Number?) ?: 1.0).toDouble().coerceIn(0.0, 1.0)) } },
                                     autoDuck = a["autoDuck"] == true, duckDb = d("duckDb", -12.0).coerceIn(-24.0, 0.0),
@@ -327,7 +328,7 @@ class MainActivity : FlutterActivity() {
                                     progress = { p -> val pc = (p * 100).toInt(); if (pc != last) { last = pc; runOnUiThread { mediaChannel.invokeMethod("exportProgress", p) } } },
                                     cancelled = { exportCancel },
                                     bitrate = ((a["bitrate"] as Number?) ?: 0).toInt(),
-                                    bgAudio = a["bgAudio"] as String?, bgVolume = d("bgVolume", 0.25), fadeOutSec = d("fadeOut", 0.0),
+                                    bgAudio = MediaSources.present(a["bgAudio"] as String?), bgVolume = d("bgVolume", 0.25), fadeOutSec = d("fadeOut", 0.0),
                                     grade = GradeParams.of(a["grade"] as Map<*, *>?), boxes = PrivacyBoxParam.list(a["privacyBoxes"] as List<*>?), scrim = a["scrim"] == true,
                                     layers = (a["layers"] as List<*>?)?.map { it as String }, layerW = ((a["layerW"] as Number?) ?: 0).toInt(), layerH = ((a["layerH"] as Number?) ?: 0).toInt(),
                                     animation = (a["animation"] as String?) ?: "none",
@@ -428,7 +429,7 @@ class MainActivity : FlutterActivity() {
         val buf = FloatArray(4096 * 2)
         for (s in segs) {
             val want = ((s.endUs - s.startUs) * rate / 1_000_000).toInt()
-            val src = runCatching { PcmStream(s.path, s.startUs, s.endUs, AudioMixer.RATE.toDouble() / rate, false) }.getOrNull()
+            val src = runCatching { PcmSource.open(s.path, s.startUs, s.endUs, AudioMixer.RATE.toDouble() / rate, false, "clip audio") }.getOrNull()
             var done = 0
             try {
                 while (src != null && done < want && off < total) {
@@ -637,7 +638,7 @@ class MainActivity : FlutterActivity() {
         val out = File(dir, stamp("music", "." + ext))
         contentResolver.openInputStream(uri)!!.use { input -> FileOutputStream(out).use { input.copyTo(it) } }
         val mmr = MediaMetadataRetriever()
-        val dur = try { mmr.setDataSource(out.absolutePath); (mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L) / 1000.0 } catch (e: Exception) { 0.0 } finally { mmr.release() }
+        val dur = try { MediaSources.attach(mmr, out.absolutePath, "music"); (mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L) / 1000.0 } catch (e: Exception) { 0.0 } finally { mmr.release() }
         return mapOf("path" to out.absolutePath, "name" to name, "duration" to dur)
     }
 
@@ -648,7 +649,7 @@ class MainActivity : FlutterActivity() {
         contentResolver.openInputStream(uri)!!.use { input -> FileOutputStream(out).use { input.copyTo(it) } }
         val mmr = MediaMetadataRetriever()
         try {
-            mmr.setDataSource(out.absolutePath)
+            MediaSources.attach(mmr, out.absolutePath, "video")
             val dur = (mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L) / 1000.0
             val w = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
             val h = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
@@ -660,7 +661,7 @@ class MainActivity : FlutterActivity() {
     private fun posterFrame(path: String, seconds: Double): String {
         val mmr = MediaMetadataRetriever()
         try {
-            mmr.setDataSource(path)
+            MediaSources.attach(mmr, path, "video clip")
             val us = (seconds * 1_000_000).toLong()
             val frame = (if (Build.VERSION.SDK_INT >= 27) mmr.getScaledFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 1080, 1920)
                 else mmr.getFrameAtTime(us)) ?: throw IllegalStateException("No frame")

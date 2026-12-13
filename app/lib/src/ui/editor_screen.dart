@@ -1378,7 +1378,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     final plan = presetPlan(preset, fw, fh, (p3['outputSeconds'] as num).toDouble());
     final bg = doc['canvas']['background'] as Map<String, dynamic>;
     final sw = Stopwatch()..start();
-    final r = await MediaService.exportVideo({
+    final r = await MediaService.exportVideo(_checkedExportArgs({
       'src': clip,
       'overlay': overlay,
       'width': plan.width,
@@ -1394,7 +1394,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
       if (name != null) 'name': name,
       'notify': notify,
       'title': '${doc['name']} · ${preset.label}',
-    });
+    }));
     debugPrint('[chameleon] CC_EXPORT_MP4 $r preset=${preset.id} in ${sw.elapsedMilliseconds} ms');
     final mb = ((r['bytes'] as num) / (1024 * 1024)).toStringAsFixed(1);
     return ExportOutcome(r['saved'] as String?, 'Saved MP4 · ${preset.label} · $mb MB · ${((r['durationMs'] as num) / 1000).toStringAsFixed(1)} s');
@@ -1473,14 +1473,14 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     end = math.min(end, start + maxExportSeconds);
     final plan = presetPlan(preset, fw, fh, (p3['outputSeconds'] as num).toDouble());
     final bg = doc['canvas']['background'] as Map<String, dynamic>;
-    final r = await MediaService.exportVideo({
+    final r = await MediaService.exportVideo(_checkedExportArgs({
       'src': clip, 'overlay': overlay, 'width': plan.width, 'height': plan.height,
       'fit': bg['fit'] ?? 'cover',
       'focusX': (bg['focus']?['x'] as num?)?.toDouble() ?? 0.5,
       'focusY': (bg['focus']?['y'] as num?)?.toDouble() ?? 0.5,
       'trimStart': start, 'trimEnd': end, 'audio': true, 'bitrate': plan.videoBps, ...p3,
       if (name != null) 'name': name, 'notify': true, 'title': '${doc['name']} · ${preset.label}',
-    });
+    }));
     return r['saved'] as String?;
   }
 
@@ -1653,6 +1653,24 @@ class _Layers {
     card.dispose();
     top.dispose();
   }
+}
+
+/// v2.1.1: verifies every clip exists (clear message instead of "Failed to instantiate extractor.") and drops
+/// blank / missing music and voiceover paths before the native exporter sees them.
+bool _readableFile(String p) {
+  if (p.startsWith('content://')) return true;
+  try {
+    final f = File(p);
+    return f.existsSync() && f.lengthSync() > 0;
+  } on Object {
+    return false;
+  }
+}
+
+Map<String, Object?> _checkedExportArgs(Map<String, Object?> args) {
+  final problem = exportSourceProblem(args, _readableFile);
+  if (problem != null) throw StateError(problem);
+  return sanitizeExportAudio(args, _readableFile);
 }
 
 /// Phase 3 MP4 arguments: ordered segments (capped to 3:00 of output), speed, audio mix, subtitles and,

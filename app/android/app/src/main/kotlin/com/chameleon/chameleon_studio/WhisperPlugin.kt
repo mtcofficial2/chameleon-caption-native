@@ -279,9 +279,7 @@ class WhisperPlugin : FlutterPlugin {
     }
 
     private fun openExtractor(path: String): MediaExtractor {
-        val ex = MediaExtractor()
-        if (path.startsWith("content://") || path.startsWith("file://")) ex.setDataSource(ctx!!, Uri.parse(path), null) else ex.setDataSource(path)
-        return ex
+        return MediaSources.openExtractor(ctx, path, "clip audio")
     }
 
     private fun extractPcm(segs: List<Triple<String, Long, Long>>): FloatArray {

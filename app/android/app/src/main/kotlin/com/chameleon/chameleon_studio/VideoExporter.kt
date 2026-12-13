@@ -132,16 +132,19 @@ class VideoExporter(
 
     class Cancelled : Exception("cancelled")
 
+    private fun clipLabel(i: Int) = if (segments.size > 1) "video clip " + (i + 1) else "video clip"
+
     private val passthrough: Boolean get() = segments.size == 1 && freezes.isEmpty() && speed == 1.0 && abs(clipVolume - 1.0) < 1e-6 && fadeInSec <= 0 && fadeOutSec <= 0 && bgAudio.isNullOrEmpty() && voiceover == null && !audioCleanup && waveform == null
 
     private fun rotationOf(path: String): Int = runCatching {
-        val m = MediaMetadataRetriever(); m.setDataSource(path)
-        val r = m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
-        m.release(); r
+        val m = MediaSources.openRetriever(path, "video clip")
+        try { m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0 } finally { m.release() }
     }.getOrDefault(0)
 
     fun run(): Map<String, Any> {
         if (segments.isEmpty()) throw IllegalStateException("Choose a video first")
+        // v2.1.1: fail fast with a readable message (missing / empty clip) before any codec or muxer is created
+        for ((i, s) in segments.withIndex()) MediaSources.requireReadable(s.path, clipLabel(i))
         val baseOutUs = segments.sumOf { ((it.endUs - it.startUs) / speed).roundToLong() }
         // freeze points in output microseconds of the un-frozen edit (edit-timeline ms / speed), inside the clip
         val freezeList = freezes.filter { it.atMs * 1000.0 / speed < baseOutUs }.sortedBy { it.atMs }
@@ -154,9 +157,13 @@ class VideoExporter(
         var packets: List<AudioMixer.Packet> = emptyList()
         if (withAudio) {
             if (passthrough) {
-                val ex = MediaExtractor().apply { setDataSource(segments[0].path) }
-                val at = (0 until ex.trackCount).firstOrNull { ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/mp4a") == true }
-                if (at != null) { ex.selectTrack(at); passEx = ex; audioFormat = ex.getTrackFormat(at) } else ex.release()
+                // a clip whose audio can't be opened still exports (silent) instead of aborting
+                val ex = runCatching { MediaSources.openExtractor(segments[0].path, clipLabel(0)) }
+                    .onFailure { Log.w("ChameleonExport", "clip audio unavailable, exporting without it", it) }.getOrNull()
+                if (ex != null) {
+                    val at = runCatching { (0 until ex.trackCount).firstOrNull { ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/mp4a") == true } }.getOrNull()
+                    if (at != null) { ex.selectTrack(at); passEx = ex; audioFormat = ex.getTrackFormat(at) } else ex.release()
+                }
             } else {
                 // the voiceover was recorded in output time from the playhead; freezes before it push it later
                 val vo = voiceover?.let { p -> p.copy(startOutUs = p.startOutUs + freezeList.filter { it.atMs * 1000.0 / speed < p.startOutUs }.sumOf { it.durationMs * 1000 }) }
@@ -225,7 +232,7 @@ class VideoExporter(
                 val first = segIndex == 0; val last = segIndex == segments.size - 1
                 if (!first && transition == "crossfade") post?.swap()  // the previous clip's last frame stays in the other buffer
                 val rotation = rotationOf(seg.path)
-                val vEx = MediaExtractor().apply { setDataSource(seg.path) }
+                val vEx = MediaSources.openExtractor(seg.path, clipLabel(segIndex))
                 val vTrack = (0 until vEx.trackCount).firstOrNull { vEx.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true }
                 if (vTrack == null) { vEx.release(); throw IllegalStateException("No video track in this clip") }
                 vEx.selectTrack(vTrack)
@@ -679,7 +686,7 @@ class AudioMixer(
         val voBuf = FloatArray(chunk * 2)
         val speech = FloatArray(chunk * 2)
         val bytes = ByteBuffer.allocate(chunk * 8).order(ByteOrder.nativeOrder())
-        val vo = voiceover?.takeIf { File(it.path).exists() }
+        val vo = voiceover?.takeIf { v -> MediaSources.present(v.path)?.let { File(it).isFile && File(it).length() > 0 } == true }
         val voStart = vo?.let { it.startOutUs * RATE / 1_000_000 } ?: Long.MAX_VALUE
         val voEnd = vo?.let { voStart + max(1L, it.durationUs * RATE / 1_000_000) } ?: Long.MIN_VALUE
         var lufs = -100.0
@@ -687,7 +694,8 @@ class AudioMixer(
         try {
             val cleaner = if (cleanup) AudioDsp.cleanerCreate(2, RATE) else 0L
             val meter = if (cleanup) AudioDsp.loudnessCreate(2, RATE) else 0L
-            val voSrc = vo?.let { runCatching { PcmStream(it.path, 0, Long.MAX_VALUE, 1.0, false) }.getOrNull() }
+            val voSrc = vo?.let { runCatching { PcmSource.open(it.path, 0, Long.MAX_VALUE, 1.0, false, "voiceover") }
+                .onFailure { e -> Log.w("ChameleonExport", "voiceover unreadable, skipped", e) }.getOrNull() }
             val ch = java.io.FileOutputStream(spool).channel
             var written = 0L
             var clipWritten = 0L
@@ -725,7 +733,9 @@ class AudioMixer(
             try {
                 for (seg in segments) {
                     val segFrames = ((seg.endUs - seg.startUs) / speed / 1e6 * RATE).roundToLong()
-                    val src = runCatching { StretchedPcm(PcmStream(seg.path, seg.startUs, seg.endUs, 1.0, false), speed) }.getOrNull()
+                    // clips without a decodable audio track (or muted, e.g. a photo Reel) contribute silence
+                    val src = if (clipVolume <= 0.0) null else runCatching { StretchedPcm(PcmSource.open(seg.path, seg.startUs, seg.endUs, 1.0, false, "clip audio"), speed) }
+                        .onFailure { e -> Log.i("ChameleonExport", "no clip audio for " + File(seg.path).name + ": " + e.message) }.getOrNull()
                     var done = 0L
                     try {
                         while (done < segFrames) {
@@ -764,7 +774,9 @@ class AudioMixer(
         val packets = ArrayList<Packet>()
         var outFormat: MediaFormat? = null
         val info = MediaCodec.BufferInfo()
-        val bg = if (!bgPath.isNullOrEmpty() && File(bgPath).exists() && bgVolume > 0) runCatching { PcmStream(bgPath!!, 0, Long.MAX_VALUE, 1.0, true) }.getOrNull() else null
+        val bgP = MediaSources.present(bgPath)
+        val bg = if (bgP != null && File(bgP).isFile && bgVolume > 0) runCatching { PcmSource.open(bgP, 0, Long.MAX_VALUE, 1.0, true, "background music") }
+            .onFailure { e -> Log.w("ChameleonExport", "music unreadable, skipped", e) }.getOrNull() else null
         val totalSec = totalFrames.toDouble() / RATE
         val chunk = 1024
         val speech = FloatArray(chunk * 2)
@@ -888,8 +900,8 @@ class AudioMixer(
 }
 
 /** Decodes [startUs, endUs] of a file's first audio track to 44.1 kHz stereo floats, played at [speed] (optionally looping). */
-class PcmStream(path: String, private val startUs: Long, private val endUs: Long, private val speed: Double, private val loop: Boolean) {
-    private val ex = MediaExtractor().apply { setDataSource(path) }
+class PcmStream(path: String, private val startUs: Long, private val endUs: Long, private val speed: Double, private val loop: Boolean, label: String = "audio") : PcmSource {
+    private val ex = MediaSources.openExtractor(path, label)
     private val dec: MediaCodec
     private var srcRate = 44100
     private var srcCh = 2
@@ -904,11 +916,13 @@ class PcmStream(path: String, private val startUs: Long, private val endUs: Long
     init {
         val t = (0 until ex.trackCount).firstOrNull { ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true }
             ?: run { ex.release(); throw IllegalStateException("no audio") }
-        ex.selectTrack(t)
-        val f = ex.getTrackFormat(t)
-        srcRate = f.getInteger(MediaFormat.KEY_SAMPLE_RATE); srcCh = f.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
-        dec = MediaCodec.createDecoderByType(f.getString(MediaFormat.KEY_MIME)!!)
-        dec.configure(f, null, null, 0); dec.start()
+        try {
+            ex.selectTrack(t)
+            val f = ex.getTrackFormat(t)
+            srcRate = f.getInteger(MediaFormat.KEY_SAMPLE_RATE); srcCh = f.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+            dec = MediaCodec.createDecoderByType(f.getString(MediaFormat.KEY_MIME)!!)
+            try { dec.configure(f, null, null, 0); dec.start() } catch (e: Exception) { dec.release(); throw e }
+        } catch (e: Exception) { ex.release(); throw e }
         if (startUs > 0) ex.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
     }
 
@@ -956,7 +970,7 @@ class PcmStream(path: String, private val startUs: Long, private val endUs: Long
     }
 
     /** Fills [out] with up to [frames] stereo frames at 44.1 kHz; returns frames written (less at the end). */
-    fun read(out: FloatArray, frames: Int): Int {
+    override fun read(out: FloatArray, frames: Int): Int {
         val step = srcRate.toDouble() / AudioMixer.RATE * speed
         var n = 0
         var spins = 0
@@ -978,5 +992,5 @@ class PcmStream(path: String, private val startUs: Long, private val endUs: Long
         return n
     }
 
-    fun release() { runCatching { dec.stop() }; dec.release(); ex.release() }
+    override fun release() { runCatching { dec.stop() }; dec.release(); ex.release() }
 }

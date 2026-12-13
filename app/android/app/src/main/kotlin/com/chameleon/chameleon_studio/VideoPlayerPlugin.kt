@@ -85,10 +85,8 @@ class VideoPlayerPlugin : FlutterPlugin {
         val reg = registry ?: return result.error("video", "no texture registry", null)
         var rotation = 0
         runCatching {
-            val mmr = MediaMetadataRetriever()
-            mmr.setDataSource(path)
-            rotation = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
-            mmr.release()
+            val mmr = MediaSources.openRetriever(path, "video clip")
+            try { rotation = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0 } finally { mmr.release() }
         }
         val producer = reg.createSurfaceProducer()
         val mp = MediaPlayer()
@@ -130,7 +128,7 @@ class VideoPlayerPlugin : FlutterPlugin {
             val out = ArrayList<String>()
             val mmr = MediaMetadataRetriever()
             try {
-                mmr.setDataSource(path)
+                MediaSources.attach(mmr, path, "video clip")
                 val durUs = (mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L) * 1000
                 for (i in 0 until count) {
                     val t = if (count <= 1) 0 else durUs * i / (count - 1).coerceAtLeast(1) * 98 / 100

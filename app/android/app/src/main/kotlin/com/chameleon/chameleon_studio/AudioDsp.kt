@@ -70,7 +70,7 @@ object AudioDsp {
 }
 
 /** Clip audio at [speed] with natural pitch: PcmStream at 1x -> C++ WSOLA. */
-class StretchedPcm(private val src: PcmStream, private val speed: Double) {
+class StretchedPcm(private val src: PcmSource, private val speed: Double) {
     private val h = if (speed != 1.0) AudioDsp.wsolaCreate(2, AudioMixer.RATE, speed) else 0L
     private val tmp = FloatArray(4096 * 2)
     private var srcDone = false
