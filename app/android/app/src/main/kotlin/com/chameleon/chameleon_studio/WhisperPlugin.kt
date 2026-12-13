@@ -391,7 +391,7 @@ class WhisperPlugin : FlutterPlugin {
                         }
                         codec.releaseOutputBuffer(oi, false)
                     }
-                    else -> if (inEos && ++idle > 300) outEos = true   // decoder stalled after EOS (~3 s)
+                    else -> { if (inEos && ++idle > 300) outEos = true }   // decoder stalled after EOS (~3 s)
                 }
             }
             return true
