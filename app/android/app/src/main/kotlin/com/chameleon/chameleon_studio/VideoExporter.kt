@@ -141,6 +141,15 @@ class VideoExporter(
         try { m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0 } finally { m.release() }
     }.getOrDefault(0)
 
+    /** v2.1.2: AAC can be remuxed as-is; any other audio codec must be decoded + re-encoded (MP4 passthrough would be silent / rejected). */
+    private fun clipAudioIsAacOrAbsent(path: String): Boolean = runCatching {
+        val ex = MediaSources.openExtractor(path, "clip audio")
+        try {
+            val mimes = (0 until ex.trackCount).mapNotNull { ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME) }.filter { it.startsWith("audio/") }
+            mimes.isEmpty() || mimes.any { it.startsWith("audio/mp4a") }
+        } finally { ex.release() }
+    }.getOrDefault(true)
+
     fun run(): Map<String, Any> {
         if (segments.isEmpty()) throw IllegalStateException("Choose a video first")
         // v2.1.1: fail fast with a readable message (missing / empty clip) before any codec or muxer is created
@@ -155,8 +164,9 @@ class VideoExporter(
         var audioFormat: MediaFormat? = null
         var passEx: MediaExtractor? = null
         var packets: List<AudioMixer.Packet> = emptyList()
+        val pass = passthrough && clipAudioIsAacOrAbsent(segments[0].path)
         if (withAudio) {
-            if (passthrough) {
+            if (pass) {
                 // a clip whose audio can't be opened still exports (silent) instead of aborting
                 val ex = runCatching { MediaSources.openExtractor(segments[0].path, clipLabel(0)) }
                     .onFailure { Log.w("ChameleonExport", "clip audio unavailable, exporting without it", it) }.getOrNull()
@@ -172,7 +182,7 @@ class VideoExporter(
                 if (r != null) { audioFormat = r.format; packets = r.packets; waveBars = r.bars }
             }
         }
-        val vBase = if (withAudio && !passthrough) 0.15 else 0.0
+        val vBase = if (withAudio && !pass) 0.15 else 0.0
 
         val outFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
@@ -206,9 +216,10 @@ class VideoExporter(
         var nextFreeze = 0
 
         fun drain(endOfStream: Boolean) {
+            var idle = 0  // v2.1.2: bounded EOS wait (~5 s) instead of spinning forever if the encoder never signals EOS
             while (true) {
                 val ex = encoder.dequeueOutputBuffer(info, if (endOfStream) 10_000 else 0)
-                if (ex == MediaCodec.INFO_TRY_AGAIN_LATER) { if (endOfStream) continue else break }
+                if (ex == MediaCodec.INFO_TRY_AGAIN_LATER) { if (endOfStream && ++idle < 500) continue else break }
                 if (ex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                     muxVideo = muxer.addTrack(encoder.outputFormat)
                     val af = audioFormat
@@ -313,8 +324,12 @@ class VideoExporter(
                 }
                 offsetUs += ((seg.endUs - seg.startUs) / speed).roundToLong()
             }
+            // v2.1.2: a trim outside the clip (e.g. stale trim from a deleted clip) decoded nothing: fail clearly instead of
+            // hanging on an encoder that never started / saving an empty MP4
+            if (frames == 0) throw IllegalStateException("No video frames in the selected range. Re-link the video or reset the trim, then export.")
             encoder.signalEndOfInputStream()
             drain(true)
+            if (!muxStarted) throw IllegalStateException("The video encoder produced no output on this phone")
             // audio: passthrough remux or the mixed AAC packets
             val pe = passEx
             if (pe != null && muxAudio >= 0) {
@@ -342,6 +357,7 @@ class VideoExporter(
                     muxer.writeSampleData(muxAudio, b, ai)
                 }
             }
+            muxer.stop(); muxStarted = false  // v2.1.2: a failed stop() means a corrupt MP4: report it instead of saving it
             progress(1.0)
         } finally {
             runCatching { encoder.stop() }; encoder.release()
@@ -351,7 +367,7 @@ class VideoExporter(
             post?.release()
             releaseEgl(); encSurface.release()
         }
-        Log.i("ChameleonExport", "frames=" + frames + " out=" + w + "x" + h + " segments=" + segments.size + " speed=" + speed + " audio=" + (muxAudio >= 0) + " passthrough=" + passthrough)
+        Log.i("ChameleonExport", "frames=" + frames + " out=" + w + "x" + h + " segments=" + segments.size + " speed=" + speed + " audio=" + (muxAudio >= 0) + " passthrough=" + pass)
         return mapOf("frames" to frames, "width" to w, "height" to h, "audio" to (muxAudio >= 0), "durationMs" to (totalOutUs / 1000))
     }
 
@@ -361,10 +377,16 @@ class VideoExporter(
         val attrs = intArrayOf(EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_ALPHA_SIZE, 8,
             EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT, 0x3142 /* EGL_RECORDABLE_ANDROID */, 1, EGL14.EGL_NONE)
         val cfgs = arrayOfNulls<EGLConfig>(1); val num = IntArray(1)
-        EGL14.eglChooseConfig(eglDisplay, attrs, 0, cfgs, 0, 1, num, 0)
+        if (!EGL14.eglChooseConfig(eglDisplay, attrs, 0, cfgs, 0, 1, num, 0) || num[0] <= 0 || cfgs[0] == null) {
+            // v2.1.2: some drivers expose no RGBA8888 recordable config: retry without alpha before failing clearly
+            attrs[7] = 0
+            if (!EGL14.eglChooseConfig(eglDisplay, attrs, 0, cfgs, 0, 1, num, 0) || num[0] <= 0 || cfgs[0] == null)
+                throw IllegalStateException("This phone's GPU has no recordable EGL config for video export")
+        }
         eglContext = EGL14.eglCreateContext(eglDisplay, cfgs[0], EGL14.EGL_NO_CONTEXT, intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE), 0)
         eglSurface = EGL14.eglCreateWindowSurface(eglDisplay, cfgs[0], surface, intArrayOf(EGL14.EGL_NONE), 0)
-        EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)
+        if (eglContext == EGL14.EGL_NO_CONTEXT || eglSurface == EGL14.EGL_NO_SURFACE || !EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext))
+            throw IllegalStateException("Could not start the GPU for video export (EGL error 0x" + Integer.toHexString(EGL14.eglGetError()) + ")")
     }
 
     private fun releaseEgl() {
@@ -376,15 +398,7 @@ class VideoExporter(
         eglDisplay = EGL14.EGL_NO_DISPLAY
     }
 
-    private fun compile(type: Int, src: String): Int {
-        val s = GLES20.glCreateShader(type); GLES20.glShaderSource(s, src); GLES20.glCompileShader(s); return s
-    }
-
-    private fun link(vs: String, fs: String): Int {
-        val p = GLES20.glCreateProgram()
-        GLES20.glAttachShader(p, compile(GLES20.GL_VERTEX_SHADER, vs)); GLES20.glAttachShader(p, compile(GLES20.GL_FRAGMENT_SHADER, fs))
-        GLES20.glLinkProgram(p); return p
-    }
+    private fun link(vs: String, fs: String): Int = GlUtil.link(vs, fs)
 
     private fun newTex2d(): Int {
         val t = IntArray(1); GLES20.glGenTextures(1, t, 0)
@@ -797,9 +811,10 @@ class AudioMixer(
         var written = 0L
 
         fun drain(eos: Boolean) {
+            var idle = 0  // v2.1.2: bounded EOS wait
             while (true) {
                 val ix = enc.dequeueOutputBuffer(info, if (eos) 10_000 else 0)
-                if (ix == MediaCodec.INFO_TRY_AGAIN_LATER) { if (eos) continue else return }
+                if (ix == MediaCodec.INFO_TRY_AGAIN_LATER) { if (eos && ++idle < 500) continue else return }
                 if (ix == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) { outFormat = enc.outputFormat; continue }
                 if (ix < 0) continue
                 val ob = enc.getOutputBuffer(ix)!!
@@ -905,6 +920,7 @@ class PcmStream(path: String, private val startUs: Long, private val endUs: Long
     private val dec: MediaCodec
     private var srcRate = 44100
     private var srcCh = 2
+    private var pcmFloat = false
     private var inDone = false
     private var outDone = false
     // decoded source frames (stereo float) not yet consumed by the resampler
@@ -948,18 +964,21 @@ class PcmStream(path: String, private val startUs: Long, private val endUs: Long
         if (ox == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
             val f = dec.outputFormat
             srcRate = f.getInteger(MediaFormat.KEY_SAMPLE_RATE); srcCh = f.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+            // v2.1.2: Codec2 decoders on Android 12+ may output float PCM; reading it as 16-bit gave loud noise
+            pcmFloat = f.containsKey(MediaFormat.KEY_PCM_ENCODING) && f.getInteger(MediaFormat.KEY_PCM_ENCODING) == android.media.AudioFormat.ENCODING_PCM_FLOAT
         } else if (ox >= 0) {
             if (info.size > 0) {
                 val ob = dec.getOutputBuffer(ox)!!.order(ByteOrder.LITTLE_ENDIAN)
                 ob.position(info.offset); ob.limit(info.offset + info.size)
                 val sb = ob.asShortBuffer()
-                val frames = sb.remaining() / max(1, srcCh)
-                val frameUs = 1_000_000.0 / srcRate
+                val fbuf = ob.asFloatBuffer()
+                val frames = (if (pcmFloat) fbuf.remaining() else sb.remaining()) / max(1, srcCh)
+                val frameUs = 1_000_000.0 / max(1, srcRate)
                 for (i in 0 until frames) {
                     val tUs = info.presentationTimeUs + (i * frameUs).toLong()
                     if (!loop && (tUs < startUs || tUs > endUs)) continue
-                    val l = sb.get(i * srcCh) / 32768f
-                    val r = if (srcCh > 1) sb.get(i * srcCh + 1) / 32768f else l
+                    val l = if (pcmFloat) fbuf.get(i * srcCh) else sb.get(i * srcCh) / 32768f
+                    val r = if (srcCh > 1) (if (pcmFloat) fbuf.get(i * srcCh + 1) else sb.get(i * srcCh + 1) / 32768f) else l
                     push(l, r)
                 }
             }

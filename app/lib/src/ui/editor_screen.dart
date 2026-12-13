@@ -668,6 +668,8 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
         background: kind == DesignKind.video ? (preset, ratios) => _enqueueBackground(ss, preset, ratios) : null,
         slides: widget.state.carouselFor(ss.document['id'] as String) == null ? null : _exportSlides,
         slideCount: widget.state.carouselFor(ss.document['id'] as String)?.slides.length ?? 0,
+        clipMissing: kind == DesignKind.video ? () => _clipMissing(ss) : null,
+        relink: kind == DesignKind.video ? _relinkVideo : null,
       ));
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -834,8 +836,15 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
                 ),
               if (kind == DesignKind.photoGraphic && bg['assetId'] == null)
                 Center(child: FilledButton.tonalIcon(onPressed: _pickMedia, icon: const Icon(Icons.add_photo_alternate_outlined), label: const Text('Choose photo'))),
-              if (isVideo && v == null)
+              if (isVideo && v == null && !_clipMissing(ss))
                 Center(child: FilledButton.tonalIcon(onPressed: _pickMedia, icon: const Icon(Icons.video_library_outlined), label: const Text('Choose video'))),
+              if (isVideo && _clipMissing(ss))
+                Positioned(
+                  top: 10,
+                  left: 0,
+                  right: 0,
+                  child: Center(child: MissingClipPill(onTap: _relinkVideo)),
+                ),
             ]),
           ),
           ),
@@ -1322,14 +1331,15 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     }
   }
 
-  Future<void> _pickMedia({Map<String, dynamic>? preset}) async {
+  Future<bool> _pickMedia({Map<String, dynamic>? preset}) async {
     final ss = s;
-    if (ss == null) return;
+    if (ss == null) return false;
+    var relinked = false;
     final kind = DesignKind.fromId(ss.document['kind'] as String);
     try {
       if (kind == DesignKind.photoGraphic) {
         final r = preset ?? await MediaService.pickImage();
-        if (r == null || !mounted || !identical(s, ss)) return;
+        if (r == null || !mounted || !identical(s, ss)) return false;
         final path = r['path'] as String;
         final id = 'ast_${DateTime.now().millisecondsSinceEpoch}';
         widget.state.engine.registerAsset(id, '${r['contentType'] ?? 'image/jpeg'}', path);
@@ -1339,24 +1349,42 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
         _changed();
       } else if (kind == DesignKind.video) {
         final r = preset ?? await MediaService.pickVideo();
-        if (r == null || !mounted || !identical(s, ss)) return;
+        if (r == null || !mounted || !identical(s, ss)) return false;
         final poster = r['poster'] as String;
         final path = r['path'] as String;
         final id = 'ast_${DateTime.now().millisecondsSinceEpoch}';
         widget.state.engine.registerAsset(id, 'video/mp4', path);
         widget.state.engine.setPref('poster:${ss.document['id']}', poster);
         widget.state.engine.setPref('clip:${ss.document['id']}', path);
+        // v2.1.2: a new / re-linked clip resets the trim and drops stale multi-clip segments (they could still
+        // point at a clip deleted by an uninstall, so export kept failing even after re-picking the video).
         ss.beginGroup();
-        ss.set('/video/sourceDuration', (r['duration'] as num?)?.toDouble() ?? 0);
-        ss.set('/video/trimEnd', 0);
+        applyClipReplacement(ss.set, (r['duration'] as num?)?.toDouble() ?? 0);
         ss.endGroup();
+        _seg = 0;
+        _loadedPath = null;
         await _openClip(ss, path);
+        relinked = true;
       } else {
         _flash('Text cards are transparent PNGs, ready to drop on any photo or video.');
       }
     } on Object catch (e) {
       _flash('Could not open media: $e');
     }
+    if (mounted) setState(() {});
+    return relinked;
+  }
+
+  /// v2.1.2: true when this video project's main clip is set but its file is gone (deleted / app reinstalled).
+  bool _clipMissing(EditorSession ss) {
+    if (ss.document['kind'] != 'video') return false;
+    return clipNeedsRelink(widget.state.engine.getPref('clip:${ss.document['id']}'), _readableFile);
+  }
+
+  Future<bool> _relinkVideo() async {
+    final ok = await _pickMedia();
+    if (ok) _flash('Video re-linked · ready to export');
+    return ok;
   }
 
   /// Hardware MP4 export: the C++ core renders the caption + frame chrome once (transparent where the
@@ -1678,7 +1706,7 @@ Map<String, Object?> _checkedExportArgs(Map<String, Object?> args) {
 Future<Map<String, Object?>> phase3ExportArgs(EditorSession c, String clip, double trimStart, double trimEnd) async {
   final v = (c.document['video'] as Map?)?.cast<String, dynamic>() ?? <String, dynamic>{};
   final speed = snapSpeed(v['playbackSpeed']);
-  var segs = segmentsOf(v, clip);
+  var segs = exportSegments(v, clip, trimStart, trimEnd, _readableFile);
   if (segs.isEmpty) segs = [VideoSegment(clip, (trimStart * 1000).round(), (trimEnd * 1000).round())];
   segs = capSegments(segs, (timelineCapSeconds(speed) * 1000).round());
   final mix = AudioMix.of(v);

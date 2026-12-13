@@ -201,11 +201,30 @@ class PostFx(private val w: Int, private val h: Int) {
 }
 
 object GlUtil {
-    fun compile(type: Int, src: String): Int { val s = GLES20.glCreateShader(type); GLES20.glShaderSource(s, src); GLES20.glCompileShader(s); return s }
+    /** v2.1.2: compile / link errors are logged and thrown (they used to export a silent black video). */
+    fun compile(type: Int, src: String): Int {
+        val s = GLES20.glCreateShader(type); GLES20.glShaderSource(s, src); GLES20.glCompileShader(s)
+        val ok = IntArray(1); GLES20.glGetShaderiv(s, GLES20.GL_COMPILE_STATUS, ok, 0)
+        if (ok[0] == 0) {
+            val log = GLES20.glGetShaderInfoLog(s); GLES20.glDeleteShader(s)
+            android.util.Log.e("ChameleonExport", "shader compile failed: " + log + "\n" + src)
+            throw IllegalStateException("GPU shader failed to compile: " + log.trim().take(160))
+        }
+        return s
+    }
     fun link(vs: String, fs: String): Int {
         val p = GLES20.glCreateProgram()
-        GLES20.glAttachShader(p, compile(GLES20.GL_VERTEX_SHADER, vs)); GLES20.glAttachShader(p, compile(GLES20.GL_FRAGMENT_SHADER, fs))
-        GLES20.glLinkProgram(p); return p
+        val a = compile(GLES20.GL_VERTEX_SHADER, vs); val b = compile(GLES20.GL_FRAGMENT_SHADER, fs)
+        GLES20.glAttachShader(p, a); GLES20.glAttachShader(p, b)
+        GLES20.glLinkProgram(p)
+        GLES20.glDeleteShader(a); GLES20.glDeleteShader(b)
+        val ok = IntArray(1); GLES20.glGetProgramiv(p, GLES20.GL_LINK_STATUS, ok, 0)
+        if (ok[0] == 0) {
+            val log = GLES20.glGetProgramInfoLog(p); GLES20.glDeleteProgram(p)
+            android.util.Log.e("ChameleonExport", "program link failed: " + log)
+            throw IllegalStateException("GPU shader failed to link: " + log.trim().take(160))
+        }
+        return p
     }
     fun fb(vararg v: Float): FloatBuffer = ByteBuffer.allocateDirect(v.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().apply { put(v); position(0) }
     fun drawQuad(prog: Int, pos: FloatBuffer, uv: FloatBuffer) {
@@ -292,9 +311,10 @@ class PhotoVideoExporter(
         var waveTex = 0; var waveBmp: Bitmap? = null
         val info = MediaCodec.BufferInfo()
         fun drain(eos: Boolean) {
+            var idle = 0  // v2.1.2: bounded EOS wait (~5 s) instead of spinning forever if the encoder never signals EOS
             while (true) {
                 val ix = encoder.dequeueOutputBuffer(info, if (eos) 10_000 else 0)
-                if (ix == MediaCodec.INFO_TRY_AGAIN_LATER) { if (eos) continue else break }
+                if (ix == MediaCodec.INFO_TRY_AGAIN_LATER) { if (eos && ++idle < 500) continue else break }
                 if (ix == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                     muxVideo = muxer.addTrack(encoder.outputFormat)
                     audioFormat?.let { muxAudio = muxer.addTrack(it) }
@@ -392,6 +412,8 @@ class PhotoVideoExporter(
                 val ai = MediaCodec.BufferInfo()
                 for (p in packets) { if (p.ptsUs > totalUs) break; ai.set(0, p.data.size, p.ptsUs, p.flags); muxer.writeSampleData(muxAudio, ByteBuffer.wrap(p.data), ai) }
             }
+            if (!started) throw IllegalStateException("The video encoder produced no frames on this phone")
+            muxer.stop(); started = false  // v2.1.2: a failed stop() is a corrupt MP4: report it instead of saving it
             progress(1.0)
         } finally {
             runCatching { encoder.stop() }; encoder.release()
@@ -408,10 +430,16 @@ class PhotoVideoExporter(
         val attrs = intArrayOf(EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_ALPHA_SIZE, 8,
             EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT, 0x3142, 1, EGL14.EGL_NONE)
         val cfgs = arrayOfNulls<EGLConfig>(1); val num = IntArray(1)
-        EGL14.eglChooseConfig(eglDisplay, attrs, 0, cfgs, 0, 1, num, 0)
+        if (!EGL14.eglChooseConfig(eglDisplay, attrs, 0, cfgs, 0, 1, num, 0) || num[0] <= 0 || cfgs[0] == null) {
+            // v2.1.2: some drivers expose no RGBA8888 recordable config: retry without alpha before failing clearly
+            attrs[7] = 0
+            if (!EGL14.eglChooseConfig(eglDisplay, attrs, 0, cfgs, 0, 1, num, 0) || num[0] <= 0 || cfgs[0] == null)
+                throw IllegalStateException("This phone's GPU has no recordable EGL config for video export")
+        }
         eglContext = EGL14.eglCreateContext(eglDisplay, cfgs[0], EGL14.EGL_NO_CONTEXT, intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE), 0)
         eglSurface = EGL14.eglCreateWindowSurface(eglDisplay, cfgs[0], surface, intArrayOf(EGL14.EGL_NONE), 0)
-        EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)
+        if (eglContext == EGL14.EGL_NO_CONTEXT || eglSurface == EGL14.EGL_NO_SURFACE || !EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext))
+            throw IllegalStateException("Could not start the GPU for video export (EGL error 0x" + Integer.toHexString(EGL14.eglGetError()) + ")")
     }
 
     private fun releaseEgl() {

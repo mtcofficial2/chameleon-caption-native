@@ -386,3 +386,51 @@ Map<String, Object?> sanitizeExportAudio(Map<String, Object?> args, bool Functio
   }
   return out;
 }
+
+
+// ---------------------------------------------------------------- v2.1.2 clip replacement / re-link
+/// JSON-pointer edits applied when the project's main video is picked, replaced or re-linked: the new clip's
+/// duration, a full-length trim and NO stale multi-clip segments (they may still point at a clip that was
+/// deleted by an uninstall, which kept export failing even after re-picking the video).
+List<(String, Object)> clipReplacementEdits(double durationSec) => [
+      ('/video/sourceDuration', durationSec.isFinite && durationSec > 0 ? durationSec : 0),
+      ('/video/trimStart', 0),
+      ('/video/trimEnd', 0),
+      ('/video/segments', const <Object>[]),
+    ];
+
+/// Applies [clipReplacementEdits] through [set] (EditorSession.set). Returns false when any edit was rejected.
+bool applyClipReplacement(bool Function(String pointer, Object? value) set, double durationSec) {
+  var ok = true;
+  for (final (p, v) in clipReplacementEdits(durationSec)) {
+    ok = set(p, v) && ok;
+  }
+  return ok;
+}
+
+/// True when a video project's main clip is set but no longer readable on this phone (needs a re-link).
+bool clipNeedsRelink(Object? clip, bool Function(String path) readable) {
+  if (!hasMediaPath(clip)) return false;
+  final p = '$clip'.trim();
+  if (p.startsWith('content://')) return false;
+  return !readable(p);
+}
+
+/// Segments to export. Explicit segments win, except when EVERY segment points at a missing file while the
+/// project's main [clip] IS readable (stale paths left over from a deleted clip): then the main clip is exported
+/// with the project's own trim (clamped to its duration) instead of failing.
+List<VideoSegment> exportSegments(Map<String, dynamic> video, String clip, double trimStart, double trimEnd, bool Function(String path) readable) {
+  bool ok(String p) => hasMediaPath(p) && (p.startsWith('content://') || readable(p));
+  final explicit = [for (final s in (video['segments'] as List?) ?? const []) VideoSegment.fromJson(s)].whereType<VideoSegment>().toList();
+  if (explicit.isNotEmpty && !(explicit.every((s) => !ok(s.path)) && ok(clip))) return explicit;
+  final single = Map<String, dynamic>.from(video)..remove('segments');
+  final dur = ((single['sourceDuration'] as num?) ?? 0).toDouble();
+  final a = ((single['trimStart'] as num?) ?? 0).toDouble();
+  if (dur > 0 && a >= dur) single['trimStart'] = 0;
+  final b = ((single['trimEnd'] as num?) ?? 0).toDouble();
+  if (dur > 0 && b > dur) single['trimEnd'] = dur;
+  final fromDoc = segmentsOf(single, clip);
+  if (fromDoc.isNotEmpty) return fromDoc;
+  final s = (trimStart * 1000).round(), e = (trimEnd * 1000).round();
+  return e > s ? [VideoSegment(clip, s, e)] : const [];
+}

@@ -16,7 +16,11 @@ class ExportOutcome {
 
 /// What the Export & Share sheet can ask the editor to do.
 class ExportActions {
-  const ExportActions({required this.single, required this.batch, this.cover, this.background, this.slides, this.slideCount = 0});
+  const ExportActions({required this.single, required this.batch, this.cover, this.background, this.slides, this.slideCount = 0, this.clipMissing, this.relink});
+  /// v2.1.2: true when the video project's clip file is gone from this phone (needs a re-link before export).
+  final bool Function()? clipMissing;
+  /// v2.1.2: opens the video picker, replaces the clip and clears stale segments. Returns true on success.
+  final Future<bool> Function()? relink;
   /// Carousel: exports every slide as numbered PNGs (slide_01.png, ...).
   final Future<List<ExportOutcome>> Function(void Function(String) status)? slides;
   final int slideCount;
@@ -102,6 +106,26 @@ class _ExportSheetState extends State<_ExportSheet> {
       _run(() => a.batch(_mp4, _chosen, _ratios.toList(), (s) { if (mounted) setState(() => _status = s); }));
     } else {
       _run(() async => [await a.single(_mp4, _chosen)]);
+    }
+  }
+
+  bool get _missing => _isVideo && (widget.actions.clipMissing?.call() ?? false);
+  bool get _errorIsMissingClip {
+    final e = _error;
+    return e != null && (e.contains('no longer on this phone') || e.contains('has no file') || e.contains('Choose a video first') || e.contains('instantiate extractor'));
+  }
+
+  Future<void> _relink() async {
+    final r = widget.actions.relink;
+    if (r == null || _busy) return;
+    final ok = await r();
+    if (!mounted) return;
+    setState(() {
+      if (ok) _error = null;
+    });
+    if (ok) {
+      widget.onChanged();
+      proToast(context, 'Video re-linked · tap Export & Save');
     }
   }
 
@@ -243,7 +267,20 @@ class _ExportSheetState extends State<_ExportSheet> {
                       : const LinearProgressIndicator(minHeight: 4),
                 ]),
               ),
-            if (_error != null) Padding(padding: const EdgeInsets.fromLTRB(20, 4, 20, 4), child: Text(_error!, style: Pro.caption.copyWith(color: Pro.red))),
+            if (_error != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 4, 20, 4),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(_error!, style: Pro.caption.copyWith(color: Pro.red)),
+                  if (_errorIsMissingClip && widget.actions.relink != null && !_missing)
+                    TextButton.icon(
+                      key: const ValueKey('export-relink-error'),
+                      onPressed: _busy ? null : _relink,
+                      icon: const Icon(Icons.link_rounded, size: 18),
+                      label: const Text('Re-link video'),
+                    ),
+                ]),
+              ),
             for (final d in _done)
               Padding(
                 padding: const EdgeInsets.fromLTRB(20, 4, 20, 4),
@@ -259,6 +296,10 @@ class _ExportSheetState extends State<_ExportSheet> {
           padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
           decoration: const BoxDecoration(border: Border(top: Pro.hairline)),
           child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            if (_missing && widget.actions.relink != null) ...[
+              MissingClipNotice(onRelink: _busy ? null : _relink),
+              const SizedBox(height: 10),
+            ],
             if (_busy && _mp4)
               Row(children: [
                 Expanded(child: OutlinedButton(key: const ValueKey('export-cancel'), onPressed: MediaService.cancelExport, child: const Text('Cancel'))),
@@ -312,6 +353,63 @@ class _ExportSheetState extends State<_ExportSheet> {
           ]),
         ),
       ]),
+    );
+  }
+}
+
+
+/// v2.1.2: amber notice shown above Export & Save when the project's video file is gone from this phone.
+class MissingClipNotice extends StatelessWidget {
+  const MissingClipNotice({super.key, required this.onRelink});
+  final VoidCallback? onRelink;
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      key: const ValueKey('export-missing-clip'),
+      padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+      decoration: BoxDecoration(
+        color: const Color(0x26FFB020),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: const Color(0xFFFFB020)),
+      ),
+      child: Row(children: [
+        const Icon(Icons.warning_amber_rounded, color: Color(0xFFFFB020), size: 20),
+        const SizedBox(width: 8),
+        Expanded(child: Text('This project\'s video file is no longer on this phone. Re-link it to export.', style: Pro.caption)),
+        const SizedBox(width: 6),
+        FilledButton.tonalIcon(
+          key: const ValueKey('export-relink'),
+          onPressed: onRelink,
+          icon: const Icon(Icons.link_rounded, size: 18),
+          label: const Text('Re-link video'),
+        ),
+      ]),
+    );
+  }
+}
+
+/// v2.1.2: non-intrusive pill on the editor canvas when a video project's clip file is missing.
+class MissingClipPill extends StatelessWidget {
+  const MissingClipPill({super.key, required this.onTap});
+  final VoidCallback onTap;
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      key: const ValueKey('editor-missing-clip'),
+      color: const Color(0xE6B45309),
+      shape: const StadiumBorder(),
+      child: InkWell(
+        customBorder: const StadiumBorder(),
+        onTap: onTap,
+        child: const Padding(
+          padding: EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            Icon(Icons.link_off_rounded, color: Colors.white, size: 16),
+            SizedBox(width: 6),
+            Text('Video file missing · Re-link', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 13)),
+          ]),
+        ),
+      ),
     );
   }
 }
