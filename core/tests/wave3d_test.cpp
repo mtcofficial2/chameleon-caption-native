@@ -8,7 +8,7 @@
 #include "test_util.hpp"
 using namespace cc;
 
-// v2.2.3 Wave 3D: tweet frame alone in the headliner (no white card / padding), branded intro / outro stingers.
+// v2.2.3/v2.2.4 Wave 3D: the tweet frame is the headline (no white card / padding around it, publisher kept), branded intro / outro stingers.
 namespace {
 std::vector<uint8_t> slurp(const std::string& p) { std::ifstream f(p, std::ios::binary); return {std::istreambuf_iterator<char>(f), {}}; }
 class Wave3D : public ::testing::Test {
@@ -44,42 +44,71 @@ class Wave3D : public ::testing::Test {
 };
 }  // namespace
 
-TEST_F(Wave3D, TweetOnlyHeadlinerHasNoPaddingBandsOrCredit) {
-  Json d = photoDoc("", true);
-  EXPECT_TRUE(quoteFrameOnly(d));
-  Layout L = computeLayout(d, defaultShaper());
-  EXPECT_TRUE(L.frameOnly);
-  int inside = 0;
-  for (auto& b : L.blocks) if (b.insideCard) { ++inside; EXPECT_EQ(b.role, "headline"); }
-  EXPECT_EQ(inside, 1);  // no masthead / footer bands, no credit row
-  const auto* h = headline(L); ASSERT_TRUE(h);
-  EXPECT_EQ(h->fill, "transparent");
-  EXPECT_NEAR(h->quoteX, 0, 0.5); EXPECT_NEAR(h->quoteY, 0, 0.5);
-  EXPECT_NEAR(h->quoteW, h->w, 1.0);
-  EXPECT_NEAR(h->h, h->quoteH, 0.5);
-  EXPECT_NEAR(L.cardH, h->quoteH, 0.5);
-  EXPECT_TRUE(layoutToJson(L)["blocks"][0].value("frameOnly", false));
+static const BlockLayout* role(const Layout& L, const char* r) { for (auto& b : L.blocks) if (b.role == r) return &b; return nullptr; }
+
+// v2.2.4: the tweet frame is the headline. It fills the headline block edge to edge, and the publisher elements (masthead band,
+// credit row, footer band) stay exactly where a normal headline card puts them.
+TEST_F(Wave3D, TweetFrameTakesTheHeadlineSlotAndKeepsPublisherElements) {
+  Json tw = photoDoc("", true);
+  EXPECT_TRUE(quoteFrameOnly(tw));
+  Layout T = computeLayout(tw, defaultShaper());
+  EXPECT_TRUE(T.frameOnly);
+  Layout N = computeLayout(photoDoc("Rains return to Kampala", false), defaultShaper());
+  const auto *th = headline(T), *nh = headline(N);
+  ASSERT_TRUE(th); ASSERT_TRUE(nh);
+  for (const char* r : {"masthead", "credit", "footer"}) {
+    const auto *tb = role(T, r), *nb = role(N, r);
+    ASSERT_TRUE(tb) << r << " missing on the tweet-only card";
+    ASSERT_TRUE(nb) << r;
+    EXPECT_EQ(tb->fill, nb->fill) << r;
+    if (std::string(r) != "credit") EXPECT_NEAR(tb->h, nb->h, 0.5) << r;  // the credit row keeps the quote card's own spacing
+    EXPECT_NEAR(tb->x, nb->x, 0.5) << r;
+    EXPECT_EQ(tb->lines.size(), nb->lines.size()) << r;
+  }
+  // order: masthead, headline (= tweet frame), credit, footer
+  std::vector<std::string> order; for (auto& b : T.blocks) if (b.insideCard) order.push_back(b.role);
+  EXPECT_EQ(order, (std::vector<std::string>{"masthead", "headline", "credit", "footer"}));
+  const auto* mast = role(T, "masthead"); const auto* cr = role(T, "credit");
+  // the frame fills the headline slot: full card width, flush under the masthead and flush above the credit row
+  EXPECT_EQ(th->fill, "transparent");
+  EXPECT_NEAR(th->x + th->quoteX, T.cardX, 0.5);
+  EXPECT_NEAR(th->quoteW, T.cardW, 1.0);
+  EXPECT_NEAR(th->quoteY, 0, 0.5);
+  EXPECT_NEAR(th->h, th->quoteH, 0.5);
+  EXPECT_NEAR(th->y, mast->y + mast->h, 0.5);
+  EXPECT_NEAR(cr->y, th->y + th->quoteH, 0.5);
+  EXPECT_TRUE(layoutToJson(T)["blocks"][1].value("frameOnly", false));
 }
 
-TEST_F(Wave3D, TweetOnlyRenderHasZeroWhiteAroundTheFrame) {
+TEST_F(Wave3D, TweetOnlyRenderKeepsPublisherPixelsAndHasZeroWhiteAroundTheFrame) {
   Json d = photoDoc("", true);
   Renderer r(2);
   r.setAsset("ast_tweet", tweetPng()); r.setAsset("ast_bg", greenPng());
   Bitmap b; r.renderFull(d, "2026-12-13", 1.0f, b);
   Layout L = computeLayout(d, defaultShaper());
   const auto* h = headline(L); ASSERT_TRUE(h);
+  const auto* mast = role(L, "masthead"); const auto* foot = role(L, "footer");
+  ASSERT_TRUE(mast); ASSERT_TRUE(foot);
   int x0 = static_cast<int>(h->x + h->quoteX), y0 = static_cast<int>(h->y + h->quoteY), x1 = x0 + static_cast<int>(h->quoteW), y1 = y0 + static_cast<int>(h->quoteH);
   auto px = [&](int x, int y) { return b.row(std::clamp(y, 0, b.h - 1)) + std::clamp(x, 0, b.w - 1) * 4; };
-  // a ring 3..40 px outside the frame: never the white card, only the green photo
-  int white = 0, checked = 0;
-  for (int k = 3; k <= 40; k += 4) {
-    for (int x = x0; x < x1; x += 7) { white += whiteish(px(x, y0 - k)); white += whiteish(px(x, y1 + k)); checked += 2; }
-    for (int y = y0; y < y1; y += 7) { white += whiteish(px(x0 - k, y)) + whiteish(px(x1 + k, y)); checked += 2; }
+  auto isBlue = [&](const uint8_t* p) { return p[2] > 120 && p[0] < 80 && p[1] < 120; };
+  // publisher masthead band right above the frame, footer band below the credit row
+  EXPECT_TRUE(isBlue(px(x0 + 6, static_cast<int>(mast->y + mast->h / 2)))) << "masthead band";
+  EXPECT_TRUE(isBlue(px(x0 + 6, static_cast<int>(foot->y + foot->h / 2)))) << "footer band";
+  // just above the frame (inside the masthead) and just below it (credit row): no white padding strip, no photo gap
+  for (int k = 1; k <= 3; ++k) {
+    EXPECT_TRUE(isBlue(px((x0 + x1) / 2, y0 - k))) << "above " << k;
   }
-  EXPECT_GT(checked, 100);
+  const auto* cr = role(L, "credit"); ASSERT_TRUE(cr);
+  int creditInk = 0;
+  for (int y = static_cast<int>(cr->y); y < static_cast<int>(cr->y + cr->h); ++y)
+    for (int x = x0; x < x1; ++x) { const uint8_t* p = px(x, y); creditInk += p[0] < 120 && p[1] < 120 && p[2] < 120; }
+  EXPECT_GT(creditInk, 20) << "credit row text";
+  // beside the frame (outside the card): only the photo, never white card fill
+  int white = 0;
+  for (int k = 3; k <= 30; k += 3)
+    for (int y = y0; y < y1; y += 5) { white += whiteish(px(x0 - k, y)) + whiteish(px(x1 + k, y)); }
   EXPECT_EQ(white, 0);
-  const uint8_t* above = px((x0 + x1) / 2, y0 - 12);
-  EXPECT_GT(above[1], 140); EXPECT_LT(above[0], 60);  // green photo right above the frame
   const uint8_t* in = px((x0 + x1) / 2, (y0 + y1) / 2);
   EXPECT_LT(in[0], 30);  // the tweet itself
 }

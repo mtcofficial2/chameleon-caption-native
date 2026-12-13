@@ -872,7 +872,7 @@ void Renderer::drawOverlay(Bitmap& out, const Json& doc, const std::string& toda
   if (doc.contains("video") && (layers & kLayerChromeUnder)) drawChrome(*bmp, doc, today, sh, logo.get(), 0);
   if (layers & kLayerCard) {  // everything that moves with the caption: shadow, card fills, quote, text
     const Json& sh_ = doc["overlay"]["shadow"];
-    if (sh_.is_object() && !L.frameOnly && (!styled || style == "pullQuote" || style == "minimal")) {
+    if (sh_.is_object() && (!styled || style == "pullQuote" || style == "minimal")) {
       RGBA c = parseColor(sh_["color"]);
       float blur = sh_["blur"].get<float>() * scale;
       fillRoundRect(*bmp, L.cardX * scale, (L.cardY + sh_["offsetY"].get<float>()) * scale, L.cardW * scale, L.cardH * scale, L.radius * scale, c, std::max(0.75f, blur / 2));
@@ -901,7 +901,7 @@ void Renderer::drawOverlay(Bitmap& out, const Json& doc, const std::string& toda
         drawQuoteImage(*bmp, *img, (b.x + b.quoteX) * scale, (b.y + b.quoteY) * scale, b.quoteW * scale, b.quoteH * scale, b.quoteRadius * scale, hair, std::max(1.f, scale));
       }
     }
-    if (styled && style == "pullQuote" && !L.frameOnly) {  // thin accent rules + oversized quotation mark
+    if (styled && style == "pullQuote") {  // thin accent rules + oversized quotation mark
       float t = std::max(2.f, L.frameW * 0.004f) * scale, rw = L.cardW * 0.6f * scale, rx = (L.cardX + L.cardW * 0.2f) * scale;
       float inset = std::round(L.cardW * 0.035f) * scale;
       fillRect(*bmp, rx, L.cardY * scale + inset, rw, t, accent);
@@ -936,7 +936,7 @@ void Renderer::drawOverlay(Bitmap& out, const Json& doc, const std::string& toda
           float pad = b.fontSize * 0.45f;
           fillRoundRect(*bmp, (b.x + b.padX - pad) * scale, (b.y + b.padTop * 0.5f) * scale, (maxW + 2 * pad) * scale, (b.h - b.padTop * 0.5f - b.padTop * 0.3f) * scale, b.fontSize * 0.3f * scale, accent);
         }
-        if (style == "fullBleed" && b.role == "headline" && !L.frameOnly)
+        if (style == "fullBleed" && b.role == "headline")
           fillRect(*bmp, (b.x + b.padX * 0.35f) * scale, (b.y + b.padTop * 0.6f) * scale, std::max(6.f, L.frameW * 0.009f) * scale, (b.h - b.padTop * 0.9f) * scale, accent);
         if (style == "splitScreen" && b.role == "masthead") {
           fillRect(*bmp, (b.x + b.padX) * scale, (b.y + b.h - 1) * scale, (b.w - 2 * b.padX) * scale, std::max(1.f, 2 * scale), {1, 1, 1, 0.25f});
@@ -945,7 +945,7 @@ void Renderer::drawOverlay(Bitmap& out, const Json& doc, const std::string& toda
           drawRun(*bmp, sh, date, "figtree", 700, ds, 0.06f, (b.x + b.w - b.padX) * scale - dw, (b.y + b.padTop) * scale + sh.ascent(b.family, b.weight, b.fontSize * scale) * 0.92f, {1, 1, 1, 0.75f});
           b.align = "left";
         }
-        if (style == "magazine" && b.role == "headline" && !L.frameOnly) {
+        if (style == "magazine" && b.role == "headline") {
           BlockLayout shadow = b; shadow.color = "rgba(0,0,0,0.55)";
           float d = std::max(2.f, b.fontSize * 0.06f); shadow.x += d * 0.5f; shadow.y += d;
           drawText(*bmp, sh, shadow, scale);

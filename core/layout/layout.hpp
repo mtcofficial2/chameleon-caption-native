@@ -24,7 +24,7 @@ struct BlockLayout {
 struct Layout {
   float frameW = 0, frameH = 0, cardX = 0, cardY = 0, cardW = 0, cardH = 0, radius = 0;
   bool quote = false;  // a quote screenshot sits inside the headline block
-  // v2.2.3: the quote / tweet frame is the whole headliner (no headline text): no card fill, padding, bands or shadow behind it.
+  // v2.2.4: the quote / tweet frame is the headline (no headline text): it fills the headline slot; bands + credit stay.
   bool frameOnly = false;
   // Where the card's top-left may go when dragged (frame units); the same clamp computeLayout applies.
   float minCardX = 0, maxCardX = 0, minCardY = 0, maxCardY = 0;

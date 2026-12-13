@@ -205,6 +205,8 @@ Layout computeLayout(const Json& doc, TextShaper& shaper) {
   L.frameOnly = frameOnly;
   const std::string style = cardStyle(doc);
   const std::string credit = creditLine(doc);  // v2.1 source credit row (inside the card, right under the headline)
+  std::string headFill = "#ffffff";
+  for (auto& b : doc["blocks"]) if (b["role"] == "headline" && b["fill"].is_string()) headFill = b["fill"].get<std::string>();
   auto build = [&](float t) -> float {
   float y = 0;
   outsideH = 0;
@@ -213,7 +215,6 @@ Layout computeLayout(const Json& doc, TextShaper& shaper) {
     std::string role = b["role"];
     if (role == "footer" && !showFooter) continue;
     if (style == "magazine" && (role == "masthead" || role == "footer")) continue;  // drawn in the masthead bar / social strip
-    if (frameOnly && (role == "masthead" || role == "footer")) continue;  // v2.2.3: the tweet frame alone is the headliner
     BlockLayout bl;
     bl.id = b["id"]; bl.role = role; bl.align = b["align"]; bl.color = b["color"]; bl.fill = b["fill"];
     const Json& f = b["font"];
@@ -280,14 +281,17 @@ Layout computeLayout(const Json& doc, TextShaper& shaper) {
       bl.quoteW = qW; bl.quoteH = qH;
       bl.quoteX = bl.padX + std::round((avail - qW) / 2);
       bl.quoteRadius = std::round(L.frameW * 0.015f * sizeK);
-      if (frameOnly) {  // v2.2.3: no padding, no fill: the frame spans the card width and IS the block
+      if (frameOnly) {
+        // v2.2.4: the tweet frame IS the headline: it fills the headline text slot (inner width between the card's text insets,
+        // same top as the headline text), with no white fill or padding of its own around it. Publisher bands + credit stay.
         qW = std::round(bl.w * quoteScale * (0.72f + 0.28f * t)); qH = std::round(qW / quoteAspect);
         if (frameHc > 0) { float maxH = std::round(frameHc * 0.42f * sizeK); if (qH > maxH) { qH = maxH; qW = std::round(qH * quoteAspect); } }
         bl.quoteW = qW; bl.quoteH = qH;
         bl.quoteX = std::round((bl.w - qW) / 2);
-        bl.fill = "transparent";
+        bl.fill = "transparent";  // no white behind the frame (sides when the frame is scaled down, rounded corners)
         if (bl.hasPill) { bl.pillY = 0; bl.pillX = bl.align == "center" ? std::round((bl.w - bl.pillW) / 2) : bl.align == "right" ? bl.w - bl.pillW : 0.f; }
-        bl.padTop = pillBlock; bl.quoteY = pillBlock; bl.h = pillBlock + qH;
+        bl.quoteY = pillBlock;
+        bl.h = pillBlock + qH;
       }
       else if (lines.empty()) { bl.pillY = pad; bl.padTop = pad + pillBlock; bl.quoteY = pad + pillBlock; bl.h = pad + pillBlock + qH + pad; }
       else {
@@ -298,10 +302,10 @@ Layout computeLayout(const Json& doc, TextShaper& shaper) {
     }
     bl.lines = std::move(lines);
     BlockLayout cr;
-    const bool withCredit = role == "headline" && !credit.empty() && !frameOnly;
+    const bool withCredit = role == "headline" && !credit.empty();
     if (withCredit) {  // small bold single/double line, same fill + inset as the headline, ellipsized so it never spills
       if (!q) { float tighten = std::round(size * 0.22f); bl.h -= tighten; }
-      cr.id = "credit"; cr.role = "credit"; cr.align = style == "pullQuote" ? "center" : bl.align; cr.color = bl.color; cr.fill = bl.fill;
+      cr.id = "credit"; cr.role = "credit"; cr.align = style == "pullQuote" ? "center" : bl.align; cr.color = bl.color; cr.fill = frameOnly ? headFill : bl.fill;
       cr.family = "figtree"; cr.weight = 700; cr.tracking = 0.02f; cr.insideCard = true;
       cr.w = bl.w; cr.padX = bl.padX;
       float cs = std::round(std::clamp(size * 0.36f, 12.f * sizeK, 30.f * sizeK));
@@ -311,7 +315,7 @@ Layout computeLayout(const Json& doc, TextShaper& shaper) {
       cr.padTop = q ? std::round(cs * 0.2f) : 0;
       float padBot = std::round(cs * 0.95f) + (style == "pullQuote" ? std::round(insetU * sizeK * 0.9f) : 0.f);
       cr.h = cr.padTop + cr.lineHeight * static_cast<float>(cr.lines.size()) + padBot;
-      if (q) { bl.h -= std::round(bl.padX * 0.5f); }
+      if (q && !frameOnly) { bl.h -= std::round(bl.padX * 0.5f); }
     }
     if (bl.insideCard) {
       bl.y = y; y += bl.h; L.blocks.push_back(std::move(bl));
