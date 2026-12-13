@@ -132,6 +132,19 @@ class MainActivity : FlutterActivity() {
 
     /** Cover frame: the exact frame at [seconds] (OPTION_CLOSEST, full resolution) fitted like the export,
      *  with the C++ caption/chrome overlay PNG composited on top, saved as a lossless PNG. */
+    /** v2.2.1 Wave 3B: the photo rotated / mirrored by the project's bgTransform as a lossless PNG in the cache (or the photo itself). */
+    private fun bgTransformedPhoto(photo: String, a: Map<*, *>): String {
+        val rot = ((a["bgRotation"] as Number?) ?: 0).toInt(); val fh = a["bgFlipH"] == true; val fv = a["bgFlipV"] == true
+        if (rot % 360 == 0 && !fh && !fv) return photo
+        val src = BitmapFactory.decodeFile(photo) ?: return photo
+        val t = bgTransformBitmap(src, rot, fh, fv)
+        val f = File(cacheDir, stamp("bgxf", ".png"))
+        FileOutputStream(f).use { t.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        if (t !== src) t.recycle()
+        src.recycle()
+        return f.absolutePath
+    }
+
     private fun coverFrame(a: Map<*, *>): String {
         val path = a["path"] as String
         val seconds = (a["seconds"] as Number).toDouble()
@@ -140,7 +153,7 @@ class MainActivity : FlutterActivity() {
         val frame = try {
             MediaSources.attach(mmr, path, "video clip")
             mmr.getFrameAtTime((seconds * 1_000_000).toLong(), MediaMetadataRetriever.OPTION_CLOSEST) ?: throw IllegalStateException("No frame at that time")
-        } finally { mmr.release() }
+        } finally { mmr.release() }.let { bgTransformBitmap(it, ((a["bgRotation"] as Number?) ?: 0).toInt(), a["bgFlipH"] == true, a["bgFlipV"] == true) }
         val out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
         val c = Canvas(out)
         c.drawColor(android.graphics.Color.BLACK)
@@ -336,6 +349,7 @@ class MainActivity : FlutterActivity() {
                                     autoDuck = a["autoDuck"] == true, duckDb = d("duckDb", -12.0).coerceIn(-24.0, 0.0),
                                     audioCleanup = a["audioCleanup"] == true,
                                     waveform = WaveformParams.of(a["waveform"] as Map<*, *>?),
+                                    bgRotation = ((a["bgRotation"] as Number?) ?: 0).toInt(), bgFlipH = a["bgFlipH"] == true, bgFlipV = a["bgFlipV"] == true,
                                     freezes = (a["freezeFrames"] as List<*>?)?.mapNotNull { f -> (f as? Map<*, *>)?.let { Freeze(((it["atMs"] as Number?) ?: 0).toLong(), ((it["durationMs"] as Number?) ?: 2500).toLong().coerceIn(1000, 5000), (it["callout"] as String?) ?: "") } } ?: emptyList(),
                                 ).run()
                                 val name = (a["name"] as String?)?.takeIf { it.isNotBlank() } ?: ("chameleon_" + System.currentTimeMillis() + ".mp4")
@@ -363,7 +377,7 @@ class MainActivity : FlutterActivity() {
                             val r = runCatching {
                                 fun d(k: String, def: Double) = ((a[k] as Number?) ?: def).toDouble()
                                 val info = PhotoVideoExporter(
-                                    photo = a["photo"] as String, overlayPng = a["overlay"] as String?, outPath = out.absolutePath,
+                                    photo = bgTransformedPhoto(a["photo"] as String, a), overlayPng = a["overlay"] as String?, outPath = out.absolutePath,
                                     outW = (a["width"] as Number).toInt(), outH = (a["height"] as Number).toInt(),
                                     fitCover = a["fit"] != "contain", focusX = d("focusX", 0.5).toFloat(), focusY = d("focusY", 0.5).toFloat(),
                                     style = (a["style"] as String?) ?: "zoomInOut", durationSec = d("durationSec", 8.0),

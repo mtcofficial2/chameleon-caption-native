@@ -9,13 +9,14 @@
 #include "render/social_glyphs.hpp"
 #include <cctype>
 #include <cstdio>
+#include <cstring>
 #include <cstdlib>
 #include <vector>
 
 namespace cc {
 uint64_t overlayCacheKey(const Json& doc, const std::string& today, float scale) {
   Json k = doc;
-  k.erase("updatedAt"); k.erase("name"); k.erase("overlays"); k.erase("compare"); k.erase("grade"); k.erase("privacyBoxes"); k.erase("motion");  // stickers + before/after are drawn outside the cached overlay
+  k.erase("updatedAt"); k.erase("name"); k.erase("overlays"); k.erase("compare"); k.erase("grade"); k.erase("privacyBoxes"); k.erase("motion"); k.erase("bgTransform");  // stickers + before/after are drawn outside the cached overlay
   // trim, timing, audio, segments and subtitles never re-rasterize the overlay
   if (k.contains("video")) for (auto f : {"trimStart", "trimEnd", "sourceDuration", "cardAnimation", "playbackSpeed", "clipVolume", "audioFadeInSec", "audioFadeOutSec",
                                           "bgAudioPath", "bgAudioName", "bgAudioVolume", "segments", "subtitlesEnabled", "subtitles", "subtitleStyle", "subtitleSize", "subtitleY", "blurBg", "blurRadius", "transition", "transitionMs", "freezeFrames"}) k["video"].erase(f);
@@ -368,6 +369,29 @@ void Renderer::drawBackground(const Json& doc, Bitmap& out) {
   applyGrade(out, gradeOf(doc));
 }
 
+std::shared_ptr<const Image> transformImage(const Image& src, const BgTransform& t) {
+  auto out = std::make_shared<Image>();
+  const bool swap = t.rotation == 90 || t.rotation == 270;
+  out->w = swap ? src.h : src.w; out->h = swap ? src.w : src.h;
+  out->px.resize(static_cast<size_t>(out->w) * out->h * 4);
+  for (int y = 0; y < out->h; ++y)
+    for (int x = 0; x < out->w; ++x) {
+      int sx, sy; bgTransformSource(t, src.w, src.h, x, y, sx, sy);
+      std::memcpy(out->px.data() + (static_cast<size_t>(y) * out->w + x) * 4, src.px.data() + (static_cast<size_t>(sy) * src.w + sx) * 4, 4);
+    }
+  return out;
+}
+
+std::shared_ptr<const Image> Renderer::transformedAsset(const std::shared_ptr<const Image>& img, const std::string& id, const BgTransform& t) {
+  std::string key = id + "@xf" + std::to_string(t.rotation) + (t.flipH ? "h" : "") + (t.flipV ? "v" : "") + "|" + std::to_string(img->w) + "x" + std::to_string(img->h) +
+                    "|" + std::to_string(reinterpret_cast<uintptr_t>(img.get()));
+  if (auto it = assetCache_.find(key); it != assetCache_.end()) return it->second;
+  auto out = transformImage(*img, t);
+  if (assetCache_.size() >= 8) assetCache_.erase(assetCache_.begin());
+  assetCache_[key] = out;
+  return out;
+}
+
 void Renderer::drawMedia(const Json& doc, Bitmap& out) {
   const Json& bg = doc["canvas"]["background"];
   std::string type = bg["type"];
@@ -384,6 +408,8 @@ void Renderer::drawMedia(const Json& doc, Bitmap& out) {
   if (!assetId.empty()) {
     auto img = loadAsset(assetId, out.w, out.h);
     if (img && img->w > 0) {
+      const BgTransform t = bgTransformOf(doc);  // v2.2.1: rotate 90 / flip H / flip V of the main photo or video frame
+      if (!bgTransformIsIdentity(t)) img = transformedAsset(img, assetId, t);
       bool cover = bg["fit"] == "cover";
       if (splitMedia) {  // Split-Screen: the photo stays crisp in the upper zone, the brand panel fills the rest
         drawImageInRect(out, *img, 0, 0, out.w, static_cast<int>(std::lround(out.h * kSplitPanelTop)), cover, bg["focus"]["x"].get<float>(), bg["focus"]["y"].get<float>());

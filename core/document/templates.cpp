@@ -126,7 +126,7 @@ Json applyTemplate(const Json& doc, const Json& tmpl) {
       for (auto k : {"quoteAssetId", "quoteAspect", "quoteScale"}) if (doc["card"].contains(k)) out["card"][k] = doc["card"][k];
     }
     if (doc.contains("meta")) out["meta"] = doc["meta"]; else out.erase("meta");
-    for (auto k : {"overlays", "compare", "privacyBoxes"}) { if (doc.contains(k)) out[k] = doc[k]; else out.erase(k); }  // keep the project's tags / post caption
+    for (auto k : {"overlays", "compare", "privacyBoxes", "bgTransform"}) { if (doc.contains(k)) out[k] = doc[k]; else out.erase(k); }  // keep the project's tags / post caption
     // the project's source credit (text + url) is content; the template only carries the show / prefix preference
     if (doc.contains("credit") && doc["credit"].is_object()) {
       Json c = doc["credit"];

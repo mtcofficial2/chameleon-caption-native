@@ -1,4 +1,6 @@
 import 'dart:async';
+import '../wave3b.dart';
+import 'wave3b_widgets.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
@@ -214,6 +216,7 @@ class _InspectorState extends State<Inspector> {
           ProPill(label: 'Fill frame', icon: Icons.crop_free, on: (bg['fit'] ?? 'cover') == 'cover', onTap: () => put('/canvas/background/fit', 'cover')),
           ProPill(label: isVideo ? 'Show full video' : 'Show full photo', icon: Icons.fit_screen_outlined, on: bg['fit'] == 'contain', onTap: () => put('/canvas/background/fit', 'contain')),
         ])),
+      if (!isCard) BgTransformSection(session: s, onChanged: widget.onChanged, refresh: () { if (mounted) setState(() {}); }, isVideo: isVideo),
       ...wave2cMediaSections(context, s, widget.onChanged, () { if (mounted) setState(() {}); },
           onExportReel: widget.onExportReel == null ? null : () { Navigator.pop(context); widget.onExportReel!(); }),
       if (isVideo && video != null) ...speedAndAudioSections(context, s, widget.onChanged, () { if (mounted) setState(() {}); }),
@@ -226,6 +229,7 @@ class _InspectorState extends State<Inspector> {
         ])),
       if (kind == 'photo-graphic') BeforeAfterSection(state: widget.state, session: s, onChanged: widget.onChanged),
       if (!isCard) StickersSection(state: widget.state, session: s, onChanged: widget.onChanged),
+      if (!isCard) AnnotationsSection(state: widget.state, session: s, onChanged: () { widget.onChanged(); if (mounted) setState(() {}); }),
       if (kind == 'photo-graphic') _carouselSection(),
     ];
   }
@@ -411,6 +415,11 @@ class _InspectorState extends State<Inspector> {
                     ),
                   ),
                 ),
+              if (EyedropperSource.current != null)
+                EyedropperButton(size: 24, onPick: (hex) {
+                  setState(() => _tweetHl = 0xFF000000 | int.parse(hex.substring(1), radix: 16));
+                  _tweetChanged(now: true);
+                }),
             ]),
           ),
         ]),
@@ -470,6 +479,7 @@ class _InspectorState extends State<Inspector> {
             ),
           ),
           _highlightBar(),
+          HeadlineTools(controller: _headCtl, onApply: (t) => setText('headline', t)),
         ]),
       ),
       _pillSection(),

@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../wave3b.dart';
 import 'theme.dart';
+import 'wave3b_widgets.dart';
 
 /// Small building blocks shared by every Pro Studio screen and sheet.
 
@@ -204,6 +206,8 @@ class ProSwatches extends StatelessWidget {
               ),
             ),
           ),
+        // v2.2.1: sample any colour straight from the photo / video frame while an editor is open
+        if (EyedropperSource.current != null) EyedropperButton(onPick: onPick),
       ]);
 }
 

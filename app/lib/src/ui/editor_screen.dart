@@ -1,4 +1,6 @@
 import 'dart:async';
+import '../wave3b.dart';
+import 'wave3b_widgets.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
@@ -105,6 +107,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
 
   @override
   void initState() {
+    EyedropperSource.current = _eyedropperImage;
     super.initState();
     widget.state.xTweets.init().then((_) {
       if (mounted) setState(() {});
@@ -276,6 +279,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
 
   @override
   void dispose() {
+    if (EyedropperSource.current == _eyedropperImage) EyedropperSource.current = null;
     widget.state.pendingShare.removeListener(_askShare);
     NativeVideo.musicClose().catchError((Object _) {});
     _ticker.dispose();
@@ -595,6 +599,8 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
           itemBuilder: (_) => [
             if (_hasTweet(ss)) const PopupMenuItem(key: ValueKey('menu-edit-tweet'), value: 'edit-tweet', child: Text('Edit Tweet')),
             const PopupMenuItem(value: 'templates', child: Text('Templates')),
+            if (ss.document['kind'] != 'caption-card') const PopupMenuItem(key: ValueKey('menu-add-shape'), value: 'add-shape', child: Text('Add shape / arrow')),
+            if (ss.document['kind'] != 'caption-card') const PopupMenuItem(key: ValueKey('menu-text-layers'), value: 'text-layers', child: Text('Edit text layers')),
             if (ss.document['kind'] == 'photo-graphic') const PopupMenuItem(key: ValueKey('menu-collage'), value: 'collage', child: Text('Photo collage (2-4 photos)')),
             if (ss.document['kind'] != 'video') const PopupMenuItem(key: ValueKey('menu-switch-video'), value: 'switch-video', child: Text('Switch to video (keep design)')),
             if (ss.document['kind'] != 'photo-graphic') const PopupMenuItem(key: ValueKey('menu-switch-photo'), value: 'switch-photo', child: Text('Switch to photo (keep design)')),
@@ -623,6 +629,18 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
         ),
       ]),
     );
+  }
+
+  /// v2.2.1 eyedropper picture: the rendered preview of a photo / text project, or the video's cover frame.
+  Future<SampleImage?> _eyedropperImage() async {
+    final ss = widget.state.session;
+    if (ss == null) return null;
+    if (ss.document['kind'] == 'video') {
+      final poster = widget.state.engine.getPref('poster:${ss.document['id']}');
+      if (poster is String && File(poster).existsSync()) return SampleImage.fromFile(poster);
+    }
+    final f = _frame;
+    return f == null ? null : SampleImage.of(f.clone());
   }
 
   bool _hasTweet(EditorSession ss) => widget.state.xTweets.has('${ss.document['id']}');
@@ -687,6 +705,12 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     switch (v) {
       case 'edit-tweet':
         await _editTweet(ss);
+      case 'add-shape':
+        await showAnnotationsSheet(context, state: widget.state, session: ss, onChanged: _changed);
+        _changed();
+      case 'text-layers':
+        await showAnnotationsSheet(context, state: widget.state, session: ss, onChanged: _changed, text: true);
+        _changed();
       case 'collage':
         await _openCollage(ss);
       case 'switch-video':
@@ -863,9 +887,9 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
                       child: FittedBox(
                         fit: BoxFit.cover,
                         child: SizedBox(
-                          width: v.displayWidth.clamp(1, 8000),
-                          height: v.displayHeight.clamp(1, 8000),
-                          child: gradedVideo(gradeOf(ss.document), RotatedBox(quarterTurns: v.quarterTurns, child: SizedBox(width: v.width.toDouble(), height: v.height.toDouble(), child: Texture(textureId: v.id)))),
+                          width: (BgXform.of(ss.document).swapsAxes ? v.displayHeight : v.displayWidth).clamp(1, 8000),
+                          height: (BgXform.of(ss.document).swapsAxes ? v.displayWidth : v.displayHeight).clamp(1, 8000),
+                          child: gradedVideo(gradeOf(ss.document), bgTransformed(BgXform.of(ss.document), RotatedBox(quarterTurns: v.quarterTurns, child: SizedBox(width: v.width.toDouble(), height: v.height.toDouble(), child: Texture(textureId: v.id))))),
                         ),
                       ),
                     ),
@@ -876,9 +900,9 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
                   child: FittedBox(
                     fit: bg['fit'] == 'contain' ? BoxFit.contain : BoxFit.cover,
                     child: SizedBox(
-                      width: v.displayWidth.clamp(1, 8000),
-                      height: v.displayHeight.clamp(1, 8000),
-                      child: gradedVideo(gradeOf(ss.document), RotatedBox(quarterTurns: v.quarterTurns, child: SizedBox(width: v.width.toDouble(), height: v.height.toDouble(), child: Texture(textureId: v.id)))),
+                      width: (BgXform.of(ss.document).swapsAxes ? v.displayHeight : v.displayWidth).clamp(1, 8000),
+                      height: (BgXform.of(ss.document).swapsAxes ? v.displayWidth : v.displayHeight).clamp(1, 8000),
+                      child: gradedVideo(gradeOf(ss.document), bgTransformed(BgXform.of(ss.document), RotatedBox(quarterTurns: v.quarterTurns, child: SizedBox(width: v.width.toDouble(), height: v.height.toDouble(), child: Texture(textureId: v.id))))),
                     ),
                   ),
                 ),
@@ -1636,6 +1660,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
       'fit': bg['fit'] ?? 'cover',
       'focusX': (bg['focus']?['x'] as num?)?.toDouble() ?? 0.5,
       'focusY': (bg['focus']?['y'] as num?)?.toDouble() ?? 0.5,
+      ...bgXformExportArgs(doc),
       'trimStart': start,
       'trimEnd': end,
       'audio': true,
@@ -1728,6 +1753,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
       'fit': bg['fit'] ?? 'cover',
       'focusX': (bg['focus']?['x'] as num?)?.toDouble() ?? 0.5,
       'focusY': (bg['focus']?['y'] as num?)?.toDouble() ?? 0.5,
+      ...bgXformExportArgs(doc),
       'trimStart': start, 'trimEnd': end, 'audio': true, 'bitrate': plan.videoBps, ...p3,
       if (name != null) 'name': name, 'notify': true, 'title': '${doc['name']} · ${preset.label}',
     }));
@@ -1754,6 +1780,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
       'fit': bg['fit'] ?? 'cover',
       'focusX': (bg['focus']?['x'] as num?)?.toDouble() ?? 0.5,
       'focusY': (bg['focus']?['y'] as num?)?.toDouble() ?? 0.5,
+      ...bgXformExportArgs(ss.document),
       'name': '${safeBaseName('${ss.document['name']}')}_${DateTime.now().millisecondsSinceEpoch}_cover.png',
     });
     if (saved == null) throw StateError('No frame');
@@ -1866,6 +1893,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
       'fit': bg['fit'] ?? 'cover',
       'focusX': (bg['focus']?['x'] as num?)?.toDouble() ?? 0.5,
       'focusY': (bg['focus']?['y'] as num?)?.toDouble() ?? 0.5,
+      ...bgXformExportArgs(doc),
       'scrim': bg['scrim'] == true,
       'style': m.style.id,
       'durationSec': m.durationSec,

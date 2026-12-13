@@ -123,6 +123,17 @@ Json readCredit(const Json& value);
 // The credit line drawn on the card ("" when there is none, it is blank or show == false).
 std::string creditLine(const Json& doc);
 
+// v2.2.1 Wave 3B: optional top-level "bgTransform" {rotation 0|90|180|270 (clockwise), flipH, flipV} for the main
+// background photo / video clip (photo + video posts). Applied as: rotate clockwise, then mirror in screen axes.
+// Only written when the design carries a "bgTransform" object, so older files serialize unchanged.
+struct BgTransform { int rotation = 0; bool flipH = false, flipV = false; };
+Json defaultBgTransform();
+Json readBgTransform(const Json& value);
+BgTransform bgTransformOf(const Json& doc);  // identity when absent
+inline bool bgTransformIsIdentity(const BgTransform& t) { return t.rotation == 0 && !t.flipH && !t.flipV; }
+// Maps a destination pixel (dx, dy) of the transformed image (size dw x dh) back to its source pixel in a w x h image.
+void bgTransformSource(const BgTransform& t, int w, int h, int dx, int dy, int& sx, int& sy);
+
 Json createDocument(Kind kind, const std::string& today);
 int heightForAspect(const std::string& aspect, double width = 1080);
 

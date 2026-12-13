@@ -10,6 +10,8 @@ namespace cc {
 struct Image { int w = 0, h = 0; std::vector<uint8_t> px; };  // premultiplied RGBA
 // High-quality scaled "over" blit (box when shrinking, bilinear when enlarging); out(x,y) <- img((x-ox)/sx, (y-oy)/sy).
 void blitResampled(Bitmap& out, const Image& img, float ox, float oy, float sx, float sy);
+// v2.2.1: the main background image rotated / mirrored by a bgTransform (new image, same premultiplied RGBA).
+std::shared_ptr<const Image> transformImage(const Image& src, const BgTransform& t);
 
 // Layer bits for split rendering. Drawing order is fixed: background, chrome under the caption,
 // the caption card (shadow, fills, quote image, text), chrome over the caption. Compositing the
@@ -41,6 +43,7 @@ class Renderer {
   void drawOverlay(Bitmap& out, const Json& doc, const std::string& today, float scale, unsigned layers);
   float losslessStillScale(const Json& doc);
   std::shared_ptr<const Image> loadAsset(const std::string& id, int maxW, int maxH);
+  std::shared_ptr<const Image> transformedAsset(const std::shared_ptr<const Image>& img, const std::string& id, const BgTransform& t);
   BitmapPool pool_;
   std::map<std::string, std::string> assetPaths_;
   std::map<std::string, std::shared_ptr<const Image>> assetCache_;  // downsampled proxies

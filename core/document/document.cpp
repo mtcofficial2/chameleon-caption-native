@@ -629,6 +629,42 @@ Json readOverlays(const Json& row) {
   return out;
 }
 
+Json defaultBgTransform() { return Json{{"rotation", 0}, {"flipH", false}, {"flipV", false}}; }
+
+Json readBgTransform(const Json& row) {
+  Json o = defaultBgTransform();
+  if (!row.is_object()) return o;
+  const Json& r = at(row, "rotation");
+  if (r.is_number() && std::isfinite(r.get<double>())) {
+    int q = static_cast<int>(std::lround(r.get<double>() / 90.0)) % 4;
+    if (q < 0) q += 4;
+    o["rotation"] = q * 90;
+  }
+  o["flipH"] = at(row, "flipH").is_boolean() && at(row, "flipH").get<bool>();
+  o["flipV"] = at(row, "flipV").is_boolean() && at(row, "flipV").get<bool>();
+  return o;
+}
+
+BgTransform bgTransformOf(const Json& doc) {
+  BgTransform t;
+  if (!doc.is_object() || !doc.contains("bgTransform")) return t;
+  Json o = readBgTransform(doc["bgTransform"]);
+  t.rotation = o["rotation"].get<int>(); t.flipH = o["flipH"].get<bool>(); t.flipV = o["flipV"].get<bool>();
+  return t;
+}
+
+void bgTransformSource(const BgTransform& t, int w, int h, int dx, int dy, int& sx, int& sy) {
+  const bool swap = t.rotation == 90 || t.rotation == 270;
+  const int dw = swap ? h : w, dh = swap ? w : h;
+  int x = t.flipH ? dw - 1 - dx : dx, y = t.flipV ? dh - 1 - dy : dy;  // undo the screen-axis mirrors first
+  switch (t.rotation) {  // then undo the clockwise rotation
+    case 90: sx = y; sy = h - 1 - x; break;
+    case 180: sx = w - 1 - x; sy = h - 1 - y; break;
+    case 270: sx = w - 1 - y; sy = x; break;
+    default: sx = x; sy = y; break;
+  }
+}
+
 Json defaultCompareSettings() {
   Json c; c["enabled"] = false; c["secondAssetId"] = nullptr; c["orientation"] = "sideBySide"; c["splitPos"] = 0.5;
   c["labelA"] = "BEFORE"; c["labelB"] = "AFTER"; c["showLabels"] = true; c["dividerWidth"] = 4;
@@ -767,6 +803,7 @@ ValidationResult validateDesign(const Json& value) {
   if (kind != "video" && has(value, "motion") && at(value, "motion").is_object()) doc["motion"] = readMotion(at(value, "motion"));
   if (kind != "caption-card" && has(value, "waveform") && at(value, "waveform").is_object()) doc["waveform"] = readWaveform(at(value, "waveform"));
   if (has(value, "credit") && at(value, "credit").is_object()) doc["credit"] = readCredit(at(value, "credit"));
+  if (kind != "caption-card" && has(value, "bgTransform") && at(value, "bgTransform").is_object()) doc["bgTransform"] = readBgTransform(at(value, "bgTransform"));
   return {true, doc, ""};
 }
 

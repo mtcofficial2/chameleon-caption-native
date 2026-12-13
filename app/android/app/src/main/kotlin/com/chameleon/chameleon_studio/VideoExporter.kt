@@ -99,6 +99,10 @@ class VideoExporter(
     private val duckDb: Double = -12.0,
     private val audioCleanup: Boolean = false,
     private val waveform: WaveformParams? = null,
+    /** v2.2.1 Wave 3B: user rotate (clockwise 0/90/180/270) then mirror of the clip, applied in the UV mapping. */
+    private val bgRotation: Int = 0,
+    private val bgFlipH: Boolean = false,
+    private val bgFlipV: Boolean = false,
 ) {
     private var waveBars: FloatArray? = null
     private var waveTex = 0
@@ -485,6 +489,9 @@ class VideoExporter(
         bmp.recycle()
     }
 
+    /** v2.2.1: output quad corner (0 BL, 1 BR, 2 TL, 3 TR, y up) -> corner of the metadata-rotated clip after undoing the user's mirror + clockwise rotation. */
+    private fun userCorner(i: Int): Int = bgCorner(i, bgRotation, bgFlipH, bgFlipV)
+
     /** One output frame: clip (+ blur fill) -> optional PostFx pass (privacy, transitions, grade) -> overlays. [tlUs] excludes freezes. */
     private fun drawFrame(st: FloatArray, srcW: Int, srcH: Int, rotation: Int, outUs: Long, tlUs: Long = outUs, dip: Float = 1f, prevMix: Float = 0f) {
         val p = post
@@ -492,7 +499,9 @@ class VideoExporter(
         GLES20.glViewport(0, 0, w, h)
         GLES20.glClearColor(0f, 0f, 0f, 1f); GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
         val rotated = rotation == 90 || rotation == 270
-        val dispW = (if (rotated) srcH else srcW).toFloat(); val dispH = (if (rotated) srcW else srcH).toFloat()
+        val baseW = (if (rotated) srcH else srcW).toFloat(); val baseH = (if (rotated) srcW else srcH).toFloat()
+        val userSwap = bgRotation == 90 || bgRotation == 270
+        val dispW = if (userSwap) baseH else baseW; val dispH = if (userSwap) baseW else baseH
         val s = if (fitCover) max(w / dispW, h / dispH) else min(w / dispW, h / dispH)
         val dw = dispW * s; val dh = dispH * s
         val ox = (w - dw) * (if (fitCover) focusX else 0.5f); val oy = (h - dh) * (if (fitCover) focusY else 0.5f)
@@ -501,7 +510,7 @@ class VideoExporter(
         val pos = fb(l, b, r, b, l, t, r, t)
         val corners = arrayOf(floatArrayOf(0f, 0f), floatArrayOf(1f, 0f), floatArrayOf(0f, 1f), floatArrayOf(1f, 1f))
         val order = when (rotation) { 90 -> intArrayOf(1, 3, 0, 2); 180 -> intArrayOf(3, 2, 1, 0); 270 -> intArrayOf(2, 0, 3, 1); else -> intArrayOf(0, 1, 2, 3) }
-        val uv = fb(*order.flatMap { corners[it].toList() }.toFloatArray())
+        val uv = fb(*IntArray(4) { userCorner(it) }.map { order[it] }.flatMap { corners[it].toList() }.toFloatArray())
         GLES20.glUseProgram(program)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0); GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTex)
         GLES20.glUniform1i(GLES20.glGetUniformLocation(program, "uTex"), 0)
@@ -1012,4 +1021,29 @@ class PcmStream(path: String, private val startUs: Long, private val endUs: Long
     }
 
     override fun release() { runCatching { dec.stop() }; dec.release(); ex.release() }
+}
+
+
+/** v2.2.1 Wave 3B (shared with the C++ bgTransformSource): output corner (0 BL, 1 BR, 2 TL, 3 TR, y up) -> source corner. */
+fun bgCorner(i: Int, rotation: Int, flipH: Boolean, flipV: Boolean): Int {
+    var x = i % 2; var y = i / 2
+    if (flipH) x = 1 - x
+    if (flipV) y = 1 - y
+    val (sx, sy) = when (((rotation % 360) + 360) % 360) {
+        90 -> Pair(1 - y, x)
+        180 -> Pair(1 - x, 1 - y)
+        270 -> Pair(y, 1 - x)
+        else -> Pair(x, y)
+    }
+    return sx + 2 * sy
+}
+
+/** v2.2.1 Wave 3B: a rotated (clockwise) then mirrored copy of [src] (or [src] itself for the identity). */
+fun bgTransformBitmap(src: Bitmap, rotation: Int, flipH: Boolean, flipV: Boolean): Bitmap {
+    val r = ((rotation % 360) + 360) % 360
+    if (r == 0 && !flipH && !flipV) return src
+    val m = android.graphics.Matrix()
+    m.postRotate(r.toFloat())
+    m.postScale(if (flipH) -1f else 1f, if (flipV) -1f else 1f)
+    return Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true)
 }
