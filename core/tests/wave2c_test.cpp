@@ -227,9 +227,35 @@ TEST(Wave2C, PhotoMotionSettings) {
   auto v = validateDesign(d); ASSERT_TRUE(v.ok);
   EXPECT_EQ(v.doc["motion"]["style"], "panLeft");
   EXPECT_EQ(v.doc["motion"]["durationSec"], 15);
-  EXPECT_EQ(readMotion(Json{{"style", "spin"}, {"durationSec", 7}}), defaultMotion());
+  EXPECT_EQ(readMotion(Json{{"style", "spin"}, {"durationSec", 7}}), (Json{{"style", "zoomInOut"}, {"durationSec", 7}}));
+  EXPECT_EQ(readMotion(Json{{"style", "zoomInOut"}, {"durationSec", 90}})["durationSec"], 90);
+  EXPECT_EQ(readMotion(Json{{"style", "zoomInOut"}, {"durationSec", 121}}), defaultMotion());
+  EXPECT_EQ(readMotion(Json{{"style", "zoomInOut"}, {"durationSec", 2}}), defaultMotion());
+  EXPECT_EQ(readMotion(Json{{"style", "zoomInOut"}, {"durationSec", 7.5}}), defaultMotion());
+  Json cd = photoDoc(); cd["kind"] = "caption-card"; cd["motion"] = Json{{"style", "zoomInOut"}, {"durationSec", 12}};
+  { auto cv = validateDesign(cd); if (cv.ok) EXPECT_EQ(cv.doc["motion"]["durationSec"], 12); }
   Json vd = videoDoc(); vd["motion"] = defaultMotion();
   EXPECT_FALSE(validateDesign(vd).doc.contains("motion"));
+}
+
+TEST(Wave2C, PhotoTemplateKeepsReelMotion) {  // v2.1.4: photo templates carry the photo -> video motion
+  Json d = photoDoc(); d["motion"] = Json{{"style", "zoomInOut"}, {"durationSec", 30}};
+  auto v = validateDesign(d); ASSERT_TRUE(v.ok);
+  Json t = makeTemplate(v.doc, "Reel look");
+  EXPECT_EQ(t["document"]["motion"]["style"], "zoomInOut");
+  EXPECT_EQ(t["document"]["motion"]["durationSec"], 30);
+  Json proj = projectFromTemplate(t);
+  EXPECT_EQ(proj["motion"]["durationSec"], 30);
+  // a template with no motion keeps the project's own reel motion
+  Json plain = photoDoc();
+  Json tplain = makeTemplate(validateDesign(plain).doc, "plain");
+  Json mine = v.doc;
+  Json applied = applyTemplate(mine, tplain);
+  EXPECT_EQ(applied["motion"]["durationSec"], 30);
+  // a template with a motion wins
+  Json applied2 = applyTemplate(validateDesign(plain).doc, t);
+  EXPECT_EQ(applied2["motion"]["style"], "zoomInOut");
+  EXPECT_EQ(applied2["motion"]["durationSec"], 30);
 }
 
 TEST(Wave2C, EditsThroughHistoryAndUndo) {

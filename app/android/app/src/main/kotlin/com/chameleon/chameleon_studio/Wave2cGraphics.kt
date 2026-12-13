@@ -84,6 +84,8 @@ object Wave2c {
     fun kenBurns(style: String, t: Double): Triple<Double, Double, Double> {
         val e = 0.5 - 0.5 * cos(PI * t.coerceIn(0.0, 1.0))
         return when (style) {
+            // v2.1.4: silky cosine breathe 1.0x -> 1.14x (midpoint) -> 1.0x; mirrors breathe() in wave2c.dart
+            "zoomInOut" -> Triple(1.0 + 0.14 * (0.5 - 0.5 * cos(2.0 * PI * t.coerceIn(0.0, 1.0))), 0.0, 0.0)
             "zoomIn" -> Triple(1.0 + 0.14 * e, 0.0, 0.0)
             "zoomOut" -> Triple(1.14 - 0.14 * e, 0.0, 0.0)
             "panLeft" -> Triple(1.14, 0.06 - 0.12 * e, 0.0)

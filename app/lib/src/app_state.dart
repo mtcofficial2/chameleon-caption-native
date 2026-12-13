@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 
@@ -8,6 +9,7 @@ import 'engine/engine.dart';
 import 'media.dart';
 import 'phase2.dart';
 import 'wave2.dart';
+import 'wave2c.dart';
 import 'sync/account_service.dart';
 
 enum AppTab { home, studio, designs, account }
@@ -405,6 +407,22 @@ class AppState extends ChangeNotifier {
     t['updatedAt'] = now;
     engine.saveTemplate(jsonEncode(t));
     notifyListeners();
+  }
+
+  /// v2.1.4: saves a video-motion copy of a photo / card template ("name · Video"): same look plus the photo -> video
+  /// motion (its own, else the default 8 s Zoom In & Out). Returns the new template id (null for unknown / video templates).
+  String? convertTemplateToVideo(String id, {MotionSettings? motion}) {
+    final t = _template(id);
+    if (t == null || t['kind'] == 'video') return null;
+    final c = templateAsVideo(t, motion: motion);
+    final now = DateTime.now().toUtc().toIso8601String();
+    c['id'] = 'tpl_${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}';
+    c['name'] = '${t['name']} · Video'.substring(0, math.min('${t['name']} · Video'.length, 40));
+    c['createdAt'] = now;
+    c['updatedAt'] = now;
+    engine.saveTemplate(jsonEncode(c));
+    notifyListeners();
+    return c['id'] as String;
   }
 
   void deleteTemplate(String id) {

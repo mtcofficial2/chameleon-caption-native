@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import '../app_state.dart';
 import '../engine/engine.dart';
 import '../media.dart';
+import '../wave2c.dart';
 import 'pro_widgets.dart';
 import 'template_actions.dart';
 import 'theme.dart';
@@ -36,10 +37,10 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
   String _filter = 'All';
   AppState get state => widget.state;
 
-  bool _match(String kindId, String frame, {required bool saved}) => switch (_filter) {
+  bool _match(String kindId, String frame, {required bool saved, bool videoTemplate = false}) => switch (_filter) {
         'Newsroom' => kindId == 'caption-card' || frame == 'newsroom',
         'Minimal' => frame == 'minimal',
-        'Video' => kindId == 'video',
+        'Video' => kindId == 'video' || videoTemplate,
         'Saved' => saved,
         _ => true,
       };
@@ -98,7 +99,7 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
   Widget build(BuildContext context) {
     final saved = state.engine.listTemplates();
     final shownStarters = [for (final s in starters) if (_match(s.$3.id, s.$4 ?? (s.$3 == DesignKind.captionCard ? 'newsroom' : ''), saved: false)) s];
-    final shownSaved = [for (final t in saved) if (_match('${t['kind']}', templateFrame(t), saved: true)) t];
+    final shownSaved = [for (final t in saved) if (_match('${t['kind']}', templateFrame(t), saved: true, videoTemplate: isVideoTemplate(t))) t];
     return CustomScrollView(slivers: [
       SliverPadding(
         padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
@@ -154,7 +155,7 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
               _TemplateCard(
                 key: ValueKey('tpl-${t['id']}'),
                 name: '${t['name']}',
-                subtitle: '${_kindLabel('${t['kind']}')}${templateFrame(t).isEmpty ? '' : ' · ${templateFrame(t)}'}',
+                subtitle: '${_kindLabel('${t['kind']}')}${templateFrame(t).isEmpty ? '' : ' · ${templateFrame(t)}'}${t['kind'] != 'video' && isVideoTemplate(t) ? ' · Video' : ''}',
                 preview: _preview(t),
                 onTap: () => state.startFromTemplate(jsonEncode(t), DesignKind.fromId('${t['kind']}')),
                 onMore: () => showTemplateActions(context, state, t),

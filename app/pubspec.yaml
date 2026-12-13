@@ -1,7 +1,7 @@
 name: chameleon_studio
 description: Chameleon Caption Studio - 100% native (C++20 core + Flutter Impeller). No web target.
 publish_to: none
-version: 2.1.3+8
+version: 2.1.4+9
 
 environment:
   sdk: ">=3.5.0 <4.0.0"

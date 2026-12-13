@@ -396,7 +396,7 @@ Json readVideoSettings(const Json& row, const std::string& today) {
 
 // ---------- Wave 2 Phase C ----------
 const char* const kGradePresets[5] = {"none", "crisp", "cinematic", "bw", "warm"};
-const char* const kMotionStyles[5] = {"zoomIn", "zoomOut", "panLeft", "panRight", "still"};
+const char* const kMotionStyles[6] = {"zoomInOut", "zoomIn", "zoomOut", "panLeft", "panRight", "still"};
 
 Json defaultGrade() { return gradePreset("none"); }
 
@@ -548,14 +548,14 @@ std::string creditLine(const Json& doc) {
   return a == std::string::npos ? "" : t.substr(a, e - a + 1);
 }
 
-Json defaultMotion() { return Json{{"style", "zoomIn"}, {"durationSec", 8}}; }
+Json defaultMotion() { return Json{{"style", "zoomInOut"}, {"durationSec", 8}}; }
 
 Json readMotion(const Json& row) {
   Json o = defaultMotion();
   if (!row.is_object()) return o;
   for (auto s : kMotionStyles) if (at(row, "style") == s) o["style"] = s;
   const Json& d = at(row, "durationSec");
-  if (d.is_number()) for (int s : {5, 8, 10, 15}) if (std::abs(d.get<double>() - s) < 1e-9) o["durationSec"] = s;
+  if (d.is_number()) for (int s = 3; s <= 120; ++s) if (std::abs(d.get<double>() - s) < 1e-9) o["durationSec"] = s;  // v2.1.4: any whole 3..120 s
   return o;
 }
 
@@ -764,7 +764,7 @@ ValidationResult validateDesign(const Json& value) {
   if (kind == "photo-graphic" && has(value, "compare") && at(value, "compare").is_object()) doc["compare"] = readCompareSettings(at(value, "compare"));
   if (kind != "caption-card" && has(value, "grade") && at(value, "grade").is_object()) doc["grade"] = readGrade(at(value, "grade"));
   if (kind != "caption-card" && has(value, "privacyBoxes") && at(value, "privacyBoxes").is_array()) doc["privacyBoxes"] = readPrivacyBoxes(at(value, "privacyBoxes"));
-  if (kind == "photo-graphic" && has(value, "motion") && at(value, "motion").is_object()) doc["motion"] = readMotion(at(value, "motion"));
+  if (kind != "video" && has(value, "motion") && at(value, "motion").is_object()) doc["motion"] = readMotion(at(value, "motion"));
   if (kind != "caption-card" && has(value, "waveform") && at(value, "waveform").is_object()) doc["waveform"] = readWaveform(at(value, "waveform"));
   if (has(value, "credit") && at(value, "credit").is_object()) doc["credit"] = readCredit(at(value, "credit"));
   return {true, doc, ""};

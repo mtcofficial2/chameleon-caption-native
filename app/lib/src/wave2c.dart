@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:math' as math;
 
 /// Wave 2 Phase C pure logic (mirrored by document.cpp / renderer.cpp and Wave2cGraphics.kt + VideoExporter.kt):
@@ -117,6 +118,8 @@ ColorGrade gradeOf(Map<String, dynamic> doc) => ColorGrade.fromJson(doc['grade']
 
 // ---------------------------------------------------------------- #8 Photo -> video (Ken Burns)
 enum MotionStyle {
+  /// v2.1.4 default: one slow cosine "breathe" 1.0x -> ~1.14x (peak at the midpoint) -> 1.0x.
+  zoomInOut('zoomInOut', 'Zoom In & Out'),
   zoomIn('zoomIn', 'Zoom in'),
   zoomOut('zoomOut', 'Zoom out'),
   panLeft('panLeft', 'Pan left'),
@@ -125,23 +128,50 @@ enum MotionStyle {
 
   const MotionStyle(this.id, this.label);
   final String id, label;
-  static MotionStyle fromId(Object? id) => values.firstWhere((m) => m.id == id, orElse: () => zoomIn);
+  static MotionStyle fromId(Object? id) => values.firstWhere((m) => m.id == id, orElse: () => zoomInOut);
 }
 
-const motionDurations = [5, 8, 10, 15];
+/// Quick duration chips (seconds); any whole value in [motionMinSec]..[motionMaxSec] is allowed.
+const motionDurations = [5, 8, 12, 15, 30, 60];
+const motionDefaultSec = 8, motionMinSec = 3, motionMaxSec = 120;
 const kenBurnsZoom = 0.14, kenBurnsPan = 0.06, motionFps = 30;
 
 class MotionSettings {
-  const MotionSettings({this.style = MotionStyle.zoomIn, this.durationSec = 8});
+  const MotionSettings({this.style = MotionStyle.zoomInOut, this.durationSec = motionDefaultSec});
   final MotionStyle style;
   final int durationSec;
+  /// Backward compatible: a missing / odd value falls back to Zoom In & Out / 8 s (the C++ core reads the same range).
   factory MotionSettings.fromJson(Object? m) {
     if (m is! Map) return const MotionSettings();
     final d = m['durationSec'];
-    return MotionSettings(style: MotionStyle.fromId(m['style']), durationSec: d is num && d == d.roundToDouble() && motionDurations.contains(d.toInt()) ? d.toInt() : 8);
+    final ok = d is num && d == d.roundToDouble() && d >= motionMinSec && d <= motionMaxSec;
+    return MotionSettings(style: MotionStyle.fromId(m['style']), durationSec: ok ? d.toInt() : motionDefaultSec);
   }
   Map<String, Object> toJson() => {'style': style.id, 'durationSec': durationSec};
+  MotionSettings copyWith({MotionStyle? style, int? durationSec}) =>
+      MotionSettings(style: style ?? this.style, durationSec: (durationSec ?? this.durationSec).clamp(motionMinSec, motionMaxSec));
   int get frames => durationSec * motionFps;
+  /// "8s · Zoom In & Out"
+  String get summary => '${durationSec}s · ${style.label}';
+}
+
+/// Smooth ease-in-out cosine breathe over [t] 0..1: 0 at both ends, 1 at t = 0.5.
+double breathe(double t) => 0.5 - 0.5 * math.cos(2 * math.pi * t.clamp(0.0, 1.0));
+
+/// A template counts as a video template when it is a video design or carries a photo -> video motion.
+bool isVideoTemplate(Map<String, dynamic> tpl) => tpl['kind'] == 'video' || ((tpl['document'] as Map?)?['motion'] is Map);
+
+/// The reel motion stored in a template (default Zoom In & Out / 8 s).
+MotionSettings templateMotion(Map<String, dynamic> tpl) => MotionSettings.fromJson((tpl['document'] as Map?)?['motion']);
+
+/// Copy of a photo / card template that carries the photo-to-video motion ([motion] or the template's own, else the default).
+Map<String, dynamic> templateAsVideo(Map<String, dynamic> tpl, {MotionSettings? motion}) {
+  final copy = jsonDecode(jsonEncode(tpl)) as Map<String, dynamic>;
+  if (copy['kind'] == 'video') return copy;
+  final doc = Map<String, dynamic>.from((copy['document'] as Map?) ?? const {});
+  doc['motion'] = (motion ?? templateMotion(copy)).toJson();
+  copy['document'] = doc;
+  return copy;
 }
 
 double easeInOutSine(double t) => 0.5 - 0.5 * math.cos(math.pi * t.clamp(0.0, 1.0));
@@ -150,6 +180,7 @@ double easeInOutSine(double t) => 0.5 - 0.5 * math.cos(math.pi * t.clamp(0.0, 1.
 (double, double, double) kenBurnsAt(MotionStyle s, double t) {
   final e = easeInOutSine(t);
   return switch (s) {
+    MotionStyle.zoomInOut => (1 + kenBurnsZoom * breathe(t), 0.0, 0.0),
     MotionStyle.zoomIn => (1 + kenBurnsZoom * e, 0.0, 0.0),
     MotionStyle.zoomOut => (1 + kenBurnsZoom - kenBurnsZoom * e, 0.0, 0.0),
     MotionStyle.panLeft => (1 + kenBurnsZoom, kenBurnsPan - 2 * kenBurnsPan * e, 0.0),

@@ -4,6 +4,8 @@ import 'package:flutter/services.dart';
 import '../engine/engine.dart';
 import '../media.dart';
 import '../phase2.dart';
+import '../wave2c.dart';
+import 'wave2c_widgets.dart';
 import 'pro_widgets.dart';
 import 'theme.dart';
 
@@ -16,11 +18,14 @@ class ExportOutcome {
 
 /// What the Export & Share sheet can ask the editor to do.
 class ExportActions {
-  const ExportActions({required this.single, required this.batch, this.cover, this.background, this.slides, this.slideCount = 0, this.clipMissing, this.relink});
+  const ExportActions({required this.single, required this.batch, this.cover, this.background, this.slides, this.slideCount = 0, this.clipMissing, this.relink, this.reel, this.pickMusic});
   /// v2.1.2: true when the video project's clip file is gone from this phone (needs a re-link before export).
   final bool Function()? clipMissing;
   /// v2.1.2: opens the video picker, replaces the clip and clears stale segments. Returns true on success.
   final Future<bool> Function()? relink;
+  /// v2.1.4: any non-video project -> MP4 (default 8 s Zoom In & Out); [pickMusic] returns an audio path or null.
+  final Future<ExportOutcome> Function(ExportPreset preset, String? audio)? reel;
+  final Future<String?> Function()? pickMusic;
   /// Carousel: exports every slide as numbered PNGs (slide_01.png, ...).
   final Future<List<ExportOutcome>> Function(void Function(String) status)? slides;
   final int slideCount;
@@ -46,7 +51,17 @@ class _ExportSheet extends StatefulWidget {
 }
 
 class _ExportSheetState extends State<_ExportSheet> {
-  late bool _mp4 = _isVideo;
+  late bool _mp4 = _isVideo || widget.actions.reel != null;  // photo / blog / card projects open on Video (MP4)
+  String? _musicPath;
+  bool get _canReel => !_isVideo && widget.actions.reel != null;
+  bool get _reel => _mp4 && _canReel;
+  bool get _batchOn => _batch && _fixed && !_reel;
+  MotionSettings get _motion => MotionSettings.fromJson(doc['motion']);
+  void _setMotion(MotionSettings m) {
+    widget.session.set('/motion', m.toJson());
+    widget.onChanged();
+    setState(() {});
+  }
   bool _busy = false;
   bool _batch = false;
   final Set<String> _ratios = {'9/16', '4/5', '1/1'};
@@ -102,7 +117,9 @@ class _ExportSheetState extends State<_ExportSheet> {
 
   void _go() {
     final a = widget.actions;
-    if (_batch && _fixed && _ratios.isNotEmpty) {
+    if (_reel) {
+      _run(() async => [await a.reel!(_chosen, _musicPath)]);
+    } else if (_batchOn && _ratios.isNotEmpty) {
       _run(() => a.batch(_mp4, _chosen, _ratios.toList(), (s) { if (mounted) setState(() => _status = s); }));
     } else {
       _run(() async => [await a.single(_mp4, _chosen)]);
@@ -132,7 +149,7 @@ class _ExportSheetState extends State<_ExportSheet> {
   Future<void> _background() async {
     final bg = widget.actions.background;
     if (bg == null) return;
-    await bg(_chosen, _batch ? _ratios.toList() : const []);
+    await bg(_chosen, _batchOn ? _ratios.toList() : const []);
     if (mounted) {
       proToast(context, 'Exporting in background — keep editing');
       Navigator.of(context).maybePop();
@@ -147,11 +164,11 @@ class _ExportSheetState extends State<_ExportSheet> {
     final start = ((v?['trimStart'] as num?) ?? 0).toDouble();
     var end = ((v?['trimEnd'] as num?) ?? 0).toDouble();
     if (end <= start) end = ((v?['sourceDuration'] as num?) ?? 0).toDouble();
-    final dur = (end - start).clamp(0.0, 180.0);
+    final dur = _reel ? _motion.durationSec.toDouble() : (end - start).clamp(0.0, 180.0);
     final plan = presetPlan(_chosen, fw, fh, dur);
     final outW = _mp4 ? plan.width : fw.round(), outH = _mp4 ? plan.height : fh.round();
     final aspect = doc['kind'] == 'caption-card' ? 'Card' : '${doc['canvas']['aspectRatio'] ?? '9/16'}'.replaceAll('/', ':');
-    final count = _batch && _fixed ? _ratios.length : 1;
+    final count = _batchOn ? _ratios.length : 1;
     return PopScope(
       canPop: !_busy,
       child: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -161,16 +178,36 @@ class _ExportSheetState extends State<_ExportSheet> {
             ProSection(
               first: true,
               label: 'Format',
+              trailing: _reel ? Text(_motion.summary, key: const ValueKey('format-summary'), style: Pro.mono.copyWith(fontSize: 11)) : null,
               child: SegmentedButton<bool>(
                 showSelectedIcon: false,
                 segments: [
-                  const ButtonSegment(value: false, icon: Icon(Icons.image_outlined, size: 18), label: Text('PNG Image')),
-                  ButtonSegment(value: true, enabled: _isVideo, icon: const Icon(Icons.movie_outlined, size: 18), label: const Text('MP4 Video')),
+                  if (_canReel) const ButtonSegment(value: true, icon: Icon(Icons.movie_outlined, size: 18), label: Text('Video (MP4)')),
+                  ButtonSegment(value: false, icon: const Icon(Icons.image_outlined, size: 18), label: Text(_canReel ? 'Photo (PNG)' : 'PNG Image')),
+                  if (!_canReel) ButtonSegment(value: true, enabled: _isVideo, icon: const Icon(Icons.movie_outlined, size: 18), label: const Text('MP4 Video')),
                 ],
                 selected: {_mp4},
                 onSelectionChanged: _busy ? null : (s) => setState(() => _mp4 = s.first),
               ),
             ),
+            if (_reel)
+              ProSection(
+                key: const ValueKey('reel-section'),
+                label: 'Photo to Video',
+                trailing: Text(_motion.summary, key: const ValueKey('reel-summary'), style: Pro.mono.copyWith(fontSize: 11)),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                  MotionControls(motion: _motion, enabled: !_busy, onChanged: _setMotion),
+                  const SizedBox(height: 6),
+                  Row(children: [
+                    const Icon(Icons.music_note_outlined, size: 18),
+                    const SizedBox(width: 8),
+                    Expanded(child: Text(_musicPath == null ? 'No background music' : 'Music: ${_musicPath!.split('/').last}', style: Pro.caption, overflow: TextOverflow.ellipsis)),
+                    if (widget.actions.pickMusic != null)
+                      TextButton(key: const ValueKey('reel-music'), onPressed: _busy ? null : () async { final p = _musicPath == null ? await widget.actions.pickMusic!() : null; if (mounted) setState(() => _musicPath = p); }, child: Text(_musicPath == null ? 'Add music' : 'Remove')),
+                  ]),
+                  const Text('The whole card (headline, badge, source credit, tweet quote, stickers, colour grade) is kept; the photo behind it slowly zooms in and out. Pick Photo (PNG) above for a lossless still.', style: Pro.caption),
+                ]),
+              ),
             if (_mp4)
               ProSection(
                 label: 'Preset',
@@ -195,7 +232,7 @@ class _ExportSheetState extends State<_ExportSheet> {
                     ),
                 ]),
               ),
-            if (_fixed)
+            if (_fixed && !_reel)
               ProSection(
                 label: 'Multi-ratio batch',
                 trailing: Switch(key: const ValueKey('batch-toggle'), value: _batch, onChanged: _busy ? null : (b) => setState(() => _batch = b)),
@@ -307,7 +344,7 @@ class _ExportSheetState extends State<_ExportSheet> {
             else
               FilledButton.icon(
                 key: const ValueKey('export-save'),
-                onPressed: _busy || (_batch && _fixed && _ratios.isEmpty) ? null : _go,
+                onPressed: _busy || (_batchOn && _ratios.isEmpty) ? null : _go,
                 icon: _busy ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)) : const Icon(Icons.download_rounded, size: 18),
                 label: Text(count > 1 ? 'Export $count ratios & Save' : 'Export & Save'),
               ),

@@ -59,6 +59,7 @@ Json applyTemplate(const Json& doc, const Json& tmpl) {
     out = src;
     for (auto k : {"id", "name", "createdAt", "kind", "starterId"}) out[k] = doc[k];
     out["templateId"] = tmpl.contains("id") ? tmpl["id"] : doc["templateId"];
+    if (doc.contains("motion") && !src.contains("motion")) out["motion"] = doc["motion"];  // v2.1.4: a template without a reel motion keeps the project's
     for (auto& b : out["blocks"]) if (b["role"] == "headline") b["text"] = headline;
     if (doc["canvas"]["background"]["type"] == "image" && out["canvas"]["background"]["type"] == "image")
       out["canvas"]["background"]["assetId"] = doc["canvas"]["background"]["assetId"];

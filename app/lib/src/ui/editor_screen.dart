@@ -639,7 +639,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     await showInspector(context, state: widget.state, session: ss, onChanged: _changed, onPickMedia: _pickMedia, panel: panel, onSubtitles: () => _openSubtitles(ss),
         onGraphics: () async { await showNewsGraphicsSheet(context, ss, _changed, () => _timelineMs(ss)); _changed(); },
         onVoiceover: () => _recordVoiceover(ss),
-        onExportReel: ss.document['kind'] == 'photo-graphic' ? () => _exportReel(ss) : null);
+        onExportReel: ss.document['kind'] != 'video' ? () => _exportReel(ss) : null);
     _syncHead(ss);
     await _syncMusic(ss);
     _changed();
@@ -663,6 +663,8 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     try {
       await showExportSheet(context, session: ss, onChanged: _changed, actions: ExportActions(
         single: (mp4, preset) => mp4 && kind == DesignKind.video ? _exportVideo(ss, preset: preset) : _exportPng(ss),
+        reel: kind == DesignKind.video ? null : (preset, audio) => _renderReel(ss, preset: preset, audio: audio),
+        pickMusic: kind == DesignKind.video ? null : () async => (await MediaService.pickAudio())?['path'] as String?,
         batch: (mp4, preset, ratios, status) => _exportBatch(ss, mp4 && kind == DesignKind.video, preset, ratios, status),
         cover: kind == DesignKind.video ? () async { final saved = await _exportCover(ss); return ExportOutcome(saved, 'Saved cover PNG to $saved'); } : null,
         background: kind == DesignKind.video ? (preset, ratios) => _enqueueBackground(ss, preset, ratios) : null,
@@ -1538,23 +1540,15 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     return saved;
   }
 
-  /// Photo -> MP4 Reel / Short: the C++ core renders the caption card over a transparent frame, PhotoVideoExporter.kt
-  /// animates the photo (Ken Burns), grades it, blurs privacy boxes and muxes optional music.
+  /// Photo (or any non-video project) -> MP4 from the Media panel: asks for optional music, shows a progress dialog and
+  /// renders with [_renderReel]. The Export & Share sheet calls [_renderReel] directly.
   Future<void> _exportReel(EditorSession ss) async {
     final messenger = ScaffoldMessenger.maybeOf(context);
     void say(String m, {String? share}) => messenger?.showSnackBar(SnackBar(
         content: Text(m), action: share == null ? null : SnackBarAction(label: 'Share', onPressed: () => MediaService.share(share))));
-    final doc = ss.document;
-    final bg = doc['canvas']['background'] as Map<String, dynamic>;
-    final id = bg['assetId'];
-    final photo = id is String && ss is FfiSession ? ss.assets[id] : null;
-    if (photo == null) {
-      say('Choose a photo first (Media).');
-      return;
-    }
     final music = await showDialog<String>(context: context, builder: (c) => AlertDialog(
           title: const Text('Background music?'),
-          content: const Text('Add a looping MP3 / M4A / WAV track under the Reel (fades out at the end).'),
+          content: const Text('Add a looping MP3 / M4A / WAV track under the video (fades out at the end).'),
           actions: [
             TextButton(key: const ValueKey('reel-cancel'), onPressed: () => Navigator.pop(c), child: const Text('Cancel')),
             TextButton(onPressed: () => Navigator.pop(c, ''), child: const Text('No music')),
@@ -1567,11 +1561,67 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
       final a = await MediaService.pickAudio();
       audio = a?['path'] as String?;
     }
+    if (!mounted) return;
+    final m = MotionSettings.fromJson(ss.document['motion']);
+    MediaService.wire();
+    MediaService.exportProgress.value = 0;
+    var dialogOpen = true;
+    unawaited(showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (c) => AlertDialog(
+        title: Text('Rendering ${m.durationSec} s video'),
+        content: ValueListenableBuilder<double>(
+          valueListenable: MediaService.exportProgress,
+          builder: (_, p, __) => Column(mainAxisSize: MainAxisSize.min, children: [LinearProgressIndicator(value: p), const SizedBox(height: 8), Text('${(p * 100).round()}%')]),
+        ),
+        actions: [TextButton(key: const ValueKey('reel-export-cancel'), onPressed: MediaService.cancelExport, child: const Text('Cancel'))],
+      ),
+    ).whenComplete(() => dialogOpen = false));
+    void closeDialog() {
+      if (dialogOpen && mounted) Navigator.of(context, rootNavigator: true).pop();
+    }
+    try {
+      final o = await _renderReel(ss, preset: ExportPreset.pro1080, audio: audio);
+      closeDialog();
+      say(o.summary, share: o.saved);
+    } on PlatformException catch (e) {
+      closeDialog();
+      say(e.code == 'cancelled' ? 'Video export cancelled' : 'Video export failed: ${e.message}');
+    } on Object catch (e) {
+      closeDialog();
+      say('Video export failed: $e');
+    }
+  }
+
+  /// A tiny solid PNG used as the "photo" for card-only projects (no photo attached): the card is rendered over it.
+  Future<String> _reelBackdrop(Map<String, dynamic> bg, String dir) async {
+    var color = const ui.Color(0xFF0E0F12);
+    final hex = bg['type'] == 'solid' ? bg['color'] : null;
+    if (hex is String && RegExp(r'^#[0-9a-fA-F]{6}$').hasMatch(hex)) color = ui.Color(0xFF000000 | int.parse(hex.substring(1), radix: 16));
+    final rec = ui.PictureRecorder();
+    ui.Canvas(rec).drawRect(const ui.Rect.fromLTWH(0, 0, 16, 16), ui.Paint()..color = color);
+    final img = await rec.endRecording().toImage(16, 16);
+    final bytes = (await img.toByteData(format: ui.ImageByteFormat.png))!.buffer.asUint8List();
+    final path = '$dir/reel_backdrop_${DateTime.now().microsecondsSinceEpoch}.png';
+    await File(path).writeAsBytes(bytes);
+    return path;
+  }
+
+  /// Any non-video project -> MP4: the C++ core renders the full caption card (headline, badge, source credit, tweet quote,
+  /// stickers, waveform...) over a transparent frame, PhotoVideoExporter.kt animates the photo behind it (default 8 s Zoom
+  /// In & Out), grades it, blurs privacy boxes and muxes optional music. Projects without a photo use a plain backdrop.
+  Future<ExportOutcome> _renderReel(EditorSession ss, {required ExportPreset preset, String? audio}) async {
+    final doc = ss.document;
+    final bg = doc['canvas']['background'] as Map<String, dynamic>;
+    final id = bg['assetId'];
+    final dir = await getTemporaryDirectory();
+    var photo = id is String && ss is FfiSession ? ss.assets[id] : null;
+    photo ??= await _reelBackdrop(bg, dir.path);
     widget.state.saveCurrent();
     final m = MotionSettings.fromJson(doc['motion']);
     final layout = ss.layout();
     final fw = (layout['frame']['width'] as num).toDouble(), fh = (layout['frame']['height'] as num).toDouble();
-    final dir = await getTemporaryDirectory();
     final overlay = '${dir.path}/reel_overlay_${DateTime.now().microsecondsSinceEpoch}.png';
     final clone = Map<String, dynamic>.from(jsonDecode(ss.toJson()) as Map);
     final file = clone.containsKey('document') ? (clone['document'] as Map).cast<String, dynamic>() : clone;
@@ -1586,56 +1636,29 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     } finally {
       c.dispose();
     }
-    final plan = presetPlan(ExportPreset.pro1080, fw, fh, m.durationSec.toDouble());
+    final plan = presetPlan(preset, fw, fh, m.durationSec.toDouble());
     MediaService.wire();
-    MediaService.exportProgress.value = 0;
-    var dialogOpen = true;
-    if (!mounted) return;
-    unawaited(showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (c) => AlertDialog(
-        title: Text('Rendering ${m.durationSec} s Reel'),
-        content: ValueListenableBuilder<double>(
-          valueListenable: MediaService.exportProgress,
-          builder: (_, p, __) => Column(mainAxisSize: MainAxisSize.min, children: [LinearProgressIndicator(value: p), const SizedBox(height: 8), Text('${(p * 100).round()}%')]),
-        ),
-        actions: [TextButton(key: const ValueKey('reel-export-cancel'), onPressed: MediaService.cancelExport, child: const Text('Cancel'))],
-      ),
-    ).whenComplete(() => dialogOpen = false));
-    void closeDialog() {
-      if (dialogOpen && mounted) Navigator.of(context, rootNavigator: true).pop();
-    }
-    try {
-      final r = await MediaService.exportPhotoVideo({
-        'photo': photo,
-        'overlay': overlay,
-        'width': plan.width,
-        'height': plan.height,
-        'fit': bg['fit'] ?? 'cover',
-        'focusX': (bg['focus']?['x'] as num?)?.toDouble() ?? 0.5,
-        'focusY': (bg['focus']?['y'] as num?)?.toDouble() ?? 0.5,
-        'scrim': bg['scrim'] == true,
-        'style': m.style.id,
-        'durationSec': m.durationSec,
-        'bitrate': plan.videoBps,
-        if (audio != null) 'bgAudio': audio,
-        'bgVolume': 0.6,
-        'fadeOut': 1.5,
-        ...wave2cExportArgs(doc),
-        ...wave2dReelArgs(doc),
-        'name': '${safeBaseName('${doc['name']}')}_${DateTime.now().millisecondsSinceEpoch}_reel.mp4',
-      });
-      closeDialog();
-      final saved = r['saved'] as String?;
-      say('Saved Reel · ${m.durationSec} s · ${saved ?? ''}', share: saved);
-    } on PlatformException catch (e) {
-      closeDialog();
-      say(e.code == 'cancelled' ? 'Reel export cancelled' : 'Reel export failed: ${e.message}');
-    } on Object catch (e) {
-      closeDialog();
-      say('Reel export failed: $e');
-    }
+    final r = await MediaService.exportPhotoVideo({
+      'photo': photo,
+      'overlay': overlay,
+      'width': plan.width,
+      'height': plan.height,
+      'fit': bg['fit'] ?? 'cover',
+      'focusX': (bg['focus']?['x'] as num?)?.toDouble() ?? 0.5,
+      'focusY': (bg['focus']?['y'] as num?)?.toDouble() ?? 0.5,
+      'scrim': bg['scrim'] == true,
+      'style': m.style.id,
+      'durationSec': m.durationSec,
+      'bitrate': plan.videoBps,
+      if (audio != null) 'bgAudio': audio,
+      'bgVolume': 0.6,
+      'fadeOut': 1.5,
+      ...wave2cExportArgs(doc),
+      ...wave2dReelArgs(doc),
+      'name': '${safeBaseName('${doc['name']}')}_${DateTime.now().millisecondsSinceEpoch}_reel.mp4',
+    });
+    final saved = r['saved'] as String?;
+    return ExportOutcome(saved, 'Saved ${m.summary} video to ${saved ?? ''}');
   }
 
   Future<ExportOutcome> _exportPng(EditorSession ss, {String? name}) async {

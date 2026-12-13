@@ -73,11 +73,11 @@ Json readCompareSettings(const Json& value);
 //   warmth -0.5..0.5, vignette 0..1} for photo + video posts. The sliders are authoritative (a preset chip sets them).
 // - top-level "privacyBoxes" [{id, style blur|pixelate, x, y (top-left, 0..1), w, h (0.05..0.9), strength 0.2..1}],
 //   always kept inside the frame, drawn on the media under the caption card.
-// - top-level "motion" {style zoomIn|zoomOut|panLeft|panRight|still, durationSec 5|8|10|15} (photo -> MP4 Ken Burns).
+// - top-level "motion" {style zoomInOut|zoomIn|zoomOut|panLeft|panRight|still, durationSec whole 3..120, default zoomInOut / 8} (photo or card -> MP4 Ken Burns; v2.1.4).
 // - video: blurBg + blurRadius 0..1 (blurred cover-fill behind a contained clip), transition none|crossfade|dipToBlack,
 //   transitionMs 200..800, freezeFrames [{id, atMs, durationMs 1000..5000, callout}] (sorted by atMs).
 extern const char* const kGradePresets[5];
-extern const char* const kMotionStyles[5];
+extern const char* const kMotionStyles[6];
 struct Grade { double brightness = 0, contrast = 1, saturation = 1, warmth = 0, vignette = 0; };
 constexpr double kGradeBrightnessMax = 0.5, kGradeContrastMin = 0.5, kGradeContrastMax = 1.5, kGradeSaturationMax = 2.0,
                  kGradeWarmthMax = 0.5, kGradeWarmthShift = 0.2, kVignetteStrength = 0.85, kVignetteInner = 0.35, kVignetteOuter = 1.0;

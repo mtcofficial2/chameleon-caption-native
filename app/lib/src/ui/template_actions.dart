@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import '../app_state.dart';
 import '../engine/engine.dart';
 import '../media.dart';
+import '../wave2c.dart';
 
 /// Rename / Duplicate / Delete for a saved template (web: +page.svelte and Inspector.svelte template rows).
 Future<void> showTemplateActions(BuildContext context, AppState state, Map<String, dynamic> tpl, {VoidCallback? onChanged}) async {
@@ -16,6 +17,10 @@ Future<void> showTemplateActions(BuildContext context, AppState state, Map<Strin
       child: Column(mainAxisSize: MainAxisSize.min, children: [
         ListTile(title: Text('${tpl['name']}', style: const TextStyle(fontWeight: FontWeight.w700))),
         ListTile(leading: const Icon(Icons.play_arrow_rounded), title: const Text('Use'), onTap: () => Navigator.pop(c, 'use')),
+        if (tpl['kind'] != 'video') ...[
+          ListTile(key: const ValueKey('tpl-use-video'), leading: const Icon(Icons.movie_creation_outlined), title: Text('Use as Video (${templateMotion(tpl).summary})'), onTap: () => Navigator.pop(c, 'use-video')),
+          ListTile(key: const ValueKey('tpl-convert-video'), leading: const Icon(Icons.video_library_outlined), title: const Text('Convert to Video Template'), onTap: () => Navigator.pop(c, 'convert-video')),
+        ],
         ListTile(leading: const Icon(Icons.copy_all_outlined), title: const Text('Duplicate'), onTap: () => Navigator.pop(c, 'duplicate')),
         ListTile(leading: const Icon(Icons.edit_outlined), title: const Text('Rename'), onTap: () => Navigator.pop(c, 'rename')),
         ListTile(leading: const Icon(Icons.ios_share_rounded), title: const Text('Export .chameleon.json'), onTap: () => Navigator.pop(c, 'export')),
@@ -28,6 +33,12 @@ Future<void> showTemplateActions(BuildContext context, AppState state, Map<Strin
   switch (action) {
     case 'use':
       state.startFromTemplate(jsonEncode(tpl), DesignKind.fromId('${tpl['kind']}'));
+    case 'use-video':
+      // the photo template opens as a photo project that carries the reel motion: Export & Share opens on Video (MP4)
+      state.startFromTemplate(jsonEncode(templateAsVideo(tpl)), DesignKind.fromId('${tpl['kind']}'));
+    case 'convert-video':
+      final nid = state.convertTemplateToVideo(id);
+      if (nid != null && context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Saved as a video template (8 s Zoom In & Out by default)')));
     case 'export':
       final messenger = ScaffoldMessenger.of(context);
       try {

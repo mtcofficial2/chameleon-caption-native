@@ -86,8 +86,9 @@ void main() {
     });
     test('motion settings validate durations', () {
       expect(MotionSettings.fromJson({'style': 'panRight', 'durationSec': 15}).frames, 450);
-      expect(MotionSettings.fromJson({'style': 'x', 'durationSec': 7}).toJson(), {'style': 'zoomIn', 'durationSec': 8});
-      expect(motionDurations, [5, 8, 10, 15]);
+      expect(MotionSettings.fromJson({'style': 'x', 'durationSec': 7}).toJson(), {'style': 'zoomInOut', 'durationSec': 7});
+      expect(MotionSettings.fromJson({'style': 'x', 'durationSec': 2}).toJson(), {'style': 'zoomInOut', 'durationSec': 8});
+      expect(motionDurations, [5, 8, 12, 15, 30, 60]);
     });
   });
 

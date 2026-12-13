@@ -18,7 +18,6 @@ String _signed(double v) => '${v >= 0 ? '+' : ''}${(v * 100).round()}';
 List<Widget> wave2cMediaSections(BuildContext context, EditorSession s, VoidCallback onChanged, VoidCallback refresh, {VoidCallback? onExportReel}) {
   final doc = s.document;
   final kind = doc['kind'] as String;
-  if (kind == 'caption-card') return const [];
   final isVideo = kind == 'video';
   final bg = doc['canvas']['background'] as Map<String, dynamic>;
   bool put(String p, Object? v) {
@@ -36,13 +35,15 @@ List<Widget> wave2cMediaSections(BuildContext context, EditorSession s, VoidCall
   }
 
   final v = (doc['video'] as Map?)?.cast<String, dynamic>();
+  // v2.1.4: a card-only project (no photo) can still be exported as a Zoom In & Out video (the card on a plain backdrop)
+  if (kind == 'caption-card') return [_motionSection(MotionSettings.fromJson(doc['motion']), put, onExportReel)];
   return [
     if (isVideo && v != null) _blurFillSection(BlurFill.of(v), bg['fit'] as String?, put),
     ColorGradeSection(session: s, onChanged: changed),
     PrivacySection(session: s, onChanged: changed),
     if (isVideo && v != null) _transitionSection(v, put, s),
     if (isVideo && v != null) FreezeListSection(session: s, onChanged: changed),
-    if (kind == 'photo-graphic') _motionSection(MotionSettings.fromJson(doc['motion']), put, onExportReel),
+    if (kind != 'video' && kind != 'caption-card') _motionSection(MotionSettings.fromJson(doc['motion']), put, onExportReel),
   ];
 }
 
@@ -91,24 +92,58 @@ Widget _transitionSection(Map<String, dynamic> v, bool Function(String, Object?)
   );
 }
 
-Widget _motionSection(MotionSettings m, bool Function(String, Object?) put, VoidCallback? onExportReel) => ProSection(
-      label: 'Motion · Reel / Short',
-      trailing: Text('${m.style.label} · ${m.durationSec}s', style: Pro.mono.copyWith(fontSize: 11)),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+/// Photo -> video controls shared by the editor (Media panel) and the Export & Share sheet: motion style, quick duration
+/// chips (5 / 8 / 12 / 15 / 30 / 60 s), a - / + stepper and a 3..120 s slider.
+class MotionControls extends StatelessWidget {
+  const MotionControls({super.key, required this.motion, required this.onChanged, this.enabled = true, this.showStyles = true});
+  final MotionSettings motion;
+  final ValueChanged<MotionSettings> onChanged;
+  final bool enabled, showStyles;
+
+  @override
+  Widget build(BuildContext context) {
+    final m = motion;
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      if (showStyles)
         Wrap(spacing: 8, runSpacing: 8, children: [
-          for (final s in MotionStyle.values)
-            ProPill(key: ValueKey('motion-${s.id}'), dense: true, label: s.label, on: s == m.style, onTap: () => put('/motion', MotionSettings(style: s, durationSec: m.durationSec).toJson())),
+          for (final st in MotionStyle.values)
+            ProPill(key: ValueKey('motion-${st.id}'), dense: true, label: st.label, on: st == m.style, onTap: enabled ? () => onChanged(m.copyWith(style: st)) : null),
         ]),
+      if (showStyles) const SizedBox(height: 10),
+      Wrap(spacing: 8, runSpacing: 8, children: [
+        for (final d in motionDurations)
+          ProPill(key: ValueKey('motion-dur-$d'), dense: true, label: '${d}s', on: d == m.durationSec, onTap: enabled ? () => onChanged(m.copyWith(durationSec: d)) : null),
+      ]),
+      const SizedBox(height: 4),
+      Row(children: [
+        IconButton(key: const ValueKey('motion-minus'), tooltip: 'Shorter', onPressed: enabled && m.durationSec > motionMinSec ? () => onChanged(m.copyWith(durationSec: m.durationSec - 1)) : null, icon: const Icon(Icons.remove_circle_outline)),
+        Expanded(
+          child: ProSlider(
+            label: 'Duration',
+            value: m.durationSec.toDouble(),
+            min: motionMinSec.toDouble(),
+            max: motionMaxSec.toDouble(),
+            format: (v) => '${v.round()} s',
+            onChanged: (v) { if (enabled) onChanged(m.copyWith(durationSec: v.round())); },
+          ),
+        ),
+        IconButton(key: const ValueKey('motion-plus'), tooltip: 'Longer', onPressed: enabled && m.durationSec < motionMaxSec ? () => onChanged(m.copyWith(durationSec: m.durationSec + 1)) : null, icon: const Icon(Icons.add_circle_outline)),
+      ]),
+    ]);
+  }
+}
+
+Widget _motionSection(MotionSettings m, bool Function(String, Object?) put, VoidCallback? onExportReel) => ProSection(
+      label: 'Photo to Video · Reel / Short',
+      trailing: Text(m.summary, style: Pro.mono.copyWith(fontSize: 11)),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        MotionControls(motion: m, onChanged: (n) => put('/motion', n.toJson())),
         const SizedBox(height: 8),
-        Wrap(spacing: 8, children: [
-          for (final d in motionDurations) ProPill(dense: true, label: '$d s', on: d == m.durationSec, onTap: () => put('/motion', MotionSettings(style: m.style, durationSec: d).toJson())),
-        ]),
-        const SizedBox(height: 8),
-        const Text('30 fps H.264 MP4 with the caption card on top. Optional background music, volume and fade-out come from the Audio settings of your last video or the picker in the export.', style: Pro.caption),
+        const Text('Default: 8 s smooth Zoom In & Out (slow cosine breathe, never shows an edge). 30 fps H.264 MP4 with your caption card on top. Optional background music comes from the picker in the export.', style: Pro.caption),
         if (onExportReel != null)
           Align(
             alignment: Alignment.centerLeft,
-            child: FilledButton.icon(key: const ValueKey('export-reel'), onPressed: onExportReel, icon: const Icon(Icons.movie_creation_outlined, size: 18), label: const Text('Export as Video (Reel / Short)')),
+            child: FilledButton.icon(key: const ValueKey('export-reel'), onPressed: onExportReel, icon: const Icon(Icons.movie_creation_outlined, size: 18), label: Text('Export as ${m.durationSec}s Video (MP4)')),
           ),
       ]),
     );

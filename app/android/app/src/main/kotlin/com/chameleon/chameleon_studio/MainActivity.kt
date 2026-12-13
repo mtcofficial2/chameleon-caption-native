@@ -324,7 +324,7 @@ class MainActivity : FlutterActivity() {
                                     photo = a["photo"] as String, overlayPng = a["overlay"] as String?, outPath = out.absolutePath,
                                     outW = (a["width"] as Number).toInt(), outH = (a["height"] as Number).toInt(),
                                     fitCover = a["fit"] != "contain", focusX = d("focusX", 0.5).toFloat(), focusY = d("focusY", 0.5).toFloat(),
-                                    style = (a["style"] as String?) ?: "zoomIn", durationSec = d("durationSec", 8.0),
+                                    style = (a["style"] as String?) ?: "zoomInOut", durationSec = d("durationSec", 8.0),
                                     progress = { p -> val pc = (p * 100).toInt(); if (pc != last) { last = pc; runOnUiThread { mediaChannel.invokeMethod("exportProgress", p) } } },
                                     cancelled = { exportCancel },
                                     bitrate = ((a["bitrate"] as Number?) ?: 0).toInt(),
