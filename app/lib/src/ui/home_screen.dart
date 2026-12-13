@@ -217,6 +217,8 @@ class _HomeScreenState extends State<HomeScreen> {
           padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
           sliver: SliverList.list(children: [
             Row(children: [
+              const ChameleonMark(size: 34),
+              const SizedBox(width: 10),
               const Expanded(child: Text('Projects', style: Pro.title)),
               ExportQueuePill(queue: state.exports),
               _SyncIcon(account: state.account, onTap: () => state.selectTab(AppTab.account)),
@@ -493,5 +495,32 @@ class _SyncIcon extends StatelessWidget {
                 };
           return ProIconButton(key: const ValueKey('sync-pill'), icon: icon, color: color, tooltip: tip, onTap: onTap);
         },
+      );
+}
+
+
+/// The Chameleon Studio app mark (lime-to-cyan "C" chameleon) shown in the Home header.
+class ChameleonMark extends StatelessWidget {
+  const ChameleonMark({super.key, this.size = 34});
+  static const asset = 'assets/branding/chameleon_mark.png';
+  final double size;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+        label: 'Chameleon Studio',
+        image: true,
+        child: ClipRRect(
+          key: const ValueKey('brand-mark'),
+          borderRadius: BorderRadius.circular(size * 0.26),
+          child: Image.asset(
+            asset,
+            width: size,
+            height: size,
+            fit: BoxFit.cover,
+            cacheWidth: 192,
+            filterQuality: FilterQuality.high,
+            errorBuilder: (_, __, ___) => SizedBox(width: size, height: size, child: const ColoredBox(color: Colors.black)),
+          ),
+        ),
       );
 }
