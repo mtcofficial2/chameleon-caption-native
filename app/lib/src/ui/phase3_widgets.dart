@@ -6,8 +6,10 @@ import 'package:flutter/services.dart';
 import '../engine/engine.dart';
 import '../media.dart';
 import '../phase3.dart';
+import '../wave2b.dart';
 import 'pro_widgets.dart';
 import 'theme.dart';
+import 'wave2b_widgets.dart';
 
 Map<String, dynamic> _video(EditorSession s) => (s.document['video'] as Map?)?.cast<String, dynamic>() ?? <String, dynamic>{};
 
@@ -314,6 +316,31 @@ class _SubtitlesSheetState extends State<SubtitlesSheet> {
 
   String _t(int ms) => clock(ms / 1000, tenths: true);
 
+  Future<void> _exportSrt() async {
+    final l = cues;
+    if (l.isEmpty) {
+      proToast(context, 'No cues to export yet.');
+      return;
+    }
+    try {
+      final saved = await MediaService.saveText(toSrt(l), srtFileName('${s.document['name'] ?? 'subtitles'}'));
+      if (!mounted || saved == null) return;
+      proToast(context, 'Saved $saved', actionLabel: 'Share', onAction: () => MediaService.share(saved));
+    } on PlatformException catch (e) {
+      if (mounted) proToast(context, e.message ?? 'Could not save the .srt');
+    }
+  }
+
+  Future<void> _findReplace() async {
+    final r = await showFindReplaceDialog(context, cues);
+    if (r == null || !mounted) return;
+    if (r.matches > 0) {
+      _nonce++;
+      _save(r.cues);
+    }
+    proToast(context, r.summary);
+  }
+
   @override
   Widget build(BuildContext context) {
     final v = _video(s);
@@ -369,6 +396,8 @@ class _SubtitlesSheetState extends State<SubtitlesSheet> {
               ProPill(label: 'Boxed pill', on: style == 'boxed', onTap: () { if (s.set('/video/subtitleStyle', 'boxed')) widget.onChanged(); setState(() {}); }),
               ProPill(label: 'Bottom outline', on: style == 'bottom', onTap: () { if (s.set('/video/subtitleStyle', 'bottom')) widget.onChanged(); setState(() {}); }),
             ]),
+            const SizedBox(height: 10),
+            WordHighlightControls(session: s, onChanged: () { widget.onChanged(); setState(() {}); }),
             ProSlider(label: 'Size', value: size * 100, min: 60, max: 180, format: (x) => '${x.round()}%', onStart: s.beginGroup, onEnd: s.endGroup,
                 onChanged: (x) { if (s.set('/video/subtitleSize', x.round() / 100)) widget.onChanged(); setState(() {}); }),
             ProSlider(label: 'Position', value: (((v['subtitleY'] as num?) ?? 0.82).toDouble()) * 100, min: 5, max: 95, format: (x) => '${x.round()}%', onStart: s.beginGroup, onEnd: s.endGroup,
@@ -378,6 +407,14 @@ class _SubtitlesSheetState extends State<SubtitlesSheet> {
             label: 'Cues',
             trailing: Text('${l.length}', style: Pro.mono),
             child: Column(children: [
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Wrap(spacing: 8, runSpacing: 6, children: [
+                  OutlinedButton.icon(key: const ValueKey('export-srt'), onPressed: l.isEmpty ? null : _exportSrt, icon: const Icon(Icons.ios_share_rounded, size: 18), label: const Text('Export .srt')),
+                  OutlinedButton.icon(key: const ValueKey('find-replace-btn'), onPressed: l.isEmpty ? null : _findReplace, icon: const Icon(Icons.find_replace_rounded, size: 18), label: const Text('Find & Replace')),
+                ]),
+              ),
+              const SizedBox(height: 8),
               if (l.isEmpty) const Align(alignment: Alignment.centerLeft, child: Text('No cues yet.', style: Pro.caption)),
               for (var i = 0; i < l.length; i++)
                 Padding(
@@ -437,11 +474,10 @@ class SubtitleOverlay extends StatelessWidget {
     final size = ((video['subtitleSize'] as num?) ?? 1).toDouble();
     return LayoutBuilder(builder: (context, c) {
       final fs = c.maxWidth * 0.045 * size;
-      final text = Text(
-        cue.text,
-        textAlign: TextAlign.center,
-        style: TextStyle(fontSize: fs, height: 1.08, fontWeight: FontWeight.w700, color: Colors.white, shadows: boxed ? null : const [Shadow(blurRadius: 3, color: Colors.black), Shadow(offset: Offset(1, 1), blurRadius: 2, color: Colors.black)]),
-      );
+      final base = TextStyle(fontSize: fs, height: 1.08, fontWeight: FontWeight.w700, color: Colors.white, shadows: boxed ? null : const [Shadow(blurRadius: 3, color: Colors.black), Shadow(offset: Offset(1, 1), blurRadius: 2, color: Colors.black)]);
+      final mode = WordHighlight.fromId(video['wordHighlight']);
+      final hl = hexToColor(video['wordHighlightColor'] is String ? video['wordHighlightColor'] as String : defaultHighlightColor, const Color(0xFFFFD60A));
+      final text = Text.rich(highlightedSubtitleSpan(cue, timelineMs, mode, hl, base), textAlign: TextAlign.center);
       return IgnorePointer(
         child: Align(
           alignment: Alignment(0, y * 2 - 1),

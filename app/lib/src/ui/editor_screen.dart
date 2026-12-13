@@ -28,6 +28,8 @@ import 'quote_edit.dart';
 import 'safe_zones.dart';
 import 'templates_sheet.dart';
 import 'timeline.dart';
+import 'wave2b_widgets.dart';
+import '../wave2b.dart';
 import 'theme.dart';
 
 /// Port of the web editor (src/routes/edit/+page.svelte): top bar, padded live preview with
@@ -572,7 +574,8 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
   }
 
   Future<void> _openPanel(EditorSession ss, InspectorPanel panel) async {
-    await showInspector(context, state: widget.state, session: ss, onChanged: _changed, onPickMedia: _pickMedia, panel: panel, onSubtitles: () => _openSubtitles(ss));
+    await showInspector(context, state: widget.state, session: ss, onChanged: _changed, onPickMedia: _pickMedia, panel: panel, onSubtitles: () => _openSubtitles(ss),
+        onGraphics: () async { await showNewsGraphicsSheet(context, ss, _changed, () => _timelineMs(ss)); _changed(); });
     _syncHead(ss);
     await _syncMusic(ss);
     _changed();
@@ -744,7 +747,11 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
                 Positioned.fill(
                   child: ValueListenableBuilder<double>(
                     valueListenable: _pos,
-                    builder: (context, p, _) => SubtitleOverlay(video: _vid(ss), timelineMs: _timelineMs(ss)),
+                    builder: (context, p, _) => Stack(fit: StackFit.expand, children: [
+                      LowerThirdsOverlay(video: _vid(ss), timelineMs: _timelineMs(ss)),
+                      SubtitleOverlay(video: _vid(ss), timelineMs: _timelineMs(ss)),
+                      TickerOverlay(video: _vid(ss), seconds: _timelineMs(ss) / 1000 / _speed(ss)),
+                    ]),
                   ),
                 ),
               // platform safe-zone guides: editor only, never part of the C++ render or any export
@@ -1494,6 +1501,7 @@ Future<Map<String, Object?>> phase3ExportArgs(EditorSession c, String clip, doub
     'subStyle': v['subtitleStyle'] ?? 'boxed',
     'subSize': ((v['subtitleSize'] as num?) ?? 1).toDouble(),
     'subY': ((v['subtitleY'] as num?) ?? 0.82).toDouble(),
+    ...wave2bExportArgs(v),
   };
   if (anim != CardAnimation.none) {
     final layout = c.layout();

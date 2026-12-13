@@ -97,6 +97,7 @@ std::vector<SubtitleChunk> chunkWords(const std::vector<TimedToken>& words, cons
     std::string t;
     for (auto* w : cur) { if (!t.empty()) t += ' '; t += w->text; }
     c.text = wrapTwoLines(t, opt.lineChars);
+    for (auto* w : cur) c.words.push_back(*w);
     out.push_back(std::move(c));
     cur.clear();
     chars = 0;
@@ -125,12 +126,50 @@ std::vector<SubtitleChunk> chunkWords(const std::vector<TimedToken>& words, cons
     }
   }
   out.erase(std::remove_if(out.begin(), out.end(), [](const SubtitleChunk& c) { return c.endMs <= c.startMs || c.text.empty(); }), out.end());
+  // Keep every word's real whisper timing, clamped inside its (possibly adjusted) cue and monotonic.
+  for (auto& c : out) {
+    int64_t prev = c.startMs;
+    for (auto& w : c.words) {
+      w.t0Ms = std::clamp(w.t0Ms, prev, c.endMs);
+      w.t1Ms = std::clamp(w.t1Ms, w.t0Ms, c.endMs);
+      prev = w.t0Ms;
+    }
+    if (!c.words.empty()) c.words.back().t1Ms = c.endMs;
+  }
   return out;
+}
+
+std::vector<TimedToken> interpolateWords(const std::string& text, int64_t startMs, int64_t endMs) {
+  std::vector<TimedToken> words;
+  std::string cur;
+  for (char ch : text + " ") {
+    if (std::isspace(static_cast<unsigned char>(ch))) { if (!cur.empty()) words.push_back({0, 0, cur}); cur.clear(); }
+    else cur += ch;
+  }
+  if (endMs < startMs) endMs = startMs;
+  size_t total = 0;
+  for (const auto& w : words) total += static_cast<size_t>(std::max(1, u8len(w.text)));
+  const double span = double(endMs - startMs);
+  size_t acc = 0;
+  for (auto& w : words) {
+    w.t0Ms = startMs + int64_t(span * double(acc) / double(total));
+    acc += static_cast<size_t>(std::max(1, u8len(w.text)));
+    w.t1Ms = startMs + int64_t(span * double(acc) / double(total));
+  }
+  return words;
 }
 
 std::string chunksToJson(const std::vector<SubtitleChunk>& chunks) {
   nlohmann::json a = nlohmann::json::array();
-  for (const auto& c : chunks) a.push_back({{"startMs", c.startMs}, {"endMs", c.endMs}, {"text", c.text}});
+  for (const auto& c : chunks) {
+    nlohmann::json o = {{"startMs", c.startMs}, {"endMs", c.endMs}, {"text", c.text}};
+    if (!c.words.empty()) {
+      nlohmann::json ws = nlohmann::json::array();
+      for (const auto& w : c.words) ws.push_back({{"text", w.text}, {"startMs", w.t0Ms}, {"endMs", w.t1Ms}});
+      o["words"] = std::move(ws);
+    }
+    a.push_back(std::move(o));
+  }
   return a.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
 }
 

@@ -41,6 +41,11 @@ class MediaService {
   static Future<Map<String, dynamic>?> pickAudio() async => (await _ch.invokeMethod<Map>('pickAudio'))?.cast<String, dynamic>();
   /// Text file contents (.srt subtitles), or null when cancelled.
   static Future<String?> pickText() => _ch.invokeMethod<String>('pickText');
+  /// Custom font (.ttf / .otf) copied into filesDir/custom-fonts after an sfnt check: {path, name, bytes}.
+  static Future<Map<String, dynamic>?> pickFont() async => (await _ch.invokeMethod<Map>('pickFont'))?.cast<String, dynamic>();
+  static Future<bool> deleteFont(String path) async => (await _ch.invokeMethod<bool>('deleteFont', {'path': path})) ?? false;
+  /// Saves text (e.g. an .srt) into Download/Chameleon; the returned key works with [share].
+  static Future<String?> saveText(String text, String name, {String mime = 'application/x-subrip'}) => _ch.invokeMethod<String>('saveText', {'text': text, 'name': name, 'mime': mime});
   static Future<Map<String, dynamic>?> pickLogo() async => (await _ch.invokeMethod<Map>('pickLogo'))?.cast<String, dynamic>();
   /// Opens the Android share sheet for a file saved by savePng / exportVideo (MediaStore content URI).
   static Future<void> share(String saved) => _ch.invokeMethod('share', {'saved': saved});

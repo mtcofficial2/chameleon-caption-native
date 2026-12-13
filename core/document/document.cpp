@@ -28,9 +28,13 @@ const std::vector<FontChoice>& fontCatalog() {
       {"syne", "Syne", "Sans"}, {"dm", "DM Sans", "Sans"}, {"shoulders", "Big Shoulders", "Sans"}};
   return f;
 }
+bool isCustomFontToken(const std::string& id) {
+  static const std::regex re("^custom:[a-z0-9][a-z0-9-]{0,47}$");
+  return id.size() <= 55 && std::regex_match(id, re);
+}
 bool isFontToken(const std::string& id) {
   for (auto& f : fontCatalog()) if (id == f.id) return true;
-  return false;
+  return isCustomFontToken(id);  // imported .ttf/.otf; the shaper falls back to sans when it is not on this device
 }
 
 int heightForAspect(const std::string& aspect, double width) {
@@ -149,6 +153,64 @@ double unit(const Json& v, double fb) { return v.is_number() && v.get<double>() 
 bool notBlank(const std::string& s) { return s.find_first_not_of(" \t\r\n") != std::string::npos; }
 }  // namespace
 
+Json defaultTicker() {
+  return Json{{"enabled", false}, {"items", Json::array()}, {"speed", "normal"}, {"bgColor", "#d92d20"}, {"textColor", "#ffffff"}, {"label", "BREAKING"}};
+}
+
+Json readTicker(const Json& row) {
+  Json o = defaultTicker();
+  if (!row.is_object()) return o;
+  o["enabled"] = at(row, "enabled").is_boolean() && at(row, "enabled").get<bool>();
+  Json items = Json::array();
+  auto addItem = [&](const std::string& raw) {
+    auto t = text(Json(raw), kMaxTickerItemText);
+    if (t && notBlank(*t) && items.size() < kMaxTickerItems) {
+      std::string v = *t;
+      size_t a = v.find_first_not_of(" \t\r\n"), b = v.find_last_not_of(" \t\r\n");
+      items.push_back(v.substr(a, b - a + 1));
+    }
+  };
+  const Json& it = at(row, "items");
+  if (it.is_array()) { for (auto& x : it) if (x.is_string()) addItem(x.get<std::string>()); }
+  else if (it.is_string()) {  // one "A • B • C" headline string
+    const std::string src = it.get<std::string>(), sep = "\xE2\x80\xA2";
+    size_t from = 0;
+    while (true) { size_t k = src.find(sep, from); addItem(src.substr(from, k == std::string::npos ? std::string::npos : k - from)); if (k == std::string::npos) break; from = k + sep.size(); }
+  }
+  o["items"] = items;
+  const Json& sp = at(row, "speed");
+  o["speed"] = sp == "slow" || sp == "fast" ? sp.get<std::string>() : std::string("normal");
+  o["bgColor"] = hexColor(at(row, "bgColor"), "#d92d20");
+  o["textColor"] = hexColor(at(row, "textColor"), "#ffffff");
+  auto label = at(row, "label").is_string() ? text(at(row, "label"), 24) : std::optional<std::string>("BREAKING");
+  o["label"] = label ? *label : std::string("BREAKING");
+  return o;
+}
+
+Json readLowerThirds(const Json& row) {
+  std::vector<Json> out;
+  if (row.is_array()) {
+    for (auto& c : row) {
+      if (out.size() >= kMaxLowerThirds) break;
+      if (!c.is_object()) continue;
+      auto a = numberIn(at(c, "startMs"), 0, 1e9), b = numberIn(at(c, "endMs"), 0, 1e9);
+      if (!a || !b) continue;
+      double st = std::round(*a), en = std::round(*b);
+      if (en <= st) continue;
+      auto id = text(at(c, "id"), 40);
+      auto name = at(c, "name").is_string() ? text(at(c, "name"), 60) : std::optional<std::string>(std::string());
+      auto role = at(c, "role").is_string() ? text(at(c, "role"), 80) : std::optional<std::string>(std::string());
+      out.push_back(Json{{"id", id && notBlank(*id) ? *id : "lt" + std::to_string(out.size() + 1)}, {"name", *name}, {"role", *role},
+                         {"startMs", static_cast<int64_t>(st)}, {"endMs", static_cast<int64_t>(en)},
+                         {"accentColor", hexColor(at(c, "accentColor"), "#d92d20")}, {"position", at(c, "position") == "right" ? "right" : "left"}});
+    }
+  }
+  std::stable_sort(out.begin(), out.end(), [](const Json& x, const Json& y) { return x["startMs"].get<int64_t>() < y["startMs"].get<int64_t>(); });
+  Json a = Json::array();
+  for (auto& c : out) a.push_back(c);
+  return a;
+}
+
 Json defaultVideoSettings(const std::string& today) {
   Json v;
   v["frame"] = "newsroom"; v["showBrand"] = true; v["brandName"] = "Chameleon"; v["showDate"] = true; v["autoDate"] = true;
@@ -164,6 +226,10 @@ Json defaultVideoSettings(const std::string& today) {
   v["bgAudioPath"] = nullptr; v["bgAudioName"] = nullptr; v["bgAudioVolume"] = kBgAudioVolumeDefault;
   v["segments"] = Json::array();
   v["subtitlesEnabled"] = false; v["subtitles"] = Json::array(); v["subtitleStyle"] = "boxed"; v["subtitleSize"] = 1; v["subtitleY"] = kSubtitleYDefault;
+  // Wave 2 Phase B: word-by-word highlight, scrolling news ticker, timed lower-third speaker cards.
+  v["wordHighlight"] = "off"; v["wordHighlightColor"] = "#ffd60a";
+  v["ticker"] = defaultTicker();
+  v["lowerThirds"] = Json::array();
   return v;
 }
 
@@ -203,7 +269,21 @@ Json readSubtitles(const Json& row) {
       if (!a || !b || !t) continue;
       double st = std::round(*a), en = std::round(*b);
       if (en <= st) continue;
-      cues.push_back(Json{{"startMs", static_cast<int64_t>(st)}, {"endMs", static_cast<int64_t>(en)}, {"text", *t}});
+      Json cue{{"startMs", static_cast<int64_t>(st)}, {"endMs", static_cast<int64_t>(en)}, {"text", *t}};
+      // Optional word timings (whisper word timestamps), clamped inside the cue; dropped when malformed.
+      if (at(c, "words").is_array() && !at(c, "words").empty()) {
+        Json ws = Json::array();
+        for (auto& w : at(c, "words")) {
+          if (ws.size() >= kMaxSubtitleWords || !w.is_object()) break;
+          auto wt = text(at(w, "text"), 80);
+          auto w0 = numberIn(at(w, "startMs"), 0, 1e9), w1 = numberIn(at(w, "endMs"), 0, 1e9);
+          if (!wt || !notBlank(*wt) || !w0 || !w1) { ws = Json::array(); break; }
+          double s0 = std::clamp(std::round(*w0), st, en), s1 = std::clamp(std::round(*w1), s0, en);
+          ws.push_back(Json{{"text", *wt}, {"startMs", static_cast<int64_t>(s0)}, {"endMs", static_cast<int64_t>(s1)}});
+        }
+        if (!ws.empty()) cue["words"] = ws;
+      }
+      cues.push_back(std::move(cue));
     }
   }
   std::stable_sort(cues.begin(), cues.end(), [](const Json& x, const Json& y) { return x["startMs"].get<int64_t>() < y["startMs"].get<int64_t>(); });
@@ -272,6 +352,11 @@ Json readVideoSettings(const Json& row, const std::string& today) {
   o["subtitleSize"] = ss ? num(*ss) : Json(1);
   auto sy = numberIn(at(row, "subtitleY"), kSubtitleYMin, kSubtitleYMax);
   o["subtitleY"] = sy ? num(*sy) : Json(kSubtitleYDefault);
+  const Json& wh = at(row, "wordHighlight");
+  o["wordHighlight"] = wh == "color" || wh == "pop" ? wh.get<std::string>() : std::string("off");
+  o["wordHighlightColor"] = hexColor(at(row, "wordHighlightColor"), "#ffd60a");
+  o["ticker"] = readTicker(at(row, "ticker"));
+  o["lowerThirds"] = readLowerThirds(at(row, "lowerThirds"));
   return o;
 }
 

@@ -5,6 +5,7 @@ import 'package:path_provider/path_provider.dart';
 import 'src/app_state.dart';
 import 'src/engine/engine.dart';
 import 'src/ui/app_shell.dart';
+import 'src/ui/wave2b_widgets.dart';
 import 'src/ui/theme.dart';
 
 /// Bundled OFL fonts -> C++ text engine (stb_truetype), loaded once at startup.
@@ -79,6 +80,8 @@ Future<void> main() async {
     try {
       final dir = await getApplicationDocumentsDirectory();
       engine.openStore('${dir.path}/chameleon.db');
+      final n = await loadCustomFonts(engine);  // imported .ttf/.otf (custom:<slug>) from app storage
+      if (n > 0) debugPrint('[chameleon] custom fonts loaded: $n');
     } on Object catch (e) {
       debugPrint('[chameleon] store unavailable: $e');
     }

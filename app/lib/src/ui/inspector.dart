@@ -24,6 +24,8 @@ import 'x_link_sheet.dart';
 import 'phase3_widgets.dart';
 import 'wave2_widgets.dart';
 import '../wave2.dart';
+import '../wave2b.dart';
+import 'wave2b_widgets.dart';
 
 /// The six editor dock panels (Media, Text, Layout, Style, Brand, Social) as clean dark sheets
 /// that leave the canvas visible. Every control writes through EditorSession.set (C++ document + undo).
@@ -39,17 +41,19 @@ enum InspectorPanel {
   final String title;
 }
 
-Future<void> showInspector(BuildContext context, {required AppState state, required EditorSession session, required VoidCallback onChanged, required VoidCallback onPickMedia, InspectorPanel panel = InspectorPanel.text, VoidCallback? onSubtitles}) {
+Future<void> showInspector(BuildContext context, {required AppState state, required EditorSession session, required VoidCallback onChanged, required VoidCallback onPickMedia, InspectorPanel panel = InspectorPanel.text, VoidCallback? onSubtitles, VoidCallback? onGraphics}) {
   return showProSheet(
     context,
     heightFactor: 0.6,
-    builder: (_) => Inspector(state: state, session: session, onChanged: onChanged, onPickMedia: onPickMedia, panel: panel, onSubtitles: onSubtitles),
+    builder: (_) => Inspector(state: state, session: session, onChanged: onChanged, onPickMedia: onPickMedia, panel: panel, onSubtitles: onSubtitles, onGraphics: onGraphics),
   );
 }
 
 class Inspector extends StatefulWidget {
-  const Inspector({super.key, required this.state, required this.session, required this.onChanged, required this.onPickMedia, this.panel = InspectorPanel.text, this.onSubtitles});
+  const Inspector({super.key, required this.state, required this.session, required this.onChanged, required this.onPickMedia, this.panel = InspectorPanel.text, this.onSubtitles, this.onGraphics});
   final VoidCallback? onSubtitles;
+  /// Opens the News graphics sheet (scrolling ticker + lower-third speaker cards).
+  final VoidCallback? onGraphics;
   final AppState state;
   final EditorSession session;
   final VoidCallback onChanged;
@@ -265,6 +269,23 @@ class _InspectorState extends State<Inspector> {
       ),
       _pillSection(),
       if ((isVideo && video != null) || kind == 'photo-graphic') _quoteSection(),
+      if (isVideo && video != null && widget.onGraphics != null)
+        ProSection(
+          label: 'News graphics',
+          trailing: Text('Ticker ${TickerSettings.fromJson(video!['ticker']).enabled ? 'On' : 'Off'} · ${lowerThirdsOf(video!).length} speakers', style: Pro.mono.copyWith(fontSize: 11)),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: OutlinedButton.icon(
+              key: const ValueKey('open-graphics'),
+              onPressed: () {
+                Navigator.pop(context);
+                widget.onGraphics!();
+              },
+              icon: const Icon(Icons.view_stream_outlined, size: 18),
+              label: const Text('Ticker & lower-thirds'),
+            ),
+          ),
+        ),
       if (isVideo && video != null && widget.onSubtitles != null)
         ProSection(
           label: 'Subtitles',
@@ -290,7 +311,7 @@ class _InspectorState extends State<Inspector> {
       ])),
       ProSection(
         label: 'Typeface',
-        trailing: Text(allFonts.firstWhere((f) => f.token == target?['font']['family'], orElse: () => allFonts.first).label),
+        trailing: Text(fontChoices().firstWhere((f) => f.token == target?['font']['family'], orElse: () => allFonts.first).label),
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           SegmentedButton<String>(
             showSelectedIcon: false,
@@ -303,19 +324,41 @@ class _InspectorState extends State<Inspector> {
             onSelectionChanged: (v) => setState(() => _fontTarget = v.first),
           ),
           const SizedBox(height: 12),
-          SizedBox(
-            height: 40,
-            child: ListView.separated(
-              key: const ValueKey('font-chips'),
-              scrollDirection: Axis.horizontal,
-              itemCount: allFonts.length,
-              separatorBuilder: (_, i) => const SizedBox(width: 8),
-              itemBuilder: (_, i) {
-                final f = allFonts[i];
-                return ProPill(label: f.label, on: target?['font']['family'] == f.token, onTap: () => put('/blocks/$targetIdx/font/family', f.token));
-              },
-            ),
+          ValueListenableBuilder<List<CustomFont>>(
+            valueListenable: customFonts,
+            builder: (context, custom, _) {
+              final fonts = fontChoices(custom);
+              return SizedBox(
+                height: 40,
+                child: ListView.separated(
+                  key: const ValueKey('font-chips'),
+                  scrollDirection: Axis.horizontal,
+                  itemCount: fonts.length + 1,
+                  separatorBuilder: (_, i) => const SizedBox(width: 8),
+                  itemBuilder: (_, i) {
+                    if (i == fonts.length) {
+                      return ActionChip(
+                        key: const ValueKey('import-font'),
+                        avatar: const Icon(Icons.add_rounded, size: 16),
+                        label: const Text('Import .ttf/.otf'),
+                        onPressed: () async {
+                          final f = await importCustomFont(context, widget.state.engine);
+                          if (f != null) put('/blocks/$targetIdx/font/family', f.token);
+                        },
+                      );
+                    }
+                    final f = fonts[i];
+                    final c = custom.where((x) => x.token == f.token).firstOrNull;
+                    return GestureDetector(
+                      onLongPress: c == null ? null : () async { await deleteCustomFont(context, widget.state.engine, c); if (mounted) setState(() {}); },
+                      child: ProPill(label: f.label, on: target?['font']['family'] == f.token, onTap: () => put('/blocks/$targetIdx/font/family', f.token)),
+                    );
+                  },
+                ),
+              );
+            },
           ),
+          if (customFonts.value.isNotEmpty) const Padding(padding: EdgeInsets.only(top: 6), child: Text('Long-press an imported font to delete it.', style: Pro.caption)),
         ]),
       ),
       if (head != null)

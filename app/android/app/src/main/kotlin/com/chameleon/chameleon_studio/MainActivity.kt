@@ -15,6 +15,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.media.ExifInterface
 import android.media.MediaMetadataRetriever
+import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -31,6 +32,7 @@ import java.util.concurrent.Executors
 class MainActivity : FlutterActivity() {
     private var pending: MethodChannel.Result? = null
     private var pendingJson: MethodChannel.Result? = null
+    private var pendingFont: MethodChannel.Result? = null
     @Volatile private var exportCancel = false
     private var exportBusy = false
     private val exportIo = Executors.newSingleThreadExecutor()
@@ -240,7 +242,18 @@ class MainActivity : FlutterActivity() {
                                 val segs = (a["segments"] as List<*>?)?.mapNotNull { m -> (m as? Map<*, *>)?.let { Segment(it["path"] as String, ((it["startMs"] as Number).toLong()) * 1000, ((it["endMs"] as Number).toLong()) * 1000) } }
                                     ?.takeIf { it.isNotEmpty() }
                                     ?: listOf(Segment(a["src"] as String, (d("trimStart", 0.0) * 1_000_000).toLong(), (d("trimEnd", 0.0) * 1_000_000).toLong()))
-                                val cues = (a["subtitles"] as List<*>?)?.mapNotNull { m -> (m as? Map<*, *>)?.let { Cue((it["startMs"] as Number).toLong(), (it["endMs"] as Number).toLong(), (it["text"] as String?) ?: "") } } ?: emptyList()
+                                val cues = (a["subtitles"] as List<*>?)?.mapNotNull { m -> (m as? Map<*, *>)?.let {
+                                    val words = (it["words"] as List<*>?)?.mapNotNull { x -> (x as? Map<*, *>)?.let { wd -> Word((wd["text"] as String?) ?: "", (wd["startMs"] as Number).toLong(), (wd["endMs"] as Number).toLong()) } } ?: emptyList()
+                                    Cue((it["startMs"] as Number).toLong(), (it["endMs"] as Number).toLong(), (it["text"] as String?) ?: "", words) } } ?: emptyList()
+                                val tk = (a["ticker"] as Map<*, *>?)?.let { t ->
+                                    val items = (t["items"] as List<*>?)?.mapNotNull { it as? String }?.filter { it.isNotBlank() } ?: emptyList()
+                                    if (items.isEmpty() && ((t["label"] as String?) ?: "").isBlank()) null
+                                    else Ticker(items, (t["speed"] as String?) ?: "normal", Wave2Graphics.parseColor(t["bgColor"] as String?, Color.rgb(217, 45, 32)),
+                                        Wave2Graphics.parseColor(t["textColor"] as String?, Color.WHITE), (t["label"] as String?) ?: "")
+                                }
+                                val lts = (a["lowerThirds"] as List<*>?)?.mapNotNull { m -> (m as? Map<*, *>)?.let {
+                                    LowerThird((it["name"] as String?) ?: "", (it["role"] as String?) ?: "", (it["startMs"] as Number).toLong(), (it["endMs"] as Number).toLong(),
+                                        Wave2Graphics.parseColor(it["accentColor"] as String?, Color.rgb(217, 45, 32)), it["position"] == "right") } } ?: emptyList()
                                 val info = VideoExporter(
                                     segments = segs, overlayPng = a["overlay"] as String?, outPath = out.absolutePath,
                                     outW = (a["width"] as Number).toInt(), outH = (a["height"] as Number).toInt(),
@@ -254,6 +267,9 @@ class MainActivity : FlutterActivity() {
                                     layers = (a["layers"] as List<*>?)?.map { it as String }, layerW = ((a["layerW"] as Number?) ?: 0).toInt(), layerH = ((a["layerH"] as Number?) ?: 0).toInt(),
                                     animation = (a["animation"] as String?) ?: "none",
                                     cues = cues, subStyle = (a["subStyle"] as String?) ?: "boxed", subSize = d("subSize", 1.0), subY = d("subY", 0.82),
+                                    wordHighlight = (a["wordHighlight"] as String?) ?: "off",
+                                    highlightColor = Wave2Graphics.parseColor(a["wordHighlightColor"] as String?, Color.rgb(255, 214, 10)),
+                                    ticker = tk, lowerThirds = lts,
                                 ).run()
                                 val name = (a["name"] as String?)?.takeIf { it.isNotBlank() } ?: ("chameleon_" + System.currentTimeMillis() + ".mp4")
                                 val saved = saveVideo(out, name)
@@ -269,6 +285,23 @@ class MainActivity : FlutterActivity() {
                             }
                         }
                     }
+                }
+                "pickFont" -> {
+                    if (pendingFont != null) { result.error("busy", "picker already open", null) } else {
+                        pendingFont = result
+                        startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply { addCategory(Intent.CATEGORY_OPENABLE); type = "*/*"
+                            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("font/ttf", "font/otf", "font/sfnt", "application/x-font-ttf", "application/x-font-otf", "application/font-sfnt", "application/vnd.ms-opentype", "application/octet-stream")) }, REQ_FONT)
+                    }
+                }
+                "deleteFont" -> {
+                    val path = call.argument<String>("path") ?: ""
+                    val dir = File(filesDir, "custom-fonts").canonicalPath
+                    val f = File(path)
+                    result.success(f.canonicalPath.startsWith(dir + File.separator) && f.delete())
+                }
+                "saveText" -> io.execute {
+                    val r = runCatching { saveText(call.argument<String>("text")!!, call.argument<String>("name")!!, call.argument<String>("mime") ?: "application/x-subrip") }
+                    runOnUiThread { r.fold({ result.success(it) }, { result.error("save", it.message, null) }) }
                 }
                 "saveJson" -> io.execute {
                     val r = runCatching { saveJson(call.argument<String>("json")!!, call.argument<String>("name")!!) }
@@ -293,6 +326,35 @@ class MainActivity : FlutterActivity() {
         if (Build.VERSION.SDK_INT >= 29) { values.clear(); values.put(MediaStore.Video.Media.IS_PENDING, 0); contentResolver.update(uri, values, null, null) }
         savedUris["Movies/Chameleon/" + name] = uri to "video/mp4"
         return "Movies/Chameleon/" + name
+    }
+
+    /** Text export (.srt subtitles) into Download/Chameleon, registered for one-tap share. */
+    private fun saveText(text: String, name: String, mime: String): String {
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.MIME_TYPE, mime)
+            if (Build.VERSION.SDK_INT >= 29) put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Chameleon")
+        }
+        val uri = contentResolver.insert(if (Build.VERSION.SDK_INT >= 29) MediaStore.Downloads.EXTERNAL_CONTENT_URI else MediaStore.Files.getContentUri("external"), values) ?: throw IllegalStateException("MediaStore refused the file")
+        contentResolver.openOutputStream(uri)!!.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+        val key = "Download/Chameleon/" + name
+        savedUris[key] = uri to "text/plain"
+        return key
+    }
+
+    /** Copies a picked .ttf/.otf into filesDir/custom-fonts after checking its sfnt signature. */
+    private fun importFont(uri: Uri): Map<String, Any> {
+        var name = "font.ttf"
+        runCatching { contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c -> if (c.moveToFirst()) name = c.getString(0) ?: name } }
+        val bytes = contentResolver.openInputStream(uri)!!.use { it.readBytes() }
+        if (bytes.size < 12 || bytes.size > 30 * 1024 * 1024) throw IllegalStateException("That file is not a font")
+        val sig = ((bytes[0].toInt() and 0xff) shl 24) or ((bytes[1].toInt() and 0xff) shl 16) or ((bytes[2].toInt() and 0xff) shl 8) or (bytes[3].toInt() and 0xff)
+        val ok = sig == 0x00010000 || sig == 0x4F54544F || sig == 0x74727565 || sig == 0x74746366  // TrueType, OTTO, true, ttcf
+        if (!ok) throw IllegalStateException("Choose a TrueType (.ttf) or OpenType (.otf) font")
+        val dir = File(filesDir, "custom-fonts").apply { mkdirs() }
+        val out = File(dir, stamp("font", if (sig == 0x4F54544F) ".otf" else ".ttf"))
+        FileOutputStream(out).use { it.write(bytes) }
+        return mapOf("path" to out.absolutePath, "name" to name.substringBeforeLast('.'), "bytes" to bytes.size)
     }
 
     private fun saveJson(json: String, name: String): String {
@@ -327,6 +389,17 @@ class MainActivity : FlutterActivity() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_FONT) {
+            val res = pendingFont ?: return
+            pendingFont = null
+            val u = data?.data
+            if (resultCode != Activity.RESULT_OK || u == null) { res.success(null); return }
+            io.execute {
+                val r = runCatching { importFont(u) }
+                runOnUiThread { r.fold({ res.success(it) }, { res.error("font", it.message, null) }) }
+            }
+            return
+        }
         if (requestCode == REQ_JSON) {
             val res = pendingJson ?: return
             pendingJson = null
@@ -478,7 +551,7 @@ class MainActivity : FlutterActivity() {
     }
 
     companion object {
-        private const val REQ_PICK = 4107; private const val REQ_JSON = 4108; private const val REQ_NOTIF = 4109
+        private const val REQ_PICK = 4107; private const val REQ_JSON = 4108; private const val REQ_FONT = 4110; private const val REQ_NOTIF = 4109
         private const val EXPORT_CHANNEL = "chameleon_exports"
         private const val NOTIF_PROGRESS = 7101; private const val NOTIF_DONE = 7200
         private const val EXTRA_OPEN_SAVED = "chameleon_open_saved"

@@ -12,6 +12,8 @@ struct FontChoice { const char* id; const char* name; const char* group; };
 // Accurate labels: "sans" is the system UI face (Segoe UI / Roboto / SF), "figtree" is Figtree.
 const std::vector<FontChoice>& fontCatalog();
 bool isFontToken(const std::string& id);
+// "custom:<slug>" (slug: a-z 0-9 '-', 1-48 chars) for a user-imported TrueType/OpenType font.
+bool isCustomFontToken(const std::string& id);
 
 constexpr double kCaptionScaleMin = 0.45, kCaptionScaleMax = 1.25, kTextScaleMin = 0.5, kTextScaleMax = 1.3;
 constexpr double kMaxExportSeconds = 180.0;
@@ -34,6 +36,13 @@ constexpr double kClipVolumeMax = 2.0, kAudioFadeMax = 5.0, kBgAudioVolumeDefaul
 constexpr double kSubtitleSizeMin = 0.6, kSubtitleSizeMax = 1.8, kSubtitleYMin = 0.05, kSubtitleYMax = 0.95, kSubtitleYDefault = 0.82;
 constexpr double kMinSegmentMs = 100;
 constexpr size_t kMaxSegments = 24, kMaxSubtitleCues = 600, kMaxSubtitleText = 240, kMaxMediaPath = 1024;
+// Wave 2 Phase B: wordHighlight off|color|pop + wordHighlightColor; subtitle cues may carry
+// words [{text,startMs,endMs}]; ticker {enabled, items[], speed slow|normal|fast, bgColor, textColor, label};
+// lowerThirds [{id,name,role,startMs,endMs,accentColor,position left|right}] (sorted by start).
+constexpr size_t kMaxSubtitleWords = 64, kMaxTickerItems = 20, kMaxTickerItemText = 160, kMaxLowerThirds = 40;
+Json defaultTicker();
+Json readTicker(const Json& value);
+Json readLowerThirds(const Json& value);
 double snapPlaybackSpeed(const Json& v);
 Json readSegments(const Json& value);
 Json readSubtitles(const Json& value);

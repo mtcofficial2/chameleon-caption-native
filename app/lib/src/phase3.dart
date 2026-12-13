@@ -183,17 +183,39 @@ int timelineMsAt(List<VideoSegment> s, int index, int sourceMs) {
 }
 
 // ---------------------------------------------------------------- #6 Timed subtitles
+/// One spoken word inside a cue (edit-timeline ms), from whisper word timestamps.
+class SubtitleWord {
+  const SubtitleWord(this.text, this.startMs, this.endMs);
+  final String text;
+  final int startMs, endMs;
+  Map<String, Object> toJson() => {'text': text, 'startMs': startMs, 'endMs': endMs};
+  static SubtitleWord? fromJson(Object? m) =>
+      m is Map && m['text'] is String && m['startMs'] is num && m['endMs'] is num ? SubtitleWord(m['text'] as String, (m['startMs'] as num).round(), (m['endMs'] as num).round()) : null;
+  @override
+  bool operator ==(Object other) => other is SubtitleWord && other.text == text && other.startMs == startMs && other.endMs == endMs;
+  @override
+  int get hashCode => Object.hash(text, startMs, endMs);
+  @override
+  String toString() => 'W($text $startMs-$endMs)';
+}
+
 class SubtitleCue {
-  const SubtitleCue(this.startMs, this.endMs, this.text);
+  const SubtitleCue(this.startMs, this.endMs, this.text, [this.words = const []]);
   final int startMs, endMs;
   final String text;
-  Map<String, Object> toJson() => {'startMs': startMs, 'endMs': endMs, 'text': text};
-  static SubtitleCue? fromJson(Object? m) =>
-      m is Map && m['startMs'] is num && m['endMs'] is num ? SubtitleCue((m['startMs'] as num).round(), (m['endMs'] as num).round(), '${m['text'] ?? ''}') : null;
+  /// Optional per-word timings (empty for manual / .srt cues: they are interpolated when highlighting).
+  final List<SubtitleWord> words;
+  Map<String, Object> toJson() => {'startMs': startMs, 'endMs': endMs, 'text': text, if (words.isNotEmpty) 'words': [for (final w in words) w.toJson()]};
+  static SubtitleCue? fromJson(Object? m) {
+    if (m is! Map || m['startMs'] is! num || m['endMs'] is! num) return null;
+    final ws = m['words'] is List ? [for (final w in m['words'] as List) SubtitleWord.fromJson(w)] : const <SubtitleWord?>[];
+    return SubtitleCue((m['startMs'] as num).round(), (m['endMs'] as num).round(), '${m['text'] ?? ''}', ws.contains(null) ? const [] : ws.whereType<SubtitleWord>().toList());
+  }
   @override
-  bool operator ==(Object other) => other is SubtitleCue && other.startMs == startMs && other.endMs == endMs && other.text == text;
+  bool operator ==(Object other) =>
+      other is SubtitleCue && other.startMs == startMs && other.endMs == endMs && other.text == text && other.words.length == words.length && Iterable.generate(words.length).every((i) => other.words[i] == words[i]);
   @override
-  int get hashCode => Object.hash(startMs, endMs, text);
+  int get hashCode => Object.hash(startMs, endMs, text, Object.hashAll(words));
   @override
   String toString() => 'Cue($startMs-$endMs "$text")';
 }
@@ -315,7 +337,7 @@ List<SubtitleCue> parseWhisperCues(String? src) {
     if (c == null) continue;
     final t = c.text.trim();
     if (t.isEmpty || c.endMs <= c.startMs || c.startMs < 0) continue;
-    out.add(SubtitleCue(c.startMs, c.endMs, t));
+    out.add(SubtitleCue(c.startMs, c.endMs, t, c.words));
   }
   out.sort((x, y) => x.startMs.compareTo(y.startMs));
   return out;

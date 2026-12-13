@@ -43,7 +43,7 @@ import kotlin.math.roundToLong
 
 /** One piece of the edit: [startUs, endUs] of a source clip. */
 data class Segment(val path: String, val startUs: Long, val endUs: Long)
-data class Cue(val startMs: Long, val endMs: Long, val text: String)
+data class Cue(val startMs: Long, val endMs: Long, val text: String, val words: List<Word> = emptyList())
 
 /**
  * Hardware MP4 export: for each ordered segment, MediaExtractor -> MediaCodec decoder -> SurfaceTexture (OES) ->
@@ -80,6 +80,11 @@ class VideoExporter(
     private val subStyle: String = "boxed",
     private val subSize: Double = 1.0,
     private val subY: Double = 0.82,
+    /** Wave 2 Phase B: word highlight (off / color / pop), news ticker, lower-third speaker cards. */
+    private val wordHighlight: String = "off",
+    private val highlightColor: Int = Color.rgb(255, 214, 10),
+    private val ticker: Ticker? = null,
+    private val lowerThirds: List<LowerThird> = emptyList(),
 ) {
     private val w = outW and 1.inv()
     private val h = outH and 1.inv()
@@ -96,6 +101,11 @@ class VideoExporter(
     private var subTex = 0
     private var subCue: Cue? = null
     private var subVisible = false
+    private var subWord = -2
+    private var tickTex = 0
+    private var tickBmp: Bitmap? = null
+    private var ltTex = 0
+    private var ltKey = ""
     private val frameLock = Object()
     private var frameAvailable = false
 
@@ -386,9 +396,13 @@ class VideoExporter(
         for (c in cues) { if (c.startMs > ms) break; if (ms < c.endMs) hit = c }
         if (hit == null || hit.text.isBlank()) { subVisible = false; return }
         subVisible = true
-        if (hit == subCue && subTex != 0) return
+        val words = if (wordHighlight == "off") emptyList() else Wave2Graphics.wordsOf(hit)
+        val active = if (words.isEmpty()) -1 else Wave2Graphics.activeWord(words, ms)
+        if (hit == subCue && active == subWord && subTex != 0) return
         subCue = hit
-        val bmp = renderSubtitle(hit.text, w, h, subStyle, subSize, subY)
+        subWord = active
+        val bmp = if (words.isEmpty()) renderSubtitle(hit.text, w, h, subStyle, subSize, subY)
+            else Wave2Graphics.renderSubtitle(hit.text, words, active, wordHighlight, highlightColor, w, h, subStyle, subSize, subY)
         if (subTex == 0) subTex = newTex2d() else GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, subTex)
         GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
         bmp.recycle()
@@ -437,6 +451,44 @@ class VideoExporter(
         } else drawLayer(overlayTex, 1f)
         updateSubtitle(outUs)
         if (subVisible) drawLayer(subTex, 1f)
+        drawLowerThirds(outUs)
+        drawTicker(outUs)
+    }
+
+    private val tickerLoop: Double by lazy { ticker?.let { Wave2Graphics.loopPx(it, w, h) } ?: 0.0 }
+
+    /** Ticker strip re-rendered each frame (scroll offset follows output time) and drawn along the bottom edge. */
+    private fun drawTicker(outUs: Long) {
+        val t = ticker ?: return
+        val off = Wave2Graphics.tickerOffset(outUs / 1e6, Wave2Graphics.tickerSpeedPx(t.speed, w), tickerLoop)
+        val bmp = Wave2Graphics.renderTicker(t, w, h, off, tickBmp)
+        tickBmp = bmp
+        if (tickTex == 0) tickTex = newTex2d() else GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tickTex)
+        GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+        GLES20.glEnable(GLES20.GL_BLEND); GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+        GLES20.glUseProgram(overlayProgram)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0); GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tickTex)
+        GLES20.glUniform1i(GLES20.glGetUniformLocation(overlayProgram, "uTex"), 0)
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(overlayProgram, "uAlpha"), 1f)
+        val top = -1f + bmp.height * 2f / h
+        drawQuad(overlayProgram, fb(-1f, -1f, 1f, -1f, -1f, top, 1f, top), fb(0f, 1f, 1f, 1f, 0f, 0f, 1f, 0f))
+    }
+
+    private fun drawLowerThirds(outUs: Long) {
+        if (lowerThirds.isEmpty()) return
+        val ms = (outUs / 1000.0 * speed).toLong()
+        val vis = lowerThirds.mapNotNull { lt -> Wave2Graphics.lowerThirdProgress(lt, ms).takeIf { it > 0.0 }?.let { lt to it } }
+        if (vis.isEmpty()) return
+        val key = vis.joinToString("|") { it.first.hashCode().toString() + ":" + (it.second * 100).toInt() }
+        if (key != ltKey || ltTex == 0) {
+            ltKey = key
+            val shift = if (ticker != null) (h * Wave2Graphics.TICKER_H).toFloat() else 0f
+            val bmp = Wave2Graphics.renderLowerThirds(vis, w, h, shift)
+            if (ltTex == 0) ltTex = newTex2d() else GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, ltTex)
+            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+            bmp.recycle()
+        }
+        drawLayer(ltTex, 1f)
     }
 
     companion object {
