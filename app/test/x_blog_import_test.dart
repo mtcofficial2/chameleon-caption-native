@@ -168,7 +168,7 @@ void main() {
       final state = newState();
       final img = File('${tmp.path}/post_main2.img')..writeAsBytesSync(await _pngBytes());
       final bar = await renderTweetBarPng(_post(), outPath: '${tmp.path}/bar.png');
-      expect(bar.width, 1200);
+      expect(bar.width, kXQuoteExportWidth.round());
       state.startFromPostImport(title: '', credit: xCreditJson(_post()), imagePath: img.path, quote: bar, clearHeadline: true);
       final doc = state.session!.document;
       expect(doc['canvas']['background']['assetId'], isNotNull);
@@ -329,7 +329,7 @@ void main() {
       expect(r.title, '');
       expect(r.imagePath, isNotNull);
       expect(File(r.quote!.path).existsSync(), isTrue);
-      expect(r.quote!.width, 1200);
+      expect(r.quote!.width, kXQuoteExportWidth.round());
     });
   });
 
@@ -462,7 +462,7 @@ void main() {
       expect(r.title, '');
       await tester.runAsync(() async {
         final img = (await (await ui.instantiateImageCodec(File(r.quote!.path).readAsBytesSync())).getNextFrame()).image;
-        final noPhotos = XQuoteCardPainter(_post(), style: const TweetStyle(), media: const []).height;
+        final noPhotos = XQuoteCardPainter(_post(), width: kXQuoteExportWidth, style: const TweetStyle(), media: const []).height;
         expect(img.height, lessThanOrEqualTo(noPhotos.round() + 2)); // photo grid is not drawn in the tweet bar
         img.dispose();
       });

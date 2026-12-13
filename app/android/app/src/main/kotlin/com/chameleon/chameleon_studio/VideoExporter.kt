@@ -186,7 +186,7 @@ class VideoExporter(
 
         val outFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-            setInteger(MediaFormat.KEY_BIT_RATE, if (bitrate > 0) bitrate.coerceIn(300_000, 20_000_000) else if (w * h >= 1080 * 1080) 10_000_000 else 6_000_000)
+            setInteger(MediaFormat.KEY_BIT_RATE, if (bitrate > 0) bitrate.coerceIn(300_000, 60_000_000) else if (w * h >= 1080 * 1080) 16_000_000 else 8_000_000)
             if (bitrate > 0) setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
             setInteger(MediaFormat.KEY_FRAME_RATE, 30)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)

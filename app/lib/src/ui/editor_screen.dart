@@ -792,7 +792,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
               if (_showLayers)
                 ..._layerStack()
               else if (_frame != null)
-                RawImage(image: _frame, fit: BoxFit.fill, filterQuality: FilterQuality.medium)
+                RawImage(image: _frame, fit: BoxFit.fill, filterQuality: FilterQuality.high)
               else
                 const Center(child: SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2))),
               ValueListenableBuilder<int?>(
@@ -868,13 +868,13 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
   List<Widget> _layerStack() {
     final l = _layers!, g = _drag!;
     return [
-      RepaintBoundary(child: RawImage(image: l.base, fit: BoxFit.fill, filterQuality: FilterQuality.medium)),
+      RepaintBoundary(child: RawImage(image: l.base, fit: BoxFit.fill, filterQuality: FilterQuality.high)),
       AnimatedBuilder(
         animation: Listenable.merge([g.offset, g.scale]),
         builder: (context, child) => Transform(transform: g.transform(), transformHitTests: false, child: child),
-        child: RepaintBoundary(child: RawImage(image: l.card, fit: BoxFit.fill, filterQuality: FilterQuality.medium)),
+        child: RepaintBoundary(child: RawImage(image: l.card, fit: BoxFit.fill, filterQuality: FilterQuality.high)),
       ),
-      RepaintBoundary(child: RawImage(image: l.top, fit: BoxFit.fill, filterQuality: FilterQuality.medium)),
+      RepaintBoundary(child: RawImage(image: l.top, fit: BoxFit.fill, filterQuality: FilterQuality.high)),
     ];
   }
 

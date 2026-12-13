@@ -130,12 +130,12 @@ void main() {
       await expectLater(fetchXPost('hello'), throwsA(isA<XFetchError>()));
     });
 
-    testWidgets('renders a 1200 px quote card PNG in dark and light themes', (tester) async {
+    testWidgets('renders a 2160 px quote card PNG in dark and light themes', (tester) async {
       await tester.runAsync(() async {
         final post = XPost(id: '1', name: 'Jane Reporter', handle: 'jane', text: 'Breaking: rains return to Kampala this evening. More updates soon.', verified: true, createdAt: DateTime(2026, 12, 12, 21, 5));
         for (final dark in [true, false]) {
           final r = await XQuoteCardPainter(post, dark: dark).toPng();
-          expect(r.width, 1200);
+          expect(r.width, kXQuoteExportWidth.round());
           expect(r.height, greaterThan(250));
           expect(r.png.sublist(1, 4), [0x50, 0x4E, 0x47]); // "PNG"
           final codec = await ui.instantiateImageCodec(r.png);

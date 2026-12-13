@@ -4,9 +4,9 @@ import 'engine/engine.dart';
 
 // ---------------------------------------------------------------- #17 Platform export presets
 enum ExportPreset {
-  pro1080('pro1080', '1080p Pro', 'Full 1080p · ~12 Mbps · razor-sharp'),
+  pro1080('pro1080', '1080p Pro', 'Full 1080p · ~20 Mbps · razor-sharp'),
   whatsapp('whatsapp', 'WhatsApp-Ready', 'Under 16 MB · bitrate fitted to the clip'),
-  fast720('fast720', 'Fast 720p', '720p · ~4.5 Mbps · quick drafts');
+  fast720('fast720', 'Fast 720p', '720p · ~9 Mbps · quick drafts');
 
   const ExportPreset(this.id, this.label, this.blurb);
   final String id, label, blurb;
@@ -23,7 +23,8 @@ const int whatsappLimitBytes = 16 * 1024 * 1024;
 /// Target ceiling for WhatsApp exports: 15.5 MB leaves room for the MP4 container.
 const int whatsappTargetBytes = 15 * 1024 * 1024 + 512 * 1024;
 const int defaultAudioBps = 128000;
-const int pro1080Bps = 12000000, fast720Bps = 4500000;
+/// v2.1.7: crisp-by-default bitrates (20 Mbps at 1080p, scaled with the pixel count for 720p) so H.264 never smears photo detail.
+const int pro1080Bps = 20000000, fast720Bps = 9000000;
 
 /// Video bitrate (bits/s) so [seconds] of H.264 + AAC at [audioBps] lands under [targetBytes]
 /// (3% muxer overhead reserved). Clamped to 0.4–8 Mbps.

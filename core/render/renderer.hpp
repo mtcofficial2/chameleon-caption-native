@@ -39,6 +39,7 @@ class Renderer {
   bool drawCompare(const Json& doc, Bitmap& out);
   void drawStickers(Bitmap& out, const Json& doc, float scale);
   void drawOverlay(Bitmap& out, const Json& doc, const std::string& today, float scale, unsigned layers);
+  float losslessStillScale(const Json& doc);
   std::shared_ptr<const Image> loadAsset(const std::string& id, int maxW, int maxH);
   BitmapPool pool_;
   std::map<std::string, std::string> assetPaths_;

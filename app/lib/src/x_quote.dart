@@ -248,8 +248,8 @@ Future<List<ui.Image>> fetchTweetMediaImages(List<String> sources, {http.Client?
     try {
       final Uint8List bytes;
       if (RegExp(r'^https?://', caseSensitive: false).hasMatch(src)) {
-        final r = await c.get(Uri.parse(src)).timeout(timeout);
-        if (r.statusCode != 200 || r.bodyBytes.isEmpty) return null;
+        final r = await getFullResImage(c, src, timeout: timeout);
+        if (r == null) return null;
         bytes = r.bodyBytes;
       } else {
         final path = src.startsWith('file://') ? Uri.parse(src).toFilePath() : src;
@@ -257,15 +257,25 @@ Future<List<ui.Image>> fetchTweetMediaImages(List<String> sources, {http.Client?
         if (!await f.exists()) return null;
         bytes = await f.readAsBytes().timeout(timeout);
       }
-      var codec = await ui.instantiateImageCodec(bytes);
-      var img = (await codec.getNextFrame()).image;
-      if (img.width > _maxMediaDecodeWidth) {
-        final big = img;
-        codec = await ui.instantiateImageCodec(bytes, targetWidth: _maxMediaDecodeWidth);
-        img = (await codec.getNextFrame()).image;
-        big.dispose();
+      // Decode at the photo's native resolution. Only an extreme (> 4096 px long edge) photo is capped, and only for memory safety.
+      final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+      final ui.ImageDescriptor desc;
+      try {
+        desc = await ui.ImageDescriptor.encoded(buffer);
+      } finally {
+        buffer.dispose();
       }
-      return img;
+      final long = math.max(desc.width, desc.height);
+      final capIt = long > maxMediaDecodeEdge;
+      final codec = await desc.instantiateCodec(
+        targetWidth: capIt && desc.width >= desc.height ? maxMediaDecodeEdge : null,
+        targetHeight: capIt && desc.height > desc.width ? maxMediaDecodeEdge : null,
+      );
+      try {
+        return (await codec.getNextFrame()).image;
+      } finally {
+        desc.dispose();
+      }
     } on Object {
       return null;
     }
@@ -279,7 +289,58 @@ Future<List<ui.Image>> fetchTweetMediaImages(List<String> sources, {http.Client?
   }
 }
 
-const _maxMediaDecodeWidth = 1600;
+/// Longest edge a decoded tweet photo may have. Normal photos (anything up to 4096 px) are never downscaled; only a larger phone photo is capped for memory safety.
+const int maxMediaDecodeEdge = 4096;
+
+/// Width of the exported Tweet Quote overlay PNG (card layout is resolution independent: 1 design unit = width / 600 px).
+/// 2160 px stays tack-sharp when the card is placed on a 1080p or 4K canvas.
+const double kXQuoteExportWidth = 2160;
+
+/// Upgrades a `pbs.twimg.com/media/...` photo URL to X's full-resolution original (`name=orig`). The format (jpg / png / webp) is kept:
+/// it comes from `?format=`, else from the file extension, else jpg. Any other query params are preserved. Non-X URLs are returned unchanged.
+String upgradeXMediaUrl(String url) {
+  final Uri u;
+  try {
+    u = Uri.parse(url.trim());
+  } on FormatException {
+    return url;
+  }
+  if (u.host.toLowerCase() != 'pbs.twimg.com' || !u.path.startsWith('/media/')) return url;
+  var path = u.path;
+  String? ext;
+  final m = RegExp(r'\.([A-Za-z0-9]{3,4})$').firstMatch(path);
+  if (m != null) {
+    ext = m.group(1)!.toLowerCase();
+    path = path.substring(0, m.start);
+  }
+  final fmt = (u.queryParameters['format'] ?? ext ?? 'jpg').toLowerCase();
+  final rest = <String>[
+    for (final e in u.queryParameters.entries)
+      if (e.key != 'format' && e.key != 'name') '${Uri.encodeQueryComponent(e.key)}=${Uri.encodeQueryComponent(e.value)}',
+  ];
+  return 'https://pbs.twimg.com$path?format=${Uri.encodeQueryComponent(fmt)}${rest.isEmpty ? '' : '&${rest.join('&')}'}&name=orig';
+}
+
+/// GETs an image, asking X for the full-resolution original first ([upgradeXMediaUrl]) and falling back to [url] itself when the
+/// upgraded request is not a 200 with a body (or throws). Returns the successful response, or null when both fail. Never re-encodes.
+Future<http.Response?> getFullResImage(http.Client c, String url, {Duration timeout = const Duration(seconds: 12), Map<String, String>? headers}) async {
+  final up = upgradeXMediaUrl(url);
+  if (up != url) {
+    try {
+      final r = await c.get(Uri.parse(up), headers: headers).timeout(timeout);
+      if (r.statusCode == 200 && r.bodyBytes.isNotEmpty) return r;
+    } on Object {
+      // fall through to the original URL
+    }
+  }
+  try {
+    final r = await c.get(Uri.parse(url), headers: headers).timeout(timeout);
+    if (r.statusCode == 200 && r.bodyBytes.isNotEmpty) return r;
+  } on Object {
+    // handled below
+  }
+  return null;
+}
 
 /// Parses a typed traffic count: plain numbers ("12400", "1,250,000") or shorthand ("12.4K", "1.2M", "3.5B"; case-insensitive,
 /// commas and spaces ignored). Empty, negative, fractional-without-unit, or otherwise invalid input returns null.
@@ -542,7 +603,7 @@ class XQuoteCardPainter {
       c.save();
       c.clipRRect(rr);
       c.drawRect(r, Paint()..color = sub.withAlpha(40));
-      paintImage(canvas: c, rect: r, image: photos[i], fit: BoxFit.cover, filterQuality: FilterQuality.high);
+      drawXQuoteImageCover(c, r, photos[i]);
       c.restore();
       c.drawRRect(rr, Paint()..color = sub.withAlpha(70)..style = PaintingStyle.stroke..strokeWidth = math.max(1, _k));
     }
@@ -620,7 +681,7 @@ class XQuoteCardPainter {
     if (img != null) {
       c.save();
       c.clipPath(Path()..addOval(Rect.fromCircle(center: center, radius: av / 2)));
-      paintImage(canvas: c, rect: Rect.fromCircle(center: center, radius: av / 2), image: img, fit: BoxFit.cover, filterQuality: FilterQuality.high);
+      drawXQuoteImageCover(c, Rect.fromCircle(center: center, radius: av / 2), img);
       c.restore();
     } else {
       c.drawCircle(center, av / 2, Paint()..color = const Color(0xFF1D9BF0));
@@ -699,7 +760,10 @@ class XQuoteCardPainter {
   }
 
   /// Renders to lossless PNG bytes.
-  Future<({Uint8List png, int width, int height})> toPng() async {
+  /// Always at least [minWidth] px wide (default [kXQuoteExportWidth]) so the card and its photos stay sharp on 1080p / 4K exports;
+  /// the layout is resolution independent, so the aspect ratio is unchanged.
+  Future<({Uint8List png, int width, int height})> toPng({double minWidth = kXQuoteExportWidth}) async {
+    if (width < minWidth) return XQuoteCardPainter(post, dark: dark, avatar: avatar, width: minWidth, style: style, media: media).toPng(minWidth: minWidth);
     final h = height;
     final rec = ui.PictureRecorder();
     paint(Canvas(rec, Rect.fromLTWH(0, 0, width, h)));
@@ -708,6 +772,20 @@ class XQuoteCardPainter {
     img.dispose();
     return (png: bytes!.buffer.asUint8List(), width: width.round(), height: h.round());
   }
+}
+
+/// The paint every tweet photo and avatar is drawn with: high-quality (bicubic / mipmapped) sampling, anti-aliased.
+Paint xQuoteImagePaint() => Paint()
+  ..filterQuality = FilterQuality.high
+  ..isAntiAlias = true;
+
+/// Draws [img] into [dst] with BoxFit.cover semantics (centered crop, never stretched) using [xQuoteImagePaint].
+void drawXQuoteImageCover(Canvas c, Rect dst, ui.Image img) {
+  final iw = img.width.toDouble(), ih = img.height.toDouble();
+  if (iw <= 0 || ih <= 0 || dst.isEmpty) return;
+  final s = math.max(dst.width / iw, dst.height / ih);
+  final sw = dst.width / s, sh = dst.height / s;
+  c.drawImageRect(img, Rect.fromLTWH((iw - sw) / 2, (ih - sh) / 2, sw, sh), dst, xQuoteImagePaint());
 }
 
 /// Pixel size of the card the painter would produce, so callers can size previews / overlays without painting.

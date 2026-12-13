@@ -235,6 +235,26 @@ object GlUtil {
         GLES20.glEnableVertexAttribArray(aUv); GLES20.glVertexAttribPointer(aUv, 2, GLES20.GL_FLOAT, false, 0, uv)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
     }
+    /** True when this GL context can mipmap non-power-of-two textures (OES_texture_npot, or ES 3.0+, which every modern phone has). */
+    fun npotMipmapsOk(): Boolean {
+        val ver = GLES20.glGetString(GLES20.GL_VERSION) ?: ""
+        val ext = GLES20.glGetString(GLES20.GL_EXTENSIONS) ?: ""
+        return ext.contains("GL_OES_texture_npot") || ext.contains("GL_ARB_texture_non_power_of_two") || Regex("OpenGL ES (\\d+)").find(ver)?.groupValues?.get(1)?.toIntOrNull()?.let { it >= 3 } == true
+    }
+    fun maxTextureSize(): Int { val v = IntArray(1); GLES20.glGetIntegerv(GLES20.GL_MAX_TEXTURE_SIZE, v, 0); return if (v[0] > 0) v[0] else 2048 }
+    /** v2.1.7: photo texture with a full mip chain (trilinear) when the GPU supports it, so a downscaled photo is silky instead of aliased; GL_LINEAR magnification when it zooms in. */
+    fun tex2dPhoto(bmp: Bitmap): Int {
+        val mip = npotMipmapsOk()
+        val t = IntArray(1); GLES20.glGenTextures(1, t, 0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, t[0])
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, if (mip) GLES20.GL_LINEAR_MIPMAP_LINEAR else GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+        if (mip) GLES20.glGenerateMipmap(GLES20.GL_TEXTURE_2D)
+        return t[0]
+    }
     fun tex2d(bmp: Bitmap?): Int {
         val t = IntArray(1); GLES20.glGenTextures(1, t, 0)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, t[0])
@@ -299,12 +319,24 @@ class PhotoVideoExporter(
         val base = if (audioFormat != null) 0.15 else 0.0
         val fmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-            setInteger(MediaFormat.KEY_BIT_RATE, if (bitrate > 0) bitrate.coerceIn(300_000, 20_000_000) else if (w * h >= 1080 * 1080) 10_000_000 else 6_000_000)
+            // v2.1.7: crisp-by-default bitrate (~20 Mbps at 1080p, scaled with the pixel count) so H.264 never smears photo detail
+            val fallbackBps = ((w.toLong() * h) * 20_000_000L / (1080L * 1920L)).coerceIn(6_000_000L, 40_000_000L).toInt()
+            setInteger(MediaFormat.KEY_BIT_RATE, if (bitrate > 0) bitrate.coerceIn(300_000, 60_000_000) else fallbackBps)
+            setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
             setInteger(MediaFormat.KEY_FRAME_RATE, Wave2c.FPS)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
         }
-        val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-        encoder.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        // High profile (better detail per bit than Baseline); phones whose encoder refuses it fall back to the default profile.
+        var encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        try {
+            val hp = MediaFormat(fmt).apply { setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileHigh) }
+            encoder.configure(hp, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        } catch (e: Exception) {
+            android.util.Log.w("ChameleonExport", "High profile rejected, using the encoder default", e)
+            runCatching { encoder.release() }
+            encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            encoder.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        }
         val surface = encoder.createInputSurface()
         encoder.start()
         setupEgl(surface)
@@ -337,11 +369,26 @@ class PhotoVideoExporter(
             post.setup()
             val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(photo, opts)
+            // v2.1.7: decode at FULL native resolution. The old code sub-sampled to ~1.3x the video size, so the 1.14x zoom of the
+            // zoom-in/out motion was upscaling an already-shrunk photo (visibly soft). Only a photo beyond the GPU texture limit (or an
+            // extreme > 40 MP one) is halved, and only as many times as needed.
+            val edgeLimit = min(GlUtil.maxTextureSize(), 8192)
             var sample = 1
-            while (opts.outWidth / (sample * 2) >= w * 1.3 && opts.outHeight / (sample * 2) >= h * 1.3) sample *= 2
-            val bmp = BitmapFactory.decodeFile(photo, BitmapFactory.Options().apply { inSampleSize = sample }) ?: throw IllegalStateException("Could not read the photo")
+            while (max(opts.outWidth, opts.outHeight) / sample > edgeLimit || (opts.outWidth.toLong() / sample) * (opts.outHeight / sample) > 40_000_000L) sample *= 2
+            var decoded: Bitmap? = null
+            while (decoded == null) {
+                try {
+                    decoded = BitmapFactory.decodeFile(photo, BitmapFactory.Options().apply { inSampleSize = sample; inPreferredConfig = Bitmap.Config.ARGB_8888 })
+                        ?: throw IllegalStateException("Could not read the photo")
+                } catch (oom: OutOfMemoryError) {
+                    if (sample >= 16) throw oom
+                    sample *= 2
+                }
+            }
+            val bmp: Bitmap = decoded
+            android.util.Log.i("ChameleonExport", "photo video: source " + opts.outWidth + "x" + opts.outHeight + " decoded " + bmp.width + "x" + bmp.height + " (sample " + sample + ") -> " + w + "x" + h)
             val pw = bmp.width.toFloat(); val ph = bmp.height.toFloat()
-            photoTex = GlUtil.tex2d(bmp); bmp.recycle()
+            photoTex = GlUtil.tex2dPhoto(bmp); bmp.recycle()
             val ls = layers
             if (animation != "none" && ls != null && ls.size == 3 && layerW > 0 && layerH > 0 && ls.all { File(it).exists() }) {
                 for (i in 0 until 3) {

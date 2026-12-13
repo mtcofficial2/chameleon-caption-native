@@ -238,12 +238,12 @@ void main() {
               final painter = XQuoteCardPainter(post, style: st, media: imgs);
               expect(painter.hasMedia, isTrue);
               final r = await painter.toPng();
-              expect(r.width, 1200);
+              expect(r.width, kXQuoteExportWidth.round());
               expect(r.png.sublist(1, 4), [0x50, 0x4E, 0x47]);
               expect(r.height, greaterThan(baseR.height), reason: '${imgs.length} photos theme=$theme scale=$scale');
-              expect(r.height, painter.height.round());
+              expect(r.height, XQuoteCardPainter(post, style: st, media: imgs, width: kXQuoteExportWidth).height.round());
               expect(measureXQuoteSize(post, style: st, media: imgs).height, painter.height);
-              expect(r.height - baseR.height, lessThan(1200 * 0.8));
+              expect(r.height - baseR.height, lessThan(kXQuoteExportWidth * 0.8));
               final codec = await ui.instantiateImageCodec(r.png);
               final img = (await codec.getNextFrame()).image;
               expect(img.height, r.height);

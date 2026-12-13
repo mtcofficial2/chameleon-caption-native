@@ -479,9 +479,11 @@ Future<PostMetadata> importPost(String rawShared, {http.Client? client, Duration
 Future<String?> downloadImage(String url, String path, {http.Client? client, Duration timeout = const Duration(seconds: 15)}) async {
   final c = client ?? http.Client();
   try {
-    final res = await c.get(Uri.parse(url), headers: {'User-Agent': mobileUserAgent, 'Accept': 'image/png,image/jpeg,image/*;q=0.8'}).timeout(timeout);
+    // X photos: ask for the full-resolution original (name=orig) and fall back to the plain URL. The bytes are written untouched below.
+    final res = await getFullResImage(c, url, timeout: timeout, headers: {'User-Agent': mobileUserAgent, 'Accept': 'image/png,image/jpeg,image/*;q=0.8'});
+    if (res == null) return null;
     final b = res.bodyBytes;
-    if (res.statusCode != 200 || b.length < 64) return null;
+    if (b.length < 64) return null;
     final isPng = b[0] == 0x89 && b[1] == 0x50 && b[2] == 0x4E, isJpg = b[0] == 0xFF && b[1] == 0xD8;
     if (!isPng && !isJpg) return null;  // the C++ renderer decodes PNG + JPEG
     await File(path).writeAsBytes(b, flush: true);

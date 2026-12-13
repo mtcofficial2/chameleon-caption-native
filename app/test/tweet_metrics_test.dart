@@ -139,7 +139,7 @@ void main() {
             final off = TweetStyle(theme: theme, textScale: scale, showMetrics: false);
             final r = await XQuoteCardPainter(p, style: st).toPng();
             final r0 = await XQuoteCardPainter(p, style: off).toPng();
-            expect(r.width, 1200);
+            expect(r.width, kXQuoteExportWidth.round());
             expect(r.png.sublist(1, 4), [0x50, 0x4E, 0x47]);
             expect(r.height, greaterThan(r0.height));
             final codec = await ui.instantiateImageCodec(r.png);

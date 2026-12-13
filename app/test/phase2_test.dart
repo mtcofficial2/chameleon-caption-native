@@ -26,7 +26,7 @@ void main() {
       expect((pro.width, pro.height, pro.videoBps), (1080, 1350, pro1080Bps));
       final fast = presetPlan(ExportPreset.fast720, 1080, 1920, 20);
       expect((fast.width, fast.height, fast.videoBps), (720, 1280, fast720Bps));
-      expect(fast.estimatedMb, closeTo((4500000 + 128000) * 20 / 8 * 1.02 / 1048576, 0.01));
+      expect(fast.estimatedMb, closeTo((9000000 + 128000) * 20 / 8 * 1.02 / 1048576, 0.01));
       expect(ExportPreset.fromId('whatsapp'), ExportPreset.whatsapp);
       expect(ExportPreset.fromId('nope'), ExportPreset.pro1080);
     });

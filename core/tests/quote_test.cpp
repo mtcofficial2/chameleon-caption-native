@@ -208,3 +208,51 @@ TEST(QuoteEdit, BlitResampledAveragesInsteadOfDroppingPixels) {
   blitResampled(off, ramp, 100, 100, 1, 1);  // fully outside: untouched
   for (auto v : off.px) EXPECT_EQ(v, 0);
 }
+
+
+// v2.1.7 lossless audit: enlarging uses Catmull-Rom bicubic (sharper edges than the old bilinear tent), and 1:1 is an exact identity.
+TEST(Lossless, EnlargeIsBicubicNotBilinearAndIdentityIsExact) {
+  Image img; img.w = 6; img.h = 1; img.px.resize(6 * 4);
+  const uint8_t v[6] = {0, 0, 0, 255, 255, 255};
+  for (int i = 0; i < 6; ++i) { uint8_t* q = img.px.data() + i * 4; q[0] = q[1] = q[2] = q[3] = v[i]; }
+  Bitmap one; one.resize(6, 1);
+  blitResampled(one, img, 0, 0, 1.f, 1.f);  // 1:1 -> identical pixels, nothing is softened
+  for (int i = 0; i < 6; ++i) EXPECT_EQ(one.row(0)[i * 4], v[i]) << i;
+  Bitmap big; big.resize(12, 1);
+  blitResampled(big, img, 0, 0, 2.f, 1.f);
+  // bilinear would give 64 / 191 on either side of the edge (src centre 2.25 / 2.75 of the 0->255 step); Catmull-Rom is steeper
+  EXPECT_LT(big.row(0)[5 * 4], 60);
+  EXPECT_GT(big.row(0)[6 * 4], 195);
+  for (int x = 0; x < 12; ++x) { EXPECT_LE(big.row(0)[x * 4], big.row(0)[x * 4 + 3]); EXPECT_EQ(big.row(0)[x * 4 + 3], big.row(0)[x * 4]); }  // premultiplied invariant survives overshoot
+  Image flat; flat.w = 3; flat.h = 3; flat.px.assign(3 * 3 * 4, 200);
+  Bitmap fb; fb.resize(9, 9);
+  blitResampled(fb, flat, 0, 0, 3.f, 3.f);
+  for (size_t i = 0; i < fb.px.size(); ++i) EXPECT_EQ(fb.px[i], 200) << i;  // weights are normalised: flat stays flat
+}
+
+// A high-resolution photo post exports as a lossless PNG above the 1080 px canvas, so its detail is not area-averaged away.
+TEST_F(Quote, StillPngOfAHighResPhotoRendersAboveCanvasWidthAndStaysPng) {
+  Bitmap photo; photo.resize(3000, 4000);
+  for (int y = 0; y < 4000; ++y) for (int x = 0; x < 3000; ++x) { uint8_t* q = photo.row(y) + x * 4; q[0] = static_cast<uint8_t>(x * 255 / 3000); q[1] = static_cast<uint8_t>(y * 255 / 4000); q[2] = 90; q[3] = 255; }
+  std::string src = tmpPath("lossless_photo.png"); ASSERT_TRUE(writePng(photo, src));
+  Json d = createDocument(Kind::PhotoGraphic, "2026-12-12");
+  d["canvas"]["background"]["assetId"] = "ast_bg";
+  d = validateDesign(d).doc;
+  Renderer r(2); r.setAsset("ast_bg", src);
+  std::string out = tmpPath("lossless_still.png");
+  ASSERT_TRUE(r.renderPng(d, "2026-12-12", out));
+  auto b = slurpFile(out);
+  ASSERT_GT(b.size(), 33u);
+  EXPECT_EQ(std::string(b.begin() + 1, b.begin() + 4), "PNG");  // real PNG, not JPEG
+  const int w = (b[16] << 24) | (b[17] << 16) | (b[18] << 8) | b[19], h = (b[20] << 24) | (b[21] << 16) | (b[22] << 8) | b[23];
+  EXPECT_GT(w, 1080); EXPECT_LE(w, 2160);
+  EXPECT_NEAR(static_cast<double>(h) / w, 16.0 / 9.0, 0.01);
+  // a small photo keeps the 1080 px canvas (never upscaled to fake detail)
+  Bitmap tiny; tiny.resize(400, 600); fillRect(tiny, 0, 0, 400, 600, {0.2f, 0.4f, 0.6f, 1});
+  std::string tsrc = tmpPath("lossless_tiny.png"); ASSERT_TRUE(writePng(tiny, tsrc));
+  Renderer r2(2); r2.setAsset("ast_bg", tsrc);
+  std::string out2 = tmpPath("lossless_still_small.png");
+  ASSERT_TRUE(r2.renderPng(d, "2026-12-12", out2));
+  auto b2 = slurpFile(out2); ASSERT_GT(b2.size(), 33u);
+  EXPECT_EQ((b2[16] << 24) | (b2[17] << 16) | (b2[18] << 8) | b2[19], 1080);
+}

@@ -565,14 +565,14 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    /** Background photo: the original file is kept byte for byte (no recompression) up to a 4096 px long edge. */
-    private fun importImage(uri: Uri): Map<String, Any> = importLossless(uri, "photos", "photo", 4096)
+    /** Background photo: the original file is kept byte for byte (no recompression, no downscaling) up to a 16384 px long edge; only HEIC/WebP/rotated photos are decoded (lossless PNG, up to 8192 px). */
+    private fun importImage(uri: Uri): Map<String, Any> = importLossless(uri, "photos", "photo", 8192, copyEdge = 16384)
 
     /** Logo: original bytes (or lossless PNG) up to 1024 px; the C++ core area-averages it into the monogram. */
     private fun importLogo(uri: Uri): Map<String, Any> = importLossless(uri, "logos", "logo", 1024)
 
-    /** Quote screenshot (e.g. an X post): original bytes up to 4096 px so small text stays crisp. */
-    private fun importQuote(uri: Uri): Map<String, Any> = importLossless(uri, "quotes", "quote", 4096)
+    /** Quote screenshot (e.g. an X post): original bytes (up to 16384 px) so small text stays crisp. */
+    private fun importQuote(uri: Uri): Map<String, Any> = importLossless(uri, "quotes", "quote", 8192, copyEdge = 16384)
 
     /** "jpg" / "png" when the file is one the C++ core decodes natively, else null (HEIC, WebP, GIF...). */
     private fun sniff(uri: Uri): String? {
@@ -600,7 +600,7 @@ class MainActivity : FlutterActivity() {
      * [maxEdge]) is decoded at full quality, rotated / filter-scaled only as much as needed, and saved as a
      * lossless PNG. Never JPEG re-encoding, never power-of-two subsampling below [maxEdge].
      */
-    private fun importLossless(uri: Uri, dirName: String, prefix: String, maxEdge: Int): Map<String, Any> {
+    private fun importLossless(uri: Uri, dirName: String, prefix: String, maxEdge: Int, copyEdge: Int = maxEdge): Map<String, Any> {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         contentResolver.openInputStream(uri)!!.use { BitmapFactory.decodeStream(it, null, bounds) }
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) throw IllegalStateException("Could not read that image")
@@ -608,7 +608,7 @@ class MainActivity : FlutterActivity() {
         val fmt = sniff(uri)
         val rotation = exifRotation(uri)
         val long = maxOf(bounds.outWidth, bounds.outHeight)
-        if (fmt != null && rotation == 0f && long <= maxEdge) {
+        if (fmt != null && rotation == 0f && long <= copyEdge) {
             val out = File(dir, stamp(prefix, "." + fmt))
             contentResolver.openInputStream(uri)!!.use { input -> FileOutputStream(out).use { input.copyTo(it) } }
             android.util.Log.i("ChameleonMedia", "import " + prefix + " lossless copy " + bounds.outWidth + "x" + bounds.outHeight + " " + fmt + " " + out.length() + "B")
@@ -665,8 +665,8 @@ class MainActivity : FlutterActivity() {
             val us = (seconds * 1_000_000).toLong()
             val frame = (if (Build.VERSION.SDK_INT >= 27) mmr.getScaledFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 1080, 1920)
                 else mmr.getFrameAtTime(us)) ?: throw IllegalStateException("No frame")
-            val out = File(cacheDir, stamp("poster", ".jpg"))
-            FileOutputStream(out).use { frame.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+            val out = File(cacheDir, stamp("poster", ".png"))  // v2.1.7: lossless poster frame (was JPEG 90)
+            FileOutputStream(out).use { frame.compress(Bitmap.CompressFormat.PNG, 100, it) }
             return out.absolutePath
         } finally { mmr.release() }
     }

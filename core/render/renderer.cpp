@@ -67,6 +67,13 @@ std::shared_ptr<const Image> Renderer::loadAsset(const std::string& id, int maxW
 // Area-averaging (box) where it shrinks, bilinear where it enlarges; streamed row by row so a 4K photo costs
 // one float row of memory. Pixels whose centre falls outside the image are left untouched (same as the old nearest blit).
 namespace {
+// Catmull-Rom cubic kernel (a = -0.5): interpolating, C1-continuous, support 2.
+float catmullRom(float x) {
+  x = std::fabs(x);
+  if (x < 1.f) return 1.5f * x * x * x - 2.5f * x * x + 1.f;
+  if (x < 2.f) return -0.5f * x * x * x + 2.5f * x * x - 4.f * x + 2.f;
+  return 0.f;
+}
 struct AxisTaps { int lo = 0, hi = -1; std::vector<int> start, count; std::vector<float> w; int maxTaps = 1; };
 AxisTaps axisTaps(int src, int dstLen, float o, float sc) {
   AxisTaps t; t.start.assign(dstLen, 0); t.count.assign(dstLen, 0);
@@ -80,11 +87,11 @@ AxisTaps axisTaps(int src, int dstLen, float o, float sc) {
       double a = std::max<double>(0.0, (d - o) / sc), b = std::min<double>(src, (d + 1 - o) / sc);
       s0 = static_cast<int>(std::floor(a)); s1 = std::max(s0, std::min(src - 1, static_cast<int>(std::ceil(b)) - 1));
       for (int q = s0; q <= s1; ++q) ws.push_back(static_cast<float>(std::max(0.0, std::min<double>(b, q + 1) - std::max<double>(a, q))));
-    } else {  // enlarging: tent
+    } else {  // enlarging: Catmull-Rom bicubic (sharper than a bilinear tent, no blur); out-of-range taps are dropped + renormalised
       double cc = c - 0.5;
-      s0 = std::clamp(static_cast<int>(std::floor(cc)), 0, src - 1); s1 = std::min(src - 1, s0 + 1);
-      float fr = static_cast<float>(std::clamp(cc - s0, 0.0, 1.0));
-      ws.push_back(s1 == s0 ? 1.f : 1 - fr); if (s1 != s0) ws.push_back(fr);
+      int base = static_cast<int>(std::floor(cc));
+      s0 = std::clamp(base - 1, 0, src - 1); s1 = std::clamp(base + 2, 0, src - 1);
+      for (int q = s0; q <= s1; ++q) ws.push_back(catmullRom(static_cast<float>(cc - q)));
     }
     float sum = 0; for (float x : ws) sum += x;
     if (sum <= 0) { ws.clear(); continue; }
@@ -121,7 +128,9 @@ void blitResampled(Bitmap& out, const Image& img, float ox, float oy, float sx, 
         const float* sp = vrow.data() + static_cast<size_t>(tx.start[x] + k) * 4;
         for (int c = 0; c < 4; ++c) acc[c] += sp[c] * wk;
       }
-      float ia = 1.f - std::clamp(acc[3], 0.f, 255.f) / 255.f;
+      acc[3] = std::clamp(acc[3], 0.f, 255.f);
+      for (int c = 0; c < 3; ++c) acc[c] = std::clamp(acc[c], 0.f, acc[3]);  // cubic overshoot must not break premultiplied invariants
+      float ia = 1.f - acc[3] / 255.f;
       for (int c = 0; c < 4; ++c) row[x * 4 + c] = static_cast<uint8_t>(std::clamp(acc[c] + row[x * 4 + c] * ia + 0.5f, 0.f, 255.f));
     }
   }
@@ -483,11 +492,11 @@ Taps resampleTaps(int src, int dst) {
       double a = d * f, b = (d + 1) * f;
       s0 = static_cast<int>(std::floor(a)); s1 = std::min(src - 1, static_cast<int>(std::ceil(b)) - 1);
       for (int s = s0; s <= s1; ++s) ws.push_back(static_cast<float>(std::min<double>(b, s + 1) - std::max<double>(a, s)));
-    } else {  // tent
+    } else {  // enlarging: Catmull-Rom bicubic
       double c = (d + 0.5) * f - 0.5;
-      s0 = std::clamp(static_cast<int>(std::floor(c)), 0, src - 1); s1 = std::min(src - 1, s0 + 1);
-      float fr = static_cast<float>(std::clamp(c - s0, 0.0, 1.0));
-      ws.push_back(s1 == s0 ? 1.f : 1 - fr); if (s1 != s0) ws.push_back(fr);
+      int base = static_cast<int>(std::floor(c));
+      s0 = std::clamp(base - 1, 0, src - 1); s1 = std::clamp(base + 2, 0, src - 1);
+      for (int s = s0; s <= s1; ++s) ws.push_back(catmullRom(static_cast<float>(c - s)));
     }
     float sum = 0; for (float x : ws) sum += x;
     for (float& x : ws) x /= sum > 0 ? sum : 1;
@@ -532,6 +541,8 @@ void drawQuoteImage(Bitmap& b, const Image& img, float x, float y, float w, floa
       if (px < 0 || px >= b.w) continue;
       float c4[4] = {0, 0, 0, 0};
       for (int k = 0; k < ty.count[j]; ++k) { const float* m = mid.data() + (static_cast<size_t>(ty.start[j] + k) * dw + i) * 4; for (int c = 0; c < 4; ++c) c4[c] += m[c] * wt[k]; }
+      c4[3] = std::clamp(c4[3], 0.f, 255.f);
+      for (int c = 0; c < 3; ++c) c4[c] = std::clamp(c4[c], 0.f, c4[3]);
       // signed distance to the rounded rect (negative inside)
       float qx = std::abs(i + 0.5f - hx) - (hx - r), qy = std::abs(j + 0.5f - hy) - (hy - r);
       float d = std::sqrt(std::max(qx, 0.f) * std::max(qx, 0.f) + std::max(qy, 0.f) * std::max(qy, 0.f)) + std::min(std::max(qx, qy), 0.f) - r;
@@ -948,9 +959,24 @@ void Renderer::renderFull(const Json& doc, const std::string& today, float scale
   drawStickers(out, doc, scale);
 }
 
+// Still PNG scale for a fixed-size canvas. Videos (and designs without a photo) export at the canvas pixel size. A photo post
+// renders at up to 2x so a high-resolution source keeps its native sharpness instead of being area-averaged down to 1080 px.
+float Renderer::losslessStillScale(const Json& doc) {
+  if (doc.value("kind", std::string()) == "video") return 1.f;
+  const Json& bg = doc["canvas"]["background"];
+  if (bg.value("type", std::string()) != "image" || !bg["assetId"].is_string()) return 1.f;
+  auto p = assetPaths_.find(bg["assetId"].get<std::string>());
+  if (p == assetPaths_.end()) return 1.f;
+  int w = 0, h = 0, n = 0;
+  if (!stbi_info(p->second.c_str(), &w, &h, &n) || w <= 0 || h <= 0) return 1.f;
+  const float cw = doc["canvas"].value("width", 1080.f), ch = doc["canvas"].contains("height") && doc["canvas"]["height"].is_number() ? doc["canvas"]["height"].get<float>() : cw * 16 / 9;
+  const float k = std::max(cw / w, ch / h);  // image px -> canvas px at ratio 1 (cover fit)
+  return std::clamp(1.f / std::max(k, 1e-3f), 1.f, 2.f);
+}
+
 bool Renderer::renderPng(const Json& doc, const std::string& today, const std::string& path) {
   float scale = doc["export"]["pixelRatio"].get<float>();
-  if (doc["canvas"]["mode"] == "fixed") scale = 1;  // fixed graphics export at their pixel size
+  if (doc["canvas"]["mode"] == "fixed") scale = losslessStillScale(doc);  // fixed graphics: canvas pixels, raised so a high-res photo is never downscaled
   Layout L = computeLayout(doc, defaultShaper());
   auto lease = pool_.acquire(std::max(1, static_cast<int>(std::lround(L.frameW * scale))), std::max(1, static_cast<int>(std::lround(L.frameH * scale))));
   renderFull(doc, today, scale, *lease);
