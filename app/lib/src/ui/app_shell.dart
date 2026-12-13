@@ -89,9 +89,9 @@ class _LinkShareListenerState extends State<_LinkShareListener> {
       final r = await showPostImportSheet(context, initial: text, applyToCurrent: inEditor);
       if (r == null || !mounted) return;
       if (inEditor && st.session != null) {
-        st.applyPostImport(st.session!, title: r.title, credit: r.creditJsonValue, imagePath: r.imagePath);
+        st.applyPostImport(st.session!, title: r.title, credit: r.creditJsonValue, imagePath: r.imagePath, quote: r.quote, clearHeadline: r.clearHeadline);
       } else {
-        st.startFromPostImport(title: r.title, credit: r.creditJsonValue, imagePath: r.imagePath);
+        st.startFromPostImport(title: r.title, credit: r.creditJsonValue, imagePath: r.imagePath, quote: r.quote, clearHeadline: r.clearHeadline);
       }
     } finally {
       _open = false;

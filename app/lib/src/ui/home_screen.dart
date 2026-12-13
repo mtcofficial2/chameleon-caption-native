@@ -15,6 +15,7 @@ import 'pro_widgets.dart';
 import 'wave2_widgets.dart';
 import 'theme.dart';
 import 'post_import_sheet.dart';
+import 'x_link_sheet.dart';
 
 /// Screen 1: Projects home. Search, Projects/Templates switch, quick starts, 2-column gallery of saved
 /// projects rendered by the C++ core, aspect + duration pills, cloud sync status, + New and Account.
@@ -152,12 +153,25 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _fromLink() async {
     final r = await showPostImportSheet(context);
     if (r == null || !mounted) return;
-    state.startFromPostImport(title: r.title, credit: r.creditJsonValue, imagePath: r.imagePath);
+    state.startFromPostImport(title: r.title, credit: r.creditJsonValue, imagePath: r.imagePath, quote: r.quote, clearHeadline: r.clearHeadline);
+  }
+
+  /// "From X / Tweet": a tweet with photos becomes a Blog-style photo card (tweet photo = main project photo, tweet text = headline,
+  /// "Source: X (@handle)" credit, 8s Zoom In & Out video by default); without photos / in Tweet Box Overlay mode the tweet card is
+  /// the quote image of a new photo card whose background you pick next.
+  Future<void> _fromX() async {
+    final r = await showXLinkSheet(context, outPath: () async => '${await postImageOutPath()}.png');
+    if (r == null || !mounted) return;
+    if (r.mode == XCardMode.photoCard) {
+      state.startFromPostImport(title: r.title, credit: r.credit, imagePath: r.imagePath, quote: r.quote, clearHeadline: r.clearHeadline);
+    } else {
+      state.startFromPostImport(title: '', credit: r.credit, quote: r.quote, clearHeadline: true);
+    }
   }
 
   Future<void> _newSheet() => showProSheet(
         context,
-        heightFactor: 0.62,
+        heightFactor: 0.78,
         builder: (c) => Column(mainAxisSize: MainAxisSize.min, children: [
           const ProSheetHeader(title: 'New project'),
           Padding(
@@ -179,6 +193,28 @@ class _HomeScreenState extends State<HomeScreen> {
                       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                         Text('From Link / Blog', style: Pro.bodyStrong),
                         Text('Any blog, news or social post · title + source credit', style: Pro.caption),
+                      ]),
+                    ),
+                    Icon(Icons.chevron_right_rounded, color: Pro.text3),
+                  ]),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: ProCard(
+                  key: const ValueKey('new-from-x'),
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+                  onTap: () {
+                    Navigator.pop(c);
+                    _fromX();
+                  },
+                  child: const Row(children: [
+                    Icon(Icons.alternate_email_rounded, color: Pro.text2, size: 22),
+                    SizedBox(width: 14),
+                    Expanded(
+                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Text('From X / Tweet', style: Pro.bodyStrong),
+                        Text('Tweet photo works like a blog post · text + credit', style: Pro.caption),
                       ]),
                     ),
                     Icon(Icons.chevron_right_rounded, color: Pro.text3),

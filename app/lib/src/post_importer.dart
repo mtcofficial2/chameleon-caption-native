@@ -4,6 +4,8 @@ import 'dart:io';
 
 import 'package:http/http.dart' as http;
 
+import 'x_quote.dart';
+
 /// v2.1 Universal Blog & Post import: pulls the title, source credit, author, featured image and excerpt
 /// out of any shared / pasted link natively (Dart http + HTML metadata parsing, no WebView).
 
@@ -81,11 +83,19 @@ String cleanDomain(String url) {
 
 /// Everything the import sheet shows. Fields are already cleaned + entity-decoded.
 class PostMetadata {
-  PostMetadata({required this.sourceUrl, required this.sourceDomain, this.title = '', this.siteName = '', this.author = '', this.imageUrl, this.excerpt = '', this.fetched = false, this.error});
+  PostMetadata({required this.sourceUrl, required this.sourceDomain, this.title = '', this.siteName = '', this.author = '', this.imageUrl, this.imageUrls = const [], this.excerpt = '', this.fetched = false, this.error, this.xPost});
   final String sourceUrl, sourceDomain;
   String title, siteName, author, excerpt;
   String? imageUrl, error;
+
+  /// Every photo the post offers (an X post can have up to 4); [imageUrl] is the first. A blog has at most its one featured image.
+  List<String> imageUrls;
+
+  /// The fetched X / Twitter post (text, author, traffic counts, photos) when the link is a tweet, so the tweet card / stats are one tap away without re-fetching.
+  XPost? xPost;
   bool fetched;
+
+  bool get isXPost => xPost != null;
 
   /// Site name for the credit: the parsed name, else the clean domain.
   String get creditName => siteName.trim().isNotEmpty ? siteName.trim() : sourceDomain;
@@ -362,6 +372,52 @@ Future<FetchedPage> fetchPage(http.Client c, String url, {Duration timeout = con
     return FetchedPage(res.statusCode, decodeBody(bytes, res.headers['content-type']), current.toString());
   }
   throw const HttpException('Too many redirects');
+}
+
+/// Removes the trailing "https://t.co/..." media / self links X appends to a post's text.
+String stripTrailingTcoLinks(String text) => text.replaceAll(RegExp(r'(?:\s*https?://t\.co/\w+)+\s*$'), '').trim();
+
+/// "Source: X (@handle)" style credit pieces for a tweet: site name and the author's "Name (@handle)".
+String xAuthorLine(XPost p) {
+  final h = p.handle.replaceAll('@', '').trim();
+  final n = p.name.trim();
+  if (h.isEmpty) return n;
+  return n.isEmpty || n.toLowerCase() == h.toLowerCase() ? '@$h' : '$n (@$h)';
+}
+
+/// Blog-style metadata for an X / Twitter post: the tweet text as the headline, "X (@handle)" as the credit site,
+/// "Name (@handle)" as the author and the tweet photo(s) as the featured image(s).
+PostMetadata postMetadataFromX(XPost post, String url) {
+  final h = post.handle.replaceAll('@', '').trim();
+  final photos = post.mediaSources;
+  return PostMetadata(
+    sourceUrl: url,
+    sourceDomain: 'x.com',
+    title: stripTrailingTcoLinks(post.text),
+    siteName: h.isEmpty ? 'X' : 'X (@$h)',
+    author: xAuthorLine(post),
+    imageUrl: photos.isEmpty ? null : photos.first,
+    imageUrls: photos,
+    excerpt: '',
+    fetched: true,
+    xPost: post,
+  );
+}
+
+/// Fetches + parses a shared link (blog, news, social). X / Twitter status links go through [fetchXPost] (full text, photos,
+/// traffic counts) instead of generic HTML scraping. Never throws.
+Future<PostMetadata> fetchPostMetadata(String rawShared, {http.Client? client, Duration timeout = const Duration(seconds: 10), Future<XPost> Function(String url)? fetchX}) async {
+  final shared = parseSharedText(rawShared);
+  final url = shared.url;
+  if (url != null && parseXStatusUrl(url) != null) {
+    try {
+      final post = await (fetchX ?? (u) => fetchXPost(u, client: client))(url);
+      return postMetadataFromX(post, url);
+    } on Object {
+      // X API is down / the post is private: fall through to the generic importer (oEmbed + HTML) as before
+    }
+  }
+  return importPost(rawShared, client: client, timeout: timeout);
 }
 
 /// Fetches + parses a shared link. Never throws: a blocked (403), offline or timed-out site still returns the

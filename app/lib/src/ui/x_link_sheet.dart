@@ -5,22 +5,51 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../media.dart';
+import '../post_importer.dart';
+import '../x_blog.dart';
 import '../x_quote.dart';
+import 'post_import_sheet.dart' show postImageOutPath;
 import 'theme.dart';
 
 export '../x_quote.dart' show parseXMetricInput;
+export '../x_blog.dart' show XCardMode;
 
-/// "Paste X link": fetch a public post, edit author / text, pick Dark or Light, and render a
-/// crisp 1200 px native quote card PNG. Pops with the written file, or null.
-Future<({String path, int width, int height})?> showXLinkSheet(BuildContext context, {required Future<String> Function() outPath}) {
-  return Navigator.of(context).push<({String path, int width, int height})>(
-    MaterialPageRoute(fullscreenDialog: true, builder: (_) => XLinkScreen(outPath: outPath)),
+/// What the X / Tweet screen hands back.
+/// - [XCardMode.photoCard] (Blog style, default when the post has photos): [imagePath] is the downloaded main photo saved in the app's
+///   assets folder, [title] the tweet text (empty when [quote] carries it), [credit] the "Source: X (@handle)" credit; [quote] is the optional
+///   tweet header + traffic bar PNG ("Keep Tweet header & traffic bar").
+/// - [XCardMode.tweetBox]: [quote] is the floating tweet card PNG (with its inline 1-4 photo grid).
+class XLinkResult {
+  const XLinkResult({required this.mode, this.quote, this.imagePath, this.title = '', this.credit = const {}, this.clearHeadline = false, this.post});
+  final XCardMode mode;
+  final ({String path, int width, int height})? quote;
+  final String? imagePath;
+  final String title;
+  final Map<String, Object> credit;
+  final bool clearHeadline;
+  final XPost? post;
+}
+
+/// "Paste X link": fetch a public post, edit author / text, pick Dark or Light, and render a crisp 1200 px native quote card PNG,
+/// or (Blog style, when the post has photos) use the tweet photo as the main project photo. Pops with an [XLinkResult], or null.
+/// [allowPhotoCard] is false inside video / caption-card projects, which have no main photo to replace.
+Future<XLinkResult?> showXLinkSheet(BuildContext context, {required Future<String> Function() outPath, bool allowPhotoCard = true, String initialUrl = ''}) {
+  return Navigator.of(context).push<XLinkResult>(
+    MaterialPageRoute(fullscreenDialog: true, builder: (_) => XLinkScreen(outPath: outPath, allowPhotoCard: allowPhotoCard, initialUrl: initialUrl)),
   );
 }
 
 class XLinkScreen extends StatefulWidget {
-  const XLinkScreen({super.key, required this.outPath, this.pickPhoto, this.fetchPost});
+  const XLinkScreen({super.key, required this.outPath, this.pickPhoto, this.fetchPost, this.allowPhotoCard = true, this.initialUrl = '', this.downloadPhoto, this.photoOutPath});
   final Future<String> Function() outPath;
+
+  /// Blog style ("Photo Card") needs a project whose main photo can be replaced; false = Tweet Box Overlay only.
+  final bool allowPhotoCard;
+  final String initialUrl;
+
+  /// Test seams: download a tweet photo url to a file (default: [downloadImage]) and where the main photo is saved (default: app assets folder).
+  final Future<String?> Function(String url, String outPath)? downloadPhoto;
+  final Future<String> Function()? photoOutPath;
 
   /// Picks a photo from the phone and returns its local file path (null = cancelled). Defaults to the app's image picker.
   final Future<String?> Function()? pickPhoto;
@@ -45,13 +74,22 @@ class _XLinkScreenState extends State<XLinkScreen> {
   Future<void> _mediaLoad = Future.value();
   int _mediaNonce = 0;
   bool _mediaLoading = false;
-  bool _dark = true, _busy = false;
+  bool _dark = true, _busy = false, _keepBar = false;
+  XCardMode? _modeChoice;
+  int _mainIdx = 0;
   TweetStyle _style = const TweetStyle();
   String? _error;
+
+  /// Photo Card (Blog style) is the default whenever the post has photos and the project can take one; otherwise the floating Tweet Box.
+  XCardMode get _mode => (!widget.allowPhotoCard || _media.isEmpty) ? XCardMode.tweetBox : (_modeChoice ?? XCardMode.photoCard);
 
   @override
   void initState() {
     super.initState();
+    if (widget.initialUrl.trim().isNotEmpty) {
+      _url.text = widget.initialUrl.trim();
+      WidgetsBinding.instance.addPostFrameCallback((_) => _fetch());
+    }
     Clipboard.getData(Clipboard.kTextPlain).then((d) {
       final t = d?.text ?? '';
       if (mounted && parseXStatusUrl(t) != null && _url.text.isEmpty) setState(() => _url.text = t.trim());
@@ -72,6 +110,9 @@ class _XLinkScreenState extends State<XLinkScreen> {
         _post = p;
         _avatar = av;
         _media = p.mediaSources;
+        _mainIdx = 0;
+        _modeChoice = null;
+        _keepBar = false;
         _reloadMedia();
         _name.text = p.name;
         _handle.text = p.handle;
@@ -130,11 +171,13 @@ class _XLinkScreenState extends State<XLinkScreen> {
 
   void _removePhoto(int i) => setState(() {
         _media = [..._media]..removeAt(i);
+        if (_mainIdx >= _media.length) _mainIdx = _media.isEmpty ? 0 : _media.length - 1;
         _reloadMedia();
       });
 
   void _clearPhotos() => setState(() {
         _media = [];
+        _mainIdx = 0;
         _reloadMedia();
       });
 
@@ -163,16 +206,48 @@ class _XLinkScreenState extends State<XLinkScreen> {
     super.dispose();
   }
 
+  /// Blog style: saves the chosen tweet photo into the app's assets folder (so it persists and exports as the 8s Zoom In & Out video),
+  /// and optionally renders the tweet header + traffic bar (no photo grid, so the photo is never duplicated).
+  Future<XLinkResult?> _buildPhotoCard(XPost p) async {
+    final src = _media[_mainIdx.clamp(0, _media.length - 1)];
+    final out = await (widget.photoOutPath ?? postImageOutPath)();
+    final saved = _isUrl(src) ? await (widget.downloadPhoto ?? (u, o) => downloadImage(u, o))(src, out) : await persistLocalPhoto(src, out);
+    if (saved == null) {
+      if (mounted) setState(() => _error = 'Could not save that photo. Check your connection and try again, pick another photo, or switch to Tweet Box Overlay.');
+      return null;
+    }
+    ({String path, int width, int height})? quote;
+    if (_keepBar) {
+      quote = await renderTweetBarPng(p, outPath: '$out.png', dark: _dark, style: _style, avatar: _avatar);
+    }
+    return XLinkResult(
+      mode: XCardMode.photoCard,
+      imagePath: saved,
+      quote: quote,
+      title: quote != null ? '' : stripTrailingTcoLinks(p.text),
+      credit: xCreditJson(p, url: _url.text.trim().isEmpty ? null : _url.text.trim()),
+      clearHeadline: quote != null,
+      post: p,
+    );
+  }
+
   Future<void> _insert() async {
     final p = _edited;
     if (p == null) return;
     setState(() => _busy = true);
     try {
+      if (_mode == XCardMode.photoCard) {
+        final res = await _buildPhotoCard(p);
+        if (res != null && mounted) Navigator.pop(context, res);
+        return;
+      }
       await _mediaLoad;
       final r = await XQuoteCardPainter(p, dark: _dark, avatar: _avatar, style: _style, media: _mediaImages).toPng();
       final path = await widget.outPath();
       await File(path).writeAsBytes(r.png, flush: true);
-      if (mounted) Navigator.pop(context, (path: path, width: r.width, height: r.height));
+      if (mounted) {
+        Navigator.pop(context, XLinkResult(mode: XCardMode.tweetBox, quote: (path: path, width: r.width, height: r.height), credit: xCreditJson(p), post: p));
+      }
     } on Object catch (e) {
       if (mounted) setState(() => _error = 'Could not build the card: $e');
     } finally {
@@ -192,7 +267,7 @@ class _XLinkScreenState extends State<XLinkScreen> {
           if (p != null)
             Padding(
               padding: const EdgeInsets.only(right: 12),
-              child: FilledButton(key: const ValueKey('x-insert'), onPressed: _busy ? null : _insert, child: const Text('Insert')),
+              child: FilledButton(key: const ValueKey('x-insert'), onPressed: _busy ? null : _insert, child: Text(_mode == XCardMode.photoCard ? 'Create Photo Card' : 'Insert')),
             ),
         ],
       ),
@@ -225,6 +300,19 @@ class _XLinkScreenState extends State<XLinkScreen> {
         if (_error != null) Padding(padding: const EdgeInsets.only(top: 10), child: Text(_error!, key: const ValueKey('x-error'), style: Pro.caption.copyWith(color: const Color(0xFFFF6B6B)))),
         if (p != null) ...[
           const SizedBox(height: 20),
+          if (widget.allowPhotoCard && _media.isNotEmpty) ...[
+            SegmentedButton<XCardMode>(
+              key: const ValueKey('x-mode'),
+              showSelectedIcon: false,
+              segments: const [
+                ButtonSegment(value: XCardMode.photoCard, label: Text('Photo Card (Blog style)')),
+                ButtonSegment(value: XCardMode.tweetBox, label: Text('Tweet Box Overlay')),
+              ],
+              selected: {_mode},
+              onSelectionChanged: (v) => setState(() => _modeChoice = v.first),
+            ),
+            const SizedBox(height: 12),
+          ],
           SegmentedButton<bool>(
             showSelectedIcon: false,
             segments: const [ButtonSegment(value: true, label: Text('Dark')), ButtonSegment(value: false, label: Text('Light'))],
@@ -235,20 +323,38 @@ class _XLinkScreenState extends State<XLinkScreen> {
             }),
           ),
           const SizedBox(height: 10),
-          TweetStylePanel(style: _style, onChanged: (st) => setState(() => _style = st)),
+          if (_mode == XCardMode.tweetBox || _keepBar) ...[
+            TweetStylePanel(style: _style, onChanged: (st) => setState(() => _style = st)),
+            const SizedBox(height: 8),
+          ],
+          TweetMediaPanel(style: _style, onChanged: (st) => setState(() => _style = st), media: _media, onAdd: _addPhoto, onClear: _clearPhotos, onRemove: _removePhoto, loading: _mediaLoading, showToggle: _mode == XCardMode.tweetBox),
           const SizedBox(height: 8),
-          TweetMediaPanel(style: _style, onChanged: (st) => setState(() => _style = st), media: _media, onAdd: _addPhoto, onClear: _clearPhotos, onRemove: _removePhoto, loading: _mediaLoading),
-          const SizedBox(height: 8),
-          TweetMetricsPanel(style: _style, onChanged: (st) => setState(() => _style = st), counts: _counts, onCountsChanged: () => setState(() {})),
-          const SizedBox(height: 14),
-          ClipRRect(
-            borderRadius: Pro.r12,
-            child: LayoutBuilder(builder: (context, c) {
-              final painter = XQuoteCardPainter(p, dark: _dark, avatar: _avatar, width: 1200, style: _style, media: _mediaImages);
-              final k = c.maxWidth / 1200;
-              return SizedBox(width: c.maxWidth, height: painter.height * k, child: CustomPaint(painter: _ScaledCard(painter, k)));
-            }),
-          ),
+          if (_mode == XCardMode.tweetBox || _keepBar) ...[
+            TweetMetricsPanel(style: _style, onChanged: (st) => setState(() => _style = st), counts: _counts, onCountsChanged: () => setState(() {})),
+            const SizedBox(height: 14),
+          ],
+          if (_mode == XCardMode.photoCard) ...[
+            _MainPhotoPicker(media: _media, selected: _mainIdx, onSelect: (i) => setState(() => _mainIdx = i)),
+            SwitchListTile(
+              key: const ValueKey('x-keep-bar'),
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Keep Tweet header & traffic bar', style: Pro.body),
+              subtitle: const Text('Off: clean photo card with the tweet text as the headline + Source credit. On: the tweet header, text and editable traffic bar sit over the photo (the photo is not repeated inside the tweet).', style: Pro.caption),
+              value: _keepBar,
+              onChanged: (v) => setState(() => _keepBar = v),
+            ),
+            const Text('The photo fills the card like a blog post: color grading, templates, and an 8s Zoom In & Out video export.', style: Pro.caption),
+            const SizedBox(height: 10),
+          ],
+          if (_mode == XCardMode.tweetBox || _keepBar)
+            ClipRRect(
+              borderRadius: Pro.r12,
+              child: LayoutBuilder(builder: (context, c) {
+                final painter = XQuoteCardPainter(p, dark: _dark, avatar: _avatar, width: 1200, style: _mode == XCardMode.photoCard ? _style.copyWith(showMedia: false) : _style, media: _mode == XCardMode.photoCard ? const [] : _mediaImages);
+                final k = c.maxWidth / 1200;
+                return SizedBox(width: c.maxWidth, height: painter.height * k, child: CustomPaint(painter: _ScaledCard(painter, k)));
+              }),
+            ),
           const SizedBox(height: 16),
           TextField(controller: _name, decoration: const InputDecoration(labelText: 'Author name'), onChanged: (_) => setState(() {})),
           const SizedBox(height: 10),
@@ -261,7 +367,7 @@ class _XLinkScreenState extends State<XLinkScreen> {
             value: _post!.verified,
             onChanged: (b) => setState(() => _post!.verified = b),
           ),
-          const Text('Rendered at 1200 px and saved as a lossless PNG inside the caption card.', style: Pro.caption),
+          Text(_mode == XCardMode.photoCard ? 'The tweet photo is saved on this phone as the main card photo.' : 'Rendered at 1200 px and saved as a lossless PNG inside the caption card.', style: Pro.caption),
         ],
       ]),
     );
@@ -445,13 +551,16 @@ class TweetMetricsPanel extends StatelessWidget {
 
 /// v2.1.5 tweet photos: show / hide toggle, Add / Replace photo from the phone, Clear photos and small removable thumbnails.
 class TweetMediaPanel extends StatelessWidget {
-  const TweetMediaPanel({super.key, required this.style, required this.onChanged, required this.media, required this.onAdd, required this.onClear, required this.onRemove, this.loading = false});
+  const TweetMediaPanel({super.key, required this.style, required this.onChanged, required this.media, required this.onAdd, required this.onClear, required this.onRemove, this.loading = false, this.showToggle = true});
   final TweetStyle style;
   final ValueChanged<TweetStyle> onChanged;
   final List<String> media;
   final VoidCallback onAdd, onClear;
   final ValueChanged<int> onRemove;
   final bool loading;
+
+  /// The "Show tweet photos" switch only means something for the floating Tweet Box (Blog style always uses the photo).
+  final bool showToggle;
 
   Widget _thumb(String src) {
     Widget err(BuildContext c, Object e, StackTrace? s) => Container(color: const Color(0xFF2A2F36), child: const Icon(Icons.broken_image_outlined, size: 22, color: Colors.white54));
@@ -463,6 +572,7 @@ class TweetMediaPanel extends StatelessWidget {
   Widget build(BuildContext context) {
     final has = media.isNotEmpty;
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      if (showToggle)
       SwitchListTile(
         key: const ValueKey('tw-media'),
         dense: true,
@@ -504,6 +614,51 @@ class TweetMediaPanel extends StatelessWidget {
                 ),
               ),
             ]),
+          ),
+        ),
+      ],
+    ]);
+  }
+}
+
+
+/// Blog style: which of the (up to 4) tweet photos becomes the main card photo.
+class _MainPhotoPicker extends StatelessWidget {
+  const _MainPhotoPicker({required this.media, required this.selected, required this.onSelect});
+  final List<String> media;
+  final int selected;
+  final ValueChanged<int> onSelect;
+
+  Widget _img(String src) {
+    Widget err(BuildContext c, Object e, StackTrace? s) => Container(color: const Color(0xFF2A2F36), child: const Icon(Icons.broken_image_outlined, size: 28, color: Colors.white54));
+    return RegExp(r'^https?://', caseSensitive: false).hasMatch(src) ? Image.network(src, fit: BoxFit.cover, errorBuilder: err) : Image.file(File(src), fit: BoxFit.cover, errorBuilder: err);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final i = selected.clamp(0, media.length - 1);
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      ClipRRect(borderRadius: Pro.r12, child: SizedBox(key: const ValueKey('x-main-photo'), height: 200, child: _img(media[i]))),
+      if (media.length > 1) ...[
+        const SizedBox(height: 8),
+        Text('Main card photo (${i + 1} of ${media.length})', style: Pro.caption),
+        const SizedBox(height: 6),
+        SizedBox(
+          height: 64,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            itemCount: media.length,
+            separatorBuilder: (_, __) => const SizedBox(width: 8),
+            itemBuilder: (c, k) => GestureDetector(
+              key: ValueKey('x-main-thumb-$k'),
+              onTap: () => onSelect(k),
+              child: Container(
+                width: 64,
+                clipBehavior: Clip.antiAlias,
+                decoration: BoxDecoration(borderRadius: BorderRadius.circular(8), border: Border.all(color: k == i ? const Color(0xFF1D9BF0) : Colors.transparent, width: 3)),
+                child: _img(media[k]),
+              ),
+            ),
           ),
         ),
       ],

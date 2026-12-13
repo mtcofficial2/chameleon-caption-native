@@ -904,9 +904,22 @@ class _InspectorState extends State<Inspector> {
 
   /// "Paste X link": fetch the public post and render a native quote card PNG into the quote slot.
   Future<void> _pasteXLink() async {
-    final r = await showXLinkSheet(context, outPath: () => _newAssetPath('quote_x'));
+    final r = await showXLinkSheet(context, outPath: () => _newAssetPath('quote_x'), allowPhotoCard: s.document['kind'] == 'photo-graphic');
     if (r == null || !mounted) return;
-    await _runQuoteJob(() async => _attachQuote(r.path, r.width.toDouble(), r.height.toDouble(), 'image/png'));
+    if (r.mode == XCardMode.photoCard) {
+      // Blog style: the tweet photo becomes the main project photo, the tweet text the headline, "Source: X (@handle)" the credit
+      widget.state.applyPostImport(s, title: r.title, credit: r.credit, imagePath: r.imagePath, quote: r.quote, clearHeadline: r.clearHeadline);
+      _headCtl.text = text_('headline');
+      setState(() {
+        _creditNonce++;
+        _headlineNonce++;
+      });
+      widget.onChanged();
+      return;
+    }
+    final q = r.quote;
+    if (q == null) return;
+    await _runQuoteJob(() async => _attachQuote(q.path, q.width.toDouble(), q.height.toDouble(), 'image/png'));
   }
 
   // ---------------------------------------------------------------- v2.1 source credit
@@ -945,7 +958,7 @@ class _InspectorState extends State<Inspector> {
             onPressed: () async {
               final r = await showPostImportSheet(context, applyToCurrent: true);
               if (r == null || !mounted) return;
-              widget.state.applyPostImport(s, title: r.title, credit: r.creditJsonValue, imagePath: r.imagePath);
+              widget.state.applyPostImport(s, title: r.title, credit: r.creditJsonValue, imagePath: r.imagePath, quote: r.quote, clearHeadline: r.clearHeadline);
               _headCtl.text = text_('headline');
               setState(() {
                 _creditNonce++;

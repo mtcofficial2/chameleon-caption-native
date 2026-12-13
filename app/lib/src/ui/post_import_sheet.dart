@@ -5,15 +5,26 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../post_importer.dart';
+import '../x_blog.dart';
+import '../x_quote.dart';
 import 'pro_widgets.dart';
 import 'theme.dart';
 
 /// What the Import from Link / Blog sheet hands back.
 class PostImportResult {
-  const PostImportResult({required this.title, required this.creditText, this.creditUrl = '', this.showCredit = true, this.prefix = 'Source', this.imagePath});
+  const PostImportResult({required this.title, required this.creditText, this.creditUrl = '', this.showCredit = true, this.prefix = 'Source', this.imagePath, this.quote, this.clearHeadline = false, this.xPost});
   final String title, creditText, creditUrl, prefix;
   final bool showCredit;
   final String? imagePath;
+
+  /// X / Twitter posts only: the rendered tweet header + traffic bar PNG ("Keep Tweet header & traffic bar"); null for blogs / when off.
+  final ({String path, int width, int height})? quote;
+
+  /// True when [quote] carries the tweet text, so the headline is cleared instead of repeating it.
+  final bool clearHeadline;
+
+  /// The fetched X post when the link was a tweet (so the stats are right there without re-fetching).
+  final XPost? xPost;
   Map<String, Object> get creditJsonValue => creditJson(text: creditText, url: creditUrl, show: showCredit, prefix: prefix);
 }
 
@@ -23,19 +34,22 @@ Future<String> postImageOutPath() async {
 }
 
 /// Opens the Import from Link / Blog sheet. [initial] pre-fills (and auto-fetches) a shared link or text.
-Future<PostImportResult?> showPostImportSheet(BuildContext context, {String initial = '', bool applyToCurrent = false, Future<PostMetadata> Function(String raw)? importer, Future<String?> Function(String url)? imageDownloader}) {
+Future<PostImportResult?> showPostImportSheet(BuildContext context, {String initial = '', bool applyToCurrent = false, Future<PostMetadata> Function(String raw)? importer, Future<String?> Function(String url)? imageDownloader, Future<String> Function()? assetPath}) {
   return Navigator.of(context).push<PostImportResult>(MaterialPageRoute(
     fullscreenDialog: true,
-    builder: (_) => PostImportSheet(initial: initial, applyToCurrent: applyToCurrent, importer: importer, imageDownloader: imageDownloader),
+    builder: (_) => PostImportSheet(initial: initial, applyToCurrent: applyToCurrent, importer: importer, imageDownloader: imageDownloader, assetPath: assetPath),
   ));
 }
 
 class PostImportSheet extends StatefulWidget {
-  const PostImportSheet({super.key, this.initial = '', this.applyToCurrent = false, this.importer, this.imageDownloader});
+  const PostImportSheet({super.key, this.initial = '', this.applyToCurrent = false, this.importer, this.imageDownloader, this.assetPath});
   final String initial;
   final bool applyToCurrent;
   final Future<PostMetadata> Function(String raw)? importer;
   final Future<String?> Function(String url)? imageDownloader;
+
+  /// Test seam: where the rendered tweet header + traffic bar PNG goes (default: the app's assets folder).
+  final Future<String> Function()? assetPath;
   @override
   State<PostImportSheet> createState() => _PostImportSheetState();
 }
@@ -46,8 +60,12 @@ class _PostImportSheetState extends State<PostImportSheet> {
   final _credit = TextEditingController();
   PostMetadata? _md;
   String _prefix = 'Source';
-  bool _show = true, _useImage = true, _busy = false;
+  bool _show = true, _useImage = true, _busy = false, _keepBar = false;
   String? _imagePath;
+
+  /// X posts: every tweet photo url -> its downloaded file (null while not downloaded / failed), and which one is the main photo.
+  final Map<String, String?> _downloaded = {};
+  int _selected = 0;
 
   @override
   void initState() {
@@ -66,21 +84,28 @@ class _PostImportSheetState extends State<PostImportSheet> {
     super.dispose();
   }
 
+  Future<String?> _download(String url) async {
+    try {
+      return await (widget.imageDownloader ?? (u) async => downloadImage(u, await postImageOutPath()))(url);
+    } on Object {
+      return null; // never fail the title + credit import because of the image
+    }
+  }
+
   Future<void> _fetch() async {
     if (_url.text.trim().isEmpty || _busy) return;
     FocusScope.of(context).unfocus();
     setState(() {
       _busy = true;
       _imagePath = null;
+      _downloaded.clear();
+      _selected = 0;
     });
-    final md = await (widget.importer ?? importPost)(_url.text);
+    final md = await (widget.importer ?? fetchPostMetadata)(_url.text);
     String? img;
     if (md.imageUrl != null) {
-      try {
-        img = await (widget.imageDownloader ?? (u) async => downloadImage(u, await postImageOutPath()))(md.imageUrl!);
-      } on Object {
-        img = null; // never fail the title + credit import because of the image
-      }
+      img = await _download(md.imageUrl!);
+      _downloaded[md.imageUrl!] = img;
     }
     if (!mounted) return;
     setState(() {
@@ -92,22 +117,71 @@ class _PostImportSheetState extends State<PostImportSheet> {
     });
   }
 
+  /// A tweet with 2-4 photos: picks which one becomes the main card photo (downloads it on first tap).
+  Future<void> _selectPhoto(int i) async {
+    final urls = _md?.imageUrls ?? const <String>[];
+    if (i < 0 || i >= urls.length) return;
+    final url = urls[i];
+    setState(() {
+      _selected = i;
+      _imagePath = _downloaded[url];
+    });
+    if (!_downloaded.containsKey(url)) {
+      setState(() => _busy = true);
+      final p = await _download(url);
+      _downloaded[url] = p;
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        if (_selected == i) _imagePath = p;
+      });
+    }
+  }
+
   void _setPrefix(String p) => setState(() {
         _prefix = p;
         _credit.text = switchCreditPrefix(_credit.text, p);
       });
 
-  void _done() {
+  Future<void> _done() async {
     final md = _md;
+    final post = md?.xPost;
+    ({String path, int width, int height})? quote;
+    if (post != null && _keepBar) {
+      setState(() => _busy = true);
+      try {
+        final base = await (widget.assetPath ?? postImageOutPath)();
+        final avatar = await fetchAvatar(post.avatarUrl);
+        quote = await renderTweetBarPng(post, outPath: '$base.png', avatar: avatar);
+        avatar?.dispose();
+      } on Object {
+        quote = null; // keep the photo + headline + credit import even if the bar could not be drawn
+      }
+    }
+    if (!mounted) return;
+    // the other downloaded tweet photos are not needed: keep only the selected one on disk
+    for (final e in _downloaded.entries) {
+      final p = e.value;
+      if (p != null && p != _imagePath) {
+        try {
+          File(p).deleteSync();
+        } on Object {
+          // already gone
+        }
+      }
+    }
     Navigator.pop(
       context,
       PostImportResult(
-        title: _title.text.trim(),
+        title: quote != null ? '' : _title.text.trim(),
         creditText: _credit.text.trim(),
         creditUrl: md?.sourceUrl ?? '',
         showCredit: _show,
         prefix: _prefix,
         imagePath: _useImage ? _imagePath : null,
+        quote: quote,
+        clearHeadline: quote != null,
+        xPost: post,
       ),
     );
   }
@@ -163,13 +237,45 @@ class _PostImportSheetState extends State<PostImportSheet> {
           if (_imagePath != null) ...[
             const SizedBox(height: 14),
             ClipRRect(borderRadius: Pro.r12, child: Image.file(File(_imagePath!), key: const ValueKey('post-image'), height: 180, fit: BoxFit.cover, errorBuilder: (_, __, ___) => const SizedBox.shrink())),
+            if (md.imageUrls.length > 1)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: SizedBox(
+                  key: const ValueKey('post-photo-picker'),
+                  height: 64,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    itemCount: md.imageUrls.length,
+                    separatorBuilder: (_, __) => const SizedBox(width: 8),
+                    itemBuilder: (c, i) => GestureDetector(
+                      key: ValueKey('post-photo-thumb-$i'),
+                      onTap: _busy ? null : () => _selectPhoto(i),
+                      child: Container(
+                        width: 64,
+                        decoration: BoxDecoration(borderRadius: BorderRadius.circular(8), border: Border.all(color: i == _selected ? const Color(0xFF1D9BF0) : Colors.transparent, width: 3)),
+                        clipBehavior: Clip.antiAlias,
+                        child: Image.network(md.imageUrls[i], fit: BoxFit.cover, errorBuilder: (_, __, ___) => Container(color: const Color(0xFF2A2F36), alignment: Alignment.center, child: Text('${i + 1}'))),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             SwitchListTile(key: const ValueKey('post-use-image'), contentPadding: EdgeInsets.zero, title: const Text('Use featured image as the photo', style: Pro.body), subtitle: const Text('Off: pick your own photo or video', style: Pro.caption), value: _useImage, onChanged: (v) => setState(() => _useImage = v)),
           ] else
             const Padding(padding: EdgeInsets.only(top: 8), child: Text('No featured image found. You can pick your own photo next.', style: Pro.caption)),
+          if (md.isXPost)
+            SwitchListTile(
+              key: const ValueKey('post-keep-tweet-bar'),
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Keep Tweet header & traffic bar', style: Pro.body),
+              subtitle: const Text('Off: clean photo card with the tweet text + credit. On: the tweet header, text and editable traffic bar sit over the photo.', style: Pro.caption),
+              value: _keepBar,
+              onChanged: (v) => setState(() => _keepBar = v),
+            ),
           const SizedBox(height: 18),
           FilledButton.icon(
             key: const ValueKey('post-create'),
-            onPressed: _done,
+            onPressed: _busy ? null : _done,
             icon: Icon(widget.applyToCurrent ? Icons.check_rounded : Icons.add_photo_alternate_outlined, size: 18),
             label: Text(widget.applyToCurrent ? 'Apply to Current Project' : 'Create Photo Card'),
           ),

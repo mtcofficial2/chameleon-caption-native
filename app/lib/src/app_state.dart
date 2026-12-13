@@ -11,6 +11,7 @@ import 'phase2.dart';
 import 'wave2.dart';
 import 'wave2c.dart';
 import 'sync/account_service.dart';
+import 'ui/quote_edit.dart';
 
 enum AppTab { home, studio, designs, account }
 
@@ -101,10 +102,13 @@ class AppState extends ChangeNotifier {
   }
 
   /// v2.1: writes an imported post title + source credit (and optionally its featured image) into [ss] as one undo step.
-  void applyPostImport(EditorSession ss, {required String title, required Map<String, Object> credit, String? imagePath}) {
+  /// v2.1.6: [quote] (a rendered tweet header + traffic bar PNG) is attached to the card in the same undo step; the headline is then
+  /// cleared ([clearHeadline]) so the tweet text is not shown twice.
+  void applyPostImport(EditorSession ss, {required String title, required Map<String, Object> credit, String? imagePath, ({String path, int width, int height})? quote, bool clearHeadline = false}) {
     ss.beginGroup();
     final i = (ss.document['blocks'] as List).indexWhere((b) => b['role'] == 'headline');
     if (i >= 0 && title.trim().isNotEmpty) ss.set('/blocks/$i/text', title.trim());
+    if (i >= 0 && clearHeadline && title.trim().isEmpty) ss.set('/blocks/$i/text', '');
     ss.set('/credit', credit);
     if (imagePath != null && ss.document['kind'] == 'photo-graphic') {
       final id = 'ast_post_${DateTime.now().millisecondsSinceEpoch}';
@@ -114,16 +118,31 @@ class AppState extends ChangeNotifier {
       ss.setAsset(id, imagePath);
       ss.set('/canvas/background/assetId', id);
     }
+    if (quote != null) attachQuoteImage(ss, quote.path, quote.width.toDouble(), quote.height.toDouble(), save: false);
     ss.endGroup();
     saveCurrent();
     notifyListeners();
   }
 
+  /// Registers [path] as a quote asset and puts it on the headline card. Returns null on success or a short reason.
+  String? attachQuoteImage(EditorSession ss, String path, double w, double h, {String contentType = 'image/png', bool save = true}) {
+    final id = 'ast_quote_${DateTime.now().microsecondsSinceEpoch}';
+    engine.registerAsset(id, contentType, path);
+    engine.setPref('asset:$id', path);
+    ss.setAsset(id, path);
+    final err = QuoteEdit.apply(ss, id: id, width: w, height: h);
+    if (save) {
+      saveCurrent();
+      notifyListeners();
+    }
+    return err;
+  }
+
   /// v2.1: a new Photo card from an imported post (opens the gallery picker only when there is no featured image).
-  void startFromPostImport({required String title, required Map<String, Object> credit, String? imagePath}) {
+  void startFromPostImport({required String title, required Map<String, Object> credit, String? imagePath, ({String path, int width, int height})? quote, bool clearHeadline = false}) {
     startDesign(DesignKind.photoGraphic);
     pendingPick = imagePath == null;
-    applyPostImport(session!, title: title, credit: credit, imagePath: imagePath);
+    applyPostImport(session!, title: title, credit: credit, imagePath: imagePath, quote: quote, clearHeadline: clearHeadline);
   }
 
   void startFromTemplate(String templateJson, DesignKind kind) {

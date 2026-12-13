@@ -384,6 +384,10 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('x-fetch')));
       await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 500)));
       await tester.pump();
+      // v2.1.6: a tweet with photos opens in Photo Card (Blog style); switch to the floating Tweet Box for the inline photo grid
+      expect(find.text('Photo Card (Blog style)'), findsOneWidget);
+      await tester.tap(find.text('Tweet Box Overlay'));
+      await tester.pump();
       expect(find.text('Show tweet photos'), findsOneWidget);
       expect(find.byKey(const ValueKey('tw-media-thumb-0')), findsOneWidget);
       await tester.ensureVisible(find.byKey(const ValueKey('tw-media-add')));
