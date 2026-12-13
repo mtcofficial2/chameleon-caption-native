@@ -207,8 +207,8 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('tw-metric-share')));
       await tester.pump();
       expect(st.showShareIcon, isFalse);
-      await tester.tap(find.byKey(const ValueKey('tw-edit-counts')));
-      await tester.pumpAndSettle();
+      // v2.1.5: the count boxes are always visible (no collapsed "Edit counts" tile to find first)
+      expect(find.byKey(const ValueKey('tw-count-views')), findsOneWidget);
       await tester.enterText(find.byKey(const ValueKey('tw-count-shares')), '42');
       await tester.pump();
       expect(counts[XCountField.shares]!.text, '42');

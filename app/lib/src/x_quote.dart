@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -23,6 +24,8 @@ class XPost {
     this.bookmarks,
     this.quotes,
     this.shares,
+    this.mediaUrls = const [],
+    this.localMediaPaths = const [],
   });
   final String id;
   String name, handle, text;
@@ -33,7 +36,82 @@ class XPost {
   /// Engagement counts (null = unknown / not available). [shares] is never provided by X publicly, so it is manual only.
   int? views, retweets, likes, replies, bookmarks, quotes, shares;
 
+  /// Photo media of the post (https URLs from X) and user-attached local photo files (device paths). At most [maxMedia] are drawn.
+  final List<String> mediaUrls, localMediaPaths;
+
+  /// Unified media sources in draw order: X photos first, then attached local photos; unique, max [maxMedia].
+  List<String> get mediaSources => _uniqueMedia([...mediaUrls, ...localMediaPaths]);
+
+  bool get hasMedia => mediaSources.isNotEmpty;
+
   bool get hasAnyCounts => [views, retweets, likes, replies, bookmarks, quotes, shares].any((e) => e != null);
+}
+
+const maxMedia = 4;
+
+List<String> _uniqueMedia(Iterable<String> all) {
+  final out = <String>[];
+  for (final u in all) {
+    final t = u.trim();
+    if (t.isNotEmpty && !out.contains(t)) out.add(t);
+    if (out.length >= maxMedia) break;
+  }
+  return out;
+}
+
+bool _isVideoUrl(String u) => RegExp(r'\.(mp4|m3u8|mov|webm)(\?|$)', caseSensitive: false).hasMatch(u);
+
+String? _str(Object? v) => v is String && v.trim().isNotEmpty ? v.trim() : null;
+
+/// Photo URLs from an fxtwitter `tweet.media` map: `photos[].url`, then `all[]` (photos by type, video / gif thumbnails when no photo exists).
+List<String> parseFxMedia(Object? media) {
+  if (media is! Map) return const [];
+  final out = <String>[];
+  final photos = media['photos'];
+  if (photos is List) {
+    for (final p in photos) {
+      final u = p is Map ? _str(p['url']) : null;
+      if (u != null) out.add(u);
+    }
+  }
+  final all = media['all'];
+  if (all is List) {
+    for (final m in all) {
+      if (m is Map && m['type'] == 'photo') {
+        final u = _str(m['url']);
+        if (u != null) out.add(u);
+      }
+    }
+    if (out.isEmpty) {
+      for (final m in all) {
+        if (m is Map) {
+          final u = _str(m['thumbnail_url']);
+          if (u != null) out.add(u);
+        }
+      }
+    }
+  }
+  return _uniqueMedia(out);
+}
+
+/// Photo URLs from a vxtwitter payload: `media_extended` (images by `url`, videos by `thumbnail_url`), falling back to `mediaURLs`.
+List<String> parseVxMedia(Map<String, dynamic> vx) {
+  final out = <String>[];
+  final ext = vx['media_extended'];
+  if (ext is List) {
+    for (final m in ext) {
+      if (m is! Map) continue;
+      final u = m['type'] == 'image' ? _str(m['url']) : _str(m['thumbnail_url']);
+      if (u != null) out.add(u);
+    }
+  }
+  if (out.isEmpty && vx['mediaURLs'] is List) {
+    for (final m in vx['mediaURLs'] as List) {
+      final u = _str(m);
+      if (u != null && !_isVideoUrl(u)) out.add(u);
+    }
+  }
+  return _uniqueMedia(out);
 }
 
 int? _count(Object? v) => v is num && v.isFinite && v >= 0 ? v.toInt() : null;
@@ -109,6 +187,7 @@ Future<XPost> fetchXPost(String url, {http.Client? client}) async {
         replies: _count(t['replies']),
         bookmarks: _count(t['bookmarks']),
         quotes: _count(t['quotes']),
+        mediaUrls: parseFxMedia(t['media']),
       );
     }
     final vx = await getJson('https://api.vxtwitter.com/$handle/status/$id');
@@ -126,6 +205,7 @@ Future<XPost> fetchXPost(String url, {http.Client? client}) async {
         replies: _count(vx['replies']),
         bookmarks: _count(vx['bookmarks']),
         quotes: _count(vx['quotes']),
+        mediaUrls: parseVxMedia(vx),
       );
     }
     final oe = await getJson('https://publish.twitter.com/oembed?omit_script=1&dnt=1&url=${Uri.encodeComponent('https://twitter.com/$handle/status/$id')}');
@@ -156,6 +236,71 @@ Future<ui.Image?> fetchAvatar(String? url, {http.Client? client}) async {
   } finally {
     if (client == null) c.close();
   }
+}
+
+/// Loads up to [maxMedia] tweet photos from `http(s)://` URLs or local device file paths. A source that fails (timeout, 404, bad file, undecodable) is skipped.
+/// Very large photos are decoded at a capped width so a 12 MP camera shot cannot exhaust memory.
+Future<List<ui.Image>> fetchTweetMediaImages(List<String> sources, {http.Client? client, Duration timeout = const Duration(seconds: 12)}) async {
+  final list = _uniqueMedia(sources);
+  if (list.isEmpty) return const [];
+  final c = client ?? http.Client();
+  Future<ui.Image?> one(String src) async {
+    try {
+      final Uint8List bytes;
+      if (RegExp(r'^https?://', caseSensitive: false).hasMatch(src)) {
+        final r = await c.get(Uri.parse(src)).timeout(timeout);
+        if (r.statusCode != 200 || r.bodyBytes.isEmpty) return null;
+        bytes = r.bodyBytes;
+      } else {
+        final path = src.startsWith('file://') ? Uri.parse(src).toFilePath() : src;
+        final f = File(path);
+        if (!await f.exists()) return null;
+        bytes = await f.readAsBytes().timeout(timeout);
+      }
+      var codec = await ui.instantiateImageCodec(bytes);
+      var img = (await codec.getNextFrame()).image;
+      if (img.width > _maxMediaDecodeWidth) {
+        final big = img;
+        codec = await ui.instantiateImageCodec(bytes, targetWidth: _maxMediaDecodeWidth);
+        img = (await codec.getNextFrame()).image;
+        big.dispose();
+      }
+      return img;
+    } on Object {
+      return null;
+    }
+  }
+
+  try {
+    final loaded = await Future.wait(list.map(one));
+    return [for (final i in loaded) if (i != null) i];
+  } finally {
+    if (client == null) c.close();
+  }
+}
+
+const _maxMediaDecodeWidth = 1600;
+
+/// Parses a typed traffic count: plain numbers ("12400", "1,250,000") or shorthand ("12.4K", "1.2M", "3.5B"; case-insensitive,
+/// commas and spaces ignored). Empty, negative, fractional-without-unit, or otherwise invalid input returns null.
+int? parseXMetricInput(String raw) {
+  final t = raw.replaceAll(RegExp(r'[,\s_]'), '').toLowerCase();
+  final m = RegExp(r'^(\d*)(?:\.(\d+))?([kmb])?$').firstMatch(t);
+  if (m == null) return null;
+  final whole = m.group(1)!, frac = m.group(2), unit = m.group(3);
+  if (whole.isEmpty && frac == null) return null;
+  if (unit == null) {
+    if (frac != null || whole.length > 12) return null;
+    return int.parse(whole);
+  }
+  if (whole.length > 12) return null;
+  final mult = switch (unit) { 'k' => 1000, 'm' => 1000000, _ => 1000000000 };
+  var v = (whole.isEmpty ? 0 : int.parse(whole)) * mult;
+  if (frac != null) {
+    final digits = frac.length > 9 ? frac.substring(0, 9) : frac;
+    v += int.parse(digits) * mult ~/ math.pow(10, digits.length).toInt();
+  }
+  return v > 999999999999 ? null : v;
 }
 
 String formatXTime(DateTime t) {
@@ -195,6 +340,7 @@ class TweetStyle {
     this.showBookmarks = false,
     this.showQuotes = false,
     this.showShareIcon = true,
+    this.showMedia = true,
   });
   /// null = follow the Dark / Light switch (v2.0 look).
   final TweetTheme? theme;
@@ -211,6 +357,9 @@ class TweetStyle {
   /// v2.1.3 engagement bar. Rendered only when [showMetrics] and the post has a count for an enabled stat (or a manual shares count).
   final bool showMetrics, showViews, showReposts, showLikes, showReplies, showBookmarks, showQuotes, showShareIcon;
 
+  /// v2.1.5: draw the tweet's photo(s) (fetched from X or attached by the user) between the text and the timestamp. Default on.
+  final bool showMedia;
+
   static const minScale = 0.8, maxScale = 1.5, maxBorder = 8.0, maxRadius = 32.0;
   static const borderColors = [0xFFFFFFFF, 0xFFE5484D, 0xFFF5B301, 0xFF1D9BF0, 0xFF000000];
 
@@ -222,7 +371,7 @@ class TweetStyle {
 
   bool get isDefault => toJson().toString() == const TweetStyle().toJson().toString();
 
-  TweetStyle copyWith({Object? theme = _keep, TweetWeight? weight, double? textScale, bool? tightLines, bool? boldName, bool? textShadow, double? borderWidth, int? borderColor, bool? accentStripe, int? accentColor, TweetShadow? shadow, double? radius, TweetPadding? padding, TweetBadge? badge, bool? showMetrics, bool? showViews, bool? showReposts, bool? showLikes, bool? showReplies, bool? showBookmarks, bool? showQuotes, bool? showShareIcon}) => TweetStyle(
+  TweetStyle copyWith({Object? theme = _keep, TweetWeight? weight, double? textScale, bool? tightLines, bool? boldName, bool? textShadow, double? borderWidth, int? borderColor, bool? accentStripe, int? accentColor, TweetShadow? shadow, double? radius, TweetPadding? padding, TweetBadge? badge, bool? showMetrics, bool? showViews, bool? showReposts, bool? showLikes, bool? showReplies, bool? showBookmarks, bool? showQuotes, bool? showShareIcon, bool? showMedia}) => TweetStyle(
         theme: identical(theme, _keep) ? this.theme : theme as TweetTheme?,
         weight: weight ?? this.weight,
         textScale: (textScale ?? this.textScale).clamp(minScale, maxScale).toDouble(),
@@ -245,6 +394,7 @@ class TweetStyle {
         showBookmarks: showBookmarks ?? this.showBookmarks,
         showQuotes: showQuotes ?? this.showQuotes,
         showShareIcon: showShareIcon ?? this.showShareIcon,
+        showMedia: showMedia ?? this.showMedia,
       );
   static const _keep = Object();
 
@@ -253,7 +403,7 @@ class TweetStyle {
         'borderWidth': borderWidth, 'borderColor': borderColor, 'accentStripe': accentStripe, 'accentColor': accentColor, 'shadow': shadow.name,
         'radius': radius, 'padding': padding.name, 'badge': badge.name,
         'showMetrics': showMetrics, 'showViews': showViews, 'showReposts': showReposts, 'showLikes': showLikes, 'showReplies': showReplies,
-        'showBookmarks': showBookmarks, 'showQuotes': showQuotes, 'showShareIcon': showShareIcon,
+        'showBookmarks': showBookmarks, 'showQuotes': showQuotes, 'showShareIcon': showShareIcon, 'showMedia': showMedia,
       };
 
   static T _enum<T extends Enum>(List<T> values, Object? v, T fb) => values.where((e) => e.name == v).firstOrNull ?? fb;
@@ -284,14 +434,17 @@ class TweetStyle {
       showBookmarks: _bool(m['showBookmarks'], false),
       showQuotes: _bool(m['showQuotes'], false),
       showShareIcon: _bool(m['showShareIcon'], true),
+      showMedia: _bool(m['showMedia'], true),
     );
   }
 }
 
 /// Lays out and paints a crisp native quote card (dark or light) at [width] px. Returns the picture size.
 class XQuoteCardPainter {
-  XQuoteCardPainter(this.post, {this.dark = true, this.avatar, this.width = 1200, this.style = const TweetStyle()});
+  XQuoteCardPainter(this.post, {this.dark = true, this.avatar, this.width = 1200, this.style = const TweetStyle(), this.media = const []});
   final XPost post;
+  /// Decoded tweet photos (see [fetchTweetMediaImages]); at most [maxMedia] are drawn, and only when [TweetStyle.showMedia] is on.
+  final List<ui.Image> media;
   final bool dark;
   final ui.Image? avatar;
   final double width;
@@ -346,6 +499,55 @@ class XQuoteCardPainter {
   }
 
   bool get hasMetricsBar => _metricEntries.isNotEmpty;
+  List<ui.Image> get _photos => style.showMedia ? media.take(maxMedia).toList() : const [];
+  bool get hasMedia => _photos.isNotEmpty;
+  double get _mediaGap => 4 * _k;
+  double get _mediaRadius => 16 * _k;
+
+  /// Height of the photo block for a content width [w]. 1 photo: natural aspect clamped to 4:3..16:9; 2 / 4: 16:9 rows; 3: one tall + two stacked.
+  double _mediaHeight(double w) {
+    final p = _photos;
+    if (p.isEmpty) return 0;
+    switch (p.length) {
+      case 1:
+        final ratio = (p[0].width / math.max(1, p[0].height)).clamp(4 / 3, 16 / 9).toDouble();
+        return w / ratio;
+      case 2:
+        return w * 0.6;
+      case 3:
+        return w * 0.62;
+      default:
+        return w * 9 / 16;
+    }
+  }
+
+  /// Cell rectangles (relative to the block origin) for the current photo count.
+  List<Rect> _mediaCells(double w, double h) {
+    final g = _mediaGap;
+    final half = (w - g) / 2, halfH = (h - g) / 2;
+    return switch (_photos.length) {
+      1 => [Rect.fromLTWH(0, 0, w, h)],
+      2 => [Rect.fromLTWH(0, 0, half, h), Rect.fromLTWH(half + g, 0, half, h)],
+      3 => [Rect.fromLTWH(0, 0, half, h), Rect.fromLTWH(half + g, 0, half, halfH), Rect.fromLTWH(half + g, halfH + g, half, halfH)],
+      _ => [Rect.fromLTWH(0, 0, half, halfH), Rect.fromLTWH(half + g, 0, half, halfH), Rect.fromLTWH(0, halfH + g, half, halfH), Rect.fromLTWH(half + g, halfH + g, half, halfH)],
+    };
+  }
+
+  void _paintMedia(Canvas c, double x, double y, double w, double h) {
+    final cells = _mediaCells(w, h);
+    final photos = _photos;
+    for (var i = 0; i < cells.length && i < photos.length; i++) {
+      final r = cells[i].shift(Offset(x, y));
+      final rr = RRect.fromRectAndRadius(r, Radius.circular(_mediaRadius));
+      c.save();
+      c.clipRRect(rr);
+      c.drawRect(r, Paint()..color = sub.withAlpha(40));
+      paintImage(canvas: c, rect: r, image: photos[i], fit: BoxFit.cover, filterQuality: FilterQuality.high);
+      c.restore();
+      c.drawRRect(rr, Paint()..color = sub.withAlpha(70)..style = PaintingStyle.stroke..strokeWidth = math.max(1, _k));
+    }
+  }
+
   double get _ms => style.textScale.clamp(0.9, 1.25).toDouble();
   double get _metricIcon => 22 * _ms * _k;
 
@@ -378,7 +580,7 @@ class XQuoteCardPainter {
     return _MetricsLayout(rows: rows, rowH: rowH, rowGap: rowGap, barH: barH, iconGap: iconGap, minGap: minGap, avail: avail);
   }
 
-  ({TextPainter name, TextPainter handle, TextPainter body, TextPainter? time, _MetricsLayout? metrics, double height}) _layout() {
+  ({TextPainter name, TextPainter handle, TextPainter body, TextPainter? time, _MetricsLayout? metrics, double mediaH, double height}) _layout() {
     final pad = _pad, av = 56 * _k;
     final right = _shadowPad + _border + pad;
     final textLeft = _left + av + 14 * _k;
@@ -390,8 +592,9 @@ class XQuoteCardPainter {
         maxW: width - _left - right, height: style.tightLines ? 1.18 : 1.38, shadows: shadows);
     final time = post.createdAt == null ? null : _tp(formatXTime(post.createdAt!), 15, FontWeight.w400, sub, maxW: width - _left - right, maxLines: 1);
     final metrics = _layoutMetrics(width - _left - right);
-    final h = _shadowPad + _border + pad + av + 18 * _k + body.height + (time == null ? 0 : 16 * _k + time.height) + (metrics?.barH ?? 0) + pad + _border + _shadowPad * 1.4;
-    return (name: name, handle: handle, body: body, time: time, metrics: metrics, height: h.ceilToDouble());
+    final mediaH = _mediaHeight(width - _left - right);
+    final h = _shadowPad + _border + pad + av + 18 * _k + body.height + (mediaH == 0 ? 0 : 14 * _k + mediaH) + (time == null ? 0 : 16 * _k + time.height) + (metrics?.barH ?? 0) + pad + _border + _shadowPad * 1.4;
+    return (name: name, handle: handle, body: body, time: time, metrics: metrics, mediaH: mediaH, height: h.ceilToDouble());
   }
 
   double get height => _layout().height;
@@ -438,9 +641,14 @@ class XQuoteCardPainter {
       c.restore();
     }
     l.body.paint(c, Offset(_left, bodyY));
-    l.time?.paint(c, Offset(_left, bodyY + l.body.height + 16 * _k));
+    var y = bodyY + l.body.height;
+    if (l.mediaH > 0) {
+      _paintMedia(c, _left, y + 14 * _k, width - _left - (_shadowPad + _border + pad), l.mediaH);
+      y += 14 * _k + l.mediaH;
+    }
+    l.time?.paint(c, Offset(_left, y + 16 * _k));
     final m = l.metrics;
-    if (m != null) _paintMetrics(c, m, bodyY + l.body.height + (l.time == null ? 0 : 16 * _k + l.time!.height));
+    if (m != null) _paintMetrics(c, m, y + (l.time == null ? 0 : 16 * _k + l.time!.height));
   }
 
   void _paintMetrics(Canvas c, _MetricsLayout m, double y0) {
@@ -501,6 +709,10 @@ class XQuoteCardPainter {
     return (png: bytes!.buffer.asUint8List(), width: width.round(), height: h.round());
   }
 }
+
+/// Pixel size of the card the painter would produce, so callers can size previews / overlays without painting.
+Size measureXQuoteSize(XPost post, {bool dark = true, double width = 1200, TweetStyle style = const TweetStyle(), List<ui.Image> media = const []}) =>
+    Size(width, XQuoteCardPainter(post, dark: dark, width: width, style: style, media: media).height);
 
 enum XMetricKind { reply, repost, quote, like, views, bookmark, share }
 

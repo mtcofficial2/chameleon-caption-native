@@ -4,8 +4,11 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../media.dart';
 import '../x_quote.dart';
 import 'theme.dart';
+
+export '../x_quote.dart' show parseXMetricInput;
 
 /// "Paste X link": fetch a public post, edit author / text, pick Dark or Light, and render a
 /// crisp 1200 px native quote card PNG. Pops with the written file, or null.
@@ -16,8 +19,14 @@ Future<({String path, int width, int height})?> showXLinkSheet(BuildContext cont
 }
 
 class XLinkScreen extends StatefulWidget {
-  const XLinkScreen({super.key, required this.outPath});
+  const XLinkScreen({super.key, required this.outPath, this.pickPhoto, this.fetchPost});
   final Future<String> Function() outPath;
+
+  /// Picks a photo from the phone and returns its local file path (null = cancelled). Defaults to the app's image picker.
+  final Future<String?> Function()? pickPhoto;
+
+  /// Test seam: replaces the network fetch.
+  final Future<XPost> Function(String url)? fetchPost;
   @override
   State<XLinkScreen> createState() => _XLinkScreenState();
 }
@@ -30,6 +39,12 @@ class _XLinkScreenState extends State<XLinkScreen> {
   final _counts = {for (final k in XCountField.values) k: TextEditingController()};
   XPost? _post;
   ui.Image? _avatar;
+  /// Tweet photo sources (https URLs from X first, then photos attached from the phone) and their decoded images.
+  List<String> _media = [];
+  List<ui.Image> _mediaImages = [];
+  Future<void> _mediaLoad = Future.value();
+  int _mediaNonce = 0;
+  bool _mediaLoading = false;
   bool _dark = true, _busy = false;
   TweetStyle _style = const TweetStyle();
   String? _error;
@@ -50,12 +65,14 @@ class _XLinkScreenState extends State<XLinkScreen> {
       _error = null;
     });
     try {
-      final p = await fetchXPost(_url.text);
+      final p = await (widget.fetchPost ?? fetchXPost)(_url.text);
       final av = await fetchAvatar(p.avatarUrl);
       if (!mounted) return;
       setState(() {
         _post = p;
         _avatar = av;
+        _media = p.mediaSources;
+        _reloadMedia();
         _name.text = p.name;
         _handle.text = p.handle;
         _text.text = p.text;
@@ -71,18 +88,75 @@ class _XLinkScreenState extends State<XLinkScreen> {
     }
   }
 
+  /// Decodes [_media] in the background; the preview repaints when it lands. A newer call supersedes an older one.
+  void _reloadMedia() {
+    final nonce = ++_mediaNonce;
+    final sources = List<String>.of(_media);
+    _mediaLoading = sources.isNotEmpty;
+    _mediaLoad = () async {
+      final imgs = await fetchTweetMediaImages(sources);
+      if (!mounted || nonce != _mediaNonce) {
+        for (final i in imgs) {
+          i.dispose();
+        }
+        return;
+      }
+      final old = _mediaImages;
+      setState(() {
+        _mediaImages = imgs;
+        _mediaLoading = false;
+      });
+      for (final i in old) {
+        i.dispose();
+      }
+    }();
+  }
+
+  Future<void> _addPhoto() async {
+    try {
+      final path = await (widget.pickPhoto ?? () async => (await MediaService.pickImage())?['path'] as String?)();
+      if (path == null || !mounted) return;
+      setState(() {
+        // Add; when four are already attached, the last one is replaced.
+        final next = _media.length >= maxMedia ? _media.sublist(0, maxMedia - 1) : List<String>.of(_media);
+        _media = [...next, path];
+        _style = _style.copyWith(showMedia: true);
+        _reloadMedia();
+      });
+    } on Object catch (e) {
+      if (mounted) setState(() => _error = 'Could not open photo: $e');
+    }
+  }
+
+  void _removePhoto(int i) => setState(() {
+        _media = [..._media]..removeAt(i);
+        _reloadMedia();
+      });
+
+  void _clearPhotos() => setState(() {
+        _media = [];
+        _reloadMedia();
+      });
+
   XPost? get _edited {
     final p = _post;
     if (p == null) return null;
     return XPost(id: p.id, name: _name.text.trim().isEmpty ? p.name : _name.text.trim(), handle: _handle.text.trim().replaceAll('@', ''), text: _text.text, avatarUrl: p.avatarUrl, verified: p.verified, createdAt: p.createdAt,
         views: _countOf(XCountField.views), retweets: _countOf(XCountField.reposts), likes: _countOf(XCountField.likes), replies: _countOf(XCountField.replies),
-        bookmarks: _countOf(XCountField.bookmarks), quotes: _countOf(XCountField.quotes), shares: _countOf(XCountField.shares));
+        bookmarks: _countOf(XCountField.bookmarks), quotes: _countOf(XCountField.quotes), shares: _countOf(XCountField.shares),
+        mediaUrls: [for (final m in _media) if (_isUrl(m)) m], localMediaPaths: [for (final m in _media) if (!_isUrl(m)) m]);
   }
 
-  int? _countOf(XCountField f) => parseXCount(_counts[f]!.text);
+  static bool _isUrl(String s) => RegExp(r'^https?://', caseSensitive: false).hasMatch(s);
+
+  int? _countOf(XCountField f) => parseXMetricInput(_counts[f]!.text);
 
   @override
   void dispose() {
+    _mediaNonce++;
+    for (final i in _mediaImages) {
+      i.dispose();
+    }
     for (final c in [_url, _name, _handle, _text, ..._counts.values]) {
       c.dispose();
     }
@@ -94,7 +168,8 @@ class _XLinkScreenState extends State<XLinkScreen> {
     if (p == null) return;
     setState(() => _busy = true);
     try {
-      final r = await XQuoteCardPainter(p, dark: _dark, avatar: _avatar, style: _style).toPng();
+      await _mediaLoad;
+      final r = await XQuoteCardPainter(p, dark: _dark, avatar: _avatar, style: _style, media: _mediaImages).toPng();
       final path = await widget.outPath();
       await File(path).writeAsBytes(r.png, flush: true);
       if (mounted) Navigator.pop(context, (path: path, width: r.width, height: r.height));
@@ -162,12 +237,14 @@ class _XLinkScreenState extends State<XLinkScreen> {
           const SizedBox(height: 10),
           TweetStylePanel(style: _style, onChanged: (st) => setState(() => _style = st)),
           const SizedBox(height: 8),
+          TweetMediaPanel(style: _style, onChanged: (st) => setState(() => _style = st), media: _media, onAdd: _addPhoto, onClear: _clearPhotos, onRemove: _removePhoto, loading: _mediaLoading),
+          const SizedBox(height: 8),
           TweetMetricsPanel(style: _style, onChanged: (st) => setState(() => _style = st), counts: _counts, onCountsChanged: () => setState(() {})),
           const SizedBox(height: 14),
           ClipRRect(
             borderRadius: Pro.r12,
             child: LayoutBuilder(builder: (context, c) {
-              final painter = XQuoteCardPainter(p, dark: _dark, avatar: _avatar, width: 1200, style: _style);
+              final painter = XQuoteCardPainter(p, dark: _dark, avatar: _avatar, width: 1200, style: _style, media: _mediaImages);
               final k = c.maxWidth / 1200;
               return SizedBox(width: c.maxWidth, height: painter.height * k, child: CustomPaint(painter: _ScaledCard(painter, k)));
             }),
@@ -278,7 +355,7 @@ enum XCountField {
   int? read(XPost p) => switch (this) { views => p.views, reposts => p.retweets, likes => p.likes, replies => p.replies, bookmarks => p.bookmarks, quotes => p.quotes, shares => p.shares };
 }
 
-/// Parses a typed count ("1234", "1,234"). Empty / invalid = null (no count).
+/// Parses digits only ("1234", "1,234"); kept for callers that strip everything but digits. Typed traffic fields use [parseXMetricInput].
 int? parseXCount(String text) {
   final digits = text.replaceAll(RegExp(r'[^0-9]'), '');
   if (digits.isEmpty || digits.length > 12) return null;
@@ -292,6 +369,14 @@ class TweetMetricsPanel extends StatelessWidget {
   final ValueChanged<TweetStyle> onChanged;
   final Map<XCountField, TextEditingController> counts;
   final VoidCallback onCountsChanged;
+
+  /// Live "=> 12.4K" confirmation under a field (or a hint when the text is not understood).
+  String? _helper(XCountField f) {
+    final t = counts[f]!.text;
+    if (t.trim().isEmpty) return f == XCountField.shares ? 'manual' : null;
+    final n = parseXMetricInput(t);
+    return n == null ? 'not a number' : '= ${formatXMetric(n)}';
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -320,35 +405,108 @@ class TweetMetricsPanel extends StatelessWidget {
           for (final (f, on, apply) in chips) FilterChip(key: ValueKey('tw-metric-${f.name}'), label: Text(f.label), selected: on, onSelected: (b) => onChanged(apply(b))),
           FilterChip(key: const ValueKey('tw-metric-share'), label: const Text('Share icon'), selected: st.showShareIcon, onSelected: (b) => onChanged(st.copyWith(showShareIcon: b))),
         ]),
-        Theme(
-          data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
-          child: ExpansionTile(
-            key: const ValueKey('tw-edit-counts'),
-            tilePadding: EdgeInsets.zero,
-            childrenPadding: const EdgeInsets.only(bottom: 8),
-            title: const Text('Edit counts', style: Pro.body),
-            children: [
-              Wrap(spacing: 10, runSpacing: 10, children: [
-                for (final f in XCountField.values)
-                  SizedBox(
-                    width: 130,
-                    child: TextField(
-                      key: ValueKey('tw-count-${f.name}'),
-                      controller: counts[f],
-                      keyboardType: TextInputType.number,
-                      inputFormatters: [FilteringTextInputFormatter.digitsOnly, LengthLimitingTextInputFormatter(12)],
-                      decoration: InputDecoration(labelText: f.label, isDense: true, helperText: f == XCountField.shares ? 'manual' : null),
-                      onChanged: (_) => onCountsChanged(),
+        const SizedBox(height: 12),
+        Column(
+          key: const ValueKey('tw-edit-counts'),
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text('Traffic counts (tap to edit)', style: Pro.body),
+            const SizedBox(height: 8),
+            Wrap(spacing: 10, runSpacing: 10, children: [
+              for (final f in XCountField.values)
+                SizedBox(
+                  width: 104,
+                  child: TextField(
+                    key: ValueKey('tw-count-${f.name}'),
+                    controller: counts[f],
+                    keyboardType: TextInputType.text,
+                    textInputAction: TextInputAction.next,
+                    inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[0-9.,kKmMbB ]')), LengthLimitingTextInputFormatter(16)],
+                    decoration: InputDecoration(
+                      labelText: f.label,
+                      isDense: true,
+                      hintText: 'e.g. 12.4K',
+                      helperText: _helper(f),
+                      helperMaxLines: 1,
                     ),
+                    onChanged: (_) => onCountsChanged(),
                   ),
-              ]),
-              const SizedBox(height: 6),
-              const Text('Leave a count empty to hide it. X does not publish a Shares count, so type one if you want it shown.', style: Pro.caption),
-            ],
-          ),
+                ),
+            ]),
+            const SizedBox(height: 6),
+            const Text('Type 12400, 1,250,000, 12.4K, 1.2M or 3.5B. Leave a count empty to hide it. X does not publish a Shares count, so type one if you want it shown.', style: Pro.caption),
+          ],
         ),
       ],
     ]);
   }
 }
 
+
+/// v2.1.5 tweet photos: show / hide toggle, Add / Replace photo from the phone, Clear photos and small removable thumbnails.
+class TweetMediaPanel extends StatelessWidget {
+  const TweetMediaPanel({super.key, required this.style, required this.onChanged, required this.media, required this.onAdd, required this.onClear, required this.onRemove, this.loading = false});
+  final TweetStyle style;
+  final ValueChanged<TweetStyle> onChanged;
+  final List<String> media;
+  final VoidCallback onAdd, onClear;
+  final ValueChanged<int> onRemove;
+  final bool loading;
+
+  Widget _thumb(String src) {
+    Widget err(BuildContext c, Object e, StackTrace? s) => Container(color: const Color(0xFF2A2F36), child: const Icon(Icons.broken_image_outlined, size: 22, color: Colors.white54));
+    final isUrl = RegExp(r'^https?://', caseSensitive: false).hasMatch(src);
+    return isUrl ? Image.network(src, fit: BoxFit.cover, errorBuilder: err) : Image.file(File(src), fit: BoxFit.cover, errorBuilder: err);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final has = media.isNotEmpty;
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      SwitchListTile(
+        key: const ValueKey('tw-media'),
+        dense: true,
+        contentPadding: EdgeInsets.zero,
+        title: const Text('Show tweet photos', style: Pro.body),
+        subtitle: Text(has ? '${media.length} photo${media.length == 1 ? '' : 's'}${loading ? ' (loading...)' : ''}' : 'No photos on this post. Add one from your phone.', style: Pro.caption),
+        value: style.showMedia,
+        onChanged: (v) => onChanged(style.copyWith(showMedia: v)),
+      ),
+      Row(children: [
+        Expanded(
+          child: OutlinedButton.icon(
+            key: const ValueKey('tw-media-add'),
+            onPressed: onAdd,
+            icon: const Icon(Icons.add_photo_alternate_outlined, size: 18),
+            label: Text(media.length >= maxMedia ? 'Replace photo' : 'Add photo'),
+          ),
+        ),
+        const SizedBox(width: 8),
+        OutlinedButton.icon(key: const ValueKey('tw-media-clear'), onPressed: has ? onClear : null, icon: const Icon(Icons.delete_outline_rounded, size: 18), label: const Text('Clear photos')),
+      ]),
+      if (has) ...[
+        const SizedBox(height: 8),
+        SizedBox(
+          height: 64,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            itemCount: media.length,
+            separatorBuilder: (_, __) => const SizedBox(width: 8),
+            itemBuilder: (c, i) => Stack(children: [
+              ClipRRect(borderRadius: BorderRadius.circular(8), child: SizedBox(key: ValueKey('tw-media-thumb-$i'), width: 64, height: 64, child: _thumb(media[i]))),
+              Positioned(
+                top: 0,
+                right: 0,
+                child: GestureDetector(
+                  key: ValueKey('tw-media-remove-$i'),
+                  onTap: () => onRemove(i),
+                  child: Container(decoration: const BoxDecoration(color: Color(0xCC000000), shape: BoxShape.circle), padding: const EdgeInsets.all(2), child: const Icon(Icons.close_rounded, size: 14, color: Colors.white)),
+                ),
+              ),
+            ]),
+          ),
+        ),
+      ],
+    ]);
+  }
+}
