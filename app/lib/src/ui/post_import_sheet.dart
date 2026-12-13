@@ -6,6 +6,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../post_importer.dart';
 import '../x_blog.dart';
+import '../x_edit_prefs.dart';
 import '../x_quote.dart';
 import 'pro_widgets.dart';
 import 'theme.dart';
@@ -61,6 +62,7 @@ class _PostImportSheetState extends State<PostImportSheet> {
   PostMetadata? _md;
   String _prefix = 'Source';
   bool _show = true, _useImage = true, _busy = false, _keepBar = false;
+  bool _keepBarTouched = false;
   String? _imagePath;
 
   /// X posts: every tweet photo url -> its downloaded file (null while not downloaded / failed), and which one is the main photo.
@@ -70,6 +72,11 @@ class _PostImportSheetState extends State<PostImportSheet> {
   @override
   void initState() {
     super.initState();
+    // v2.1.8: remember the X "Keep Tweet header & traffic bar" choice.
+    _keepBar = XEditPrefsStore.cached?.keepBar ?? false;
+    XEditPrefsStore.load().then((p) {
+      if (mounted && !_keepBarTouched) setState(() => _keepBar = p.keepBar);
+    });
     if (widget.initial.trim().isNotEmpty) {
       _url.text = widget.initial.trim();
       WidgetsBinding.instance.addPostFrameCallback((_) => _fetch());
@@ -270,7 +277,15 @@ class _PostImportSheetState extends State<PostImportSheet> {
               title: const Text('Keep Tweet header & traffic bar', style: Pro.body),
               subtitle: const Text('Off: clean photo card with the tweet text + credit. On: the tweet header, text and editable traffic bar sit over the photo.', style: Pro.caption),
               value: _keepBar,
-              onChanged: (v) => setState(() => _keepBar = v),
+              onChanged: (v) => setState(() {
+                _keepBar = v;
+                _keepBarTouched = true;
+                if (XEditPrefsStore.cached != null) {
+                  XEditPrefsStore.save(XEditPrefsStore.cached!.copyWith(keepBar: v));
+                } else {
+                  XEditPrefsStore.load().then((p) => XEditPrefsStore.save(p.copyWith(keepBar: v)));
+                }
+              }),
             ),
           const SizedBox(height: 18),
           FilledButton.icon(

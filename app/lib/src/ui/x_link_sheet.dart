@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import '../media.dart';
 import '../post_importer.dart';
 import '../x_blog.dart';
+import '../x_edit_prefs.dart';
 import '../x_quote.dart';
 import 'post_import_sheet.dart' show postImageOutPath;
 import 'theme.dart';
@@ -76,12 +77,59 @@ class _XLinkScreenState extends State<XLinkScreen> {
   bool _mediaLoading = false;
   bool _dark = true, _busy = false, _keepBar = false;
   XCardMode? _modeChoice;
+
+  /// v2.1.8: saved X edit settings. [_touched] = the user changed something here before the saved prefs finished loading.
+  XEditPrefs _prefs = XEditPrefsStore.cached ?? XEditPrefs.defaults;
+  bool _touched = false;
+  bool _prefsLoaded = XEditPrefsStore.cached != null;
   int _mainIdx = 0;
   TweetStyle _style = const TweetStyle();
   String? _error;
 
   /// Photo Card (Blog style) is the default whenever the post has photos and the project can take one; otherwise the floating Tweet Box.
   XCardMode get _mode => (!widget.allowPhotoCard || _media.isEmpty) ? XCardMode.tweetBox : (_modeChoice ?? XCardMode.photoCard);
+
+  /// Applies saved prefs to this screen (mode / keepBar only matter once a post is loaded).
+  void _applyPrefs(XEditPrefs p) {
+    _prefs = p;
+    _style = p.style;
+    _dark = p.dark;
+    _modeChoice = p.preferredMode;
+    _keepBar = p.keepBar;
+  }
+
+  Future<void> _loadPrefs() async {
+    final p = await XEditPrefsStore.load();
+    if (!mounted || _touched) return;
+    setState(() {
+      _applyPrefs(p);
+      _prefsLoaded = true;
+    });
+  }
+
+  /// The settings as they are on this screen right now. The preferred mode is only updated when the user could actually choose it
+  /// (a tweet with photos in a project that allows a Photo Card), so a forced Tweet Box never overwrites the saved preference.
+  XEditPrefs _current() {
+    final canChoose = widget.allowPhotoCard && _media.isNotEmpty && _post != null;
+    return _prefs.copyWith(style: _style, dark: _dark, preferredMode: canChoose && _modeChoice != null ? _modeChoice : null, keepBar: _keepBar);
+  }
+
+  /// Saves the current settings as the defaults for the next post (and after an app restart).
+  void _savePrefs() {
+    _touched = true;
+    final p = _current();
+    _prefs = p;
+    XEditPrefsStore.save(p);
+  }
+
+  Future<void> _resetDefaults() async {
+    _touched = true;
+    setState(() => _applyPrefs(XEditPrefs.defaults));
+    await XEditPrefsStore.reset();
+    if (mounted) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(content: Text('X edit settings reset to defaults'), duration: Duration(seconds: 2)));
+    }
+  }
 
   @override
   void initState() {
@@ -90,6 +138,8 @@ class _XLinkScreenState extends State<XLinkScreen> {
       _url.text = widget.initialUrl.trim();
       WidgetsBinding.instance.addPostFrameCallback((_) => _fetch());
     }
+    if (XEditPrefsStore.cached != null) _applyPrefs(XEditPrefsStore.cached!);
+    _loadPrefs();
     Clipboard.getData(Clipboard.kTextPlain).then((d) {
       final t = d?.text ?? '';
       if (mounted && parseXStatusUrl(t) != null && _url.text.isEmpty) setState(() => _url.text = t.trim());
@@ -111,8 +161,9 @@ class _XLinkScreenState extends State<XLinkScreen> {
         _avatar = av;
         _media = p.mediaSources;
         _mainIdx = 0;
-        _modeChoice = null;
-        _keepBar = false;
+        // v2.1.8: a new post starts from the saved settings, not from scratch.
+        _modeChoice = _prefs.preferredMode;
+        _keepBar = _prefs.keepBar;
         _reloadMedia();
         _name.text = p.name;
         _handle.text = p.handle;
@@ -162,6 +213,7 @@ class _XLinkScreenState extends State<XLinkScreen> {
         final next = _media.length >= maxMedia ? _media.sublist(0, maxMedia - 1) : List<String>.of(_media);
         _media = [...next, path];
         _style = _style.copyWith(showMedia: true);
+        _savePrefs();
         _reloadMedia();
       });
     } on Object catch (e) {
@@ -234,6 +286,7 @@ class _XLinkScreenState extends State<XLinkScreen> {
   Future<void> _insert() async {
     final p = _edited;
     if (p == null) return;
+    if (_touched || _prefsLoaded) _savePrefs();
     setState(() => _busy = true);
     try {
       if (_mode == XCardMode.photoCard) {
@@ -264,6 +317,12 @@ class _XLinkScreenState extends State<XLinkScreen> {
         backgroundColor: Pro.bg,
         title: const Text('Quote from X link', style: Pro.heading),
         actions: [
+          IconButton(
+            key: const ValueKey('x-reset-defaults'),
+            tooltip: 'Reset defaults',
+            icon: const Icon(Icons.settings_backup_restore_rounded),
+            onPressed: _busy ? null : _resetDefaults,
+          ),
           if (p != null)
             Padding(
               padding: const EdgeInsets.only(right: 12),
@@ -309,7 +368,10 @@ class _XLinkScreenState extends State<XLinkScreen> {
                 ButtonSegment(value: XCardMode.tweetBox, label: Text('Tweet Box Overlay')),
               ],
               selected: {_mode},
-              onSelectionChanged: (v) => setState(() => _modeChoice = v.first),
+              onSelectionChanged: (v) => setState(() {
+                _modeChoice = v.first;
+                _savePrefs();
+              }),
             ),
             const SizedBox(height: 12),
           ],
@@ -320,17 +382,27 @@ class _XLinkScreenState extends State<XLinkScreen> {
             onSelectionChanged: (v) => setState(() {
               _dark = v.first;
               _style = _style.copyWith(theme: null);
+              _savePrefs();
             }),
           ),
           const SizedBox(height: 10),
           if (_mode == XCardMode.tweetBox || _keepBar) ...[
-            TweetStylePanel(style: _style, onChanged: (st) => setState(() => _style = st)),
+            TweetStylePanel(style: _style, onChanged: (st) => setState(() {
+                _style = st;
+                _savePrefs();
+              })),
             const SizedBox(height: 8),
           ],
-          TweetMediaPanel(style: _style, onChanged: (st) => setState(() => _style = st), media: _media, onAdd: _addPhoto, onClear: _clearPhotos, onRemove: _removePhoto, loading: _mediaLoading, showToggle: _mode == XCardMode.tweetBox),
+          TweetMediaPanel(style: _style, onChanged: (st) => setState(() {
+                _style = st;
+                _savePrefs();
+              }), media: _media, onAdd: _addPhoto, onClear: _clearPhotos, onRemove: _removePhoto, loading: _mediaLoading, showToggle: _mode == XCardMode.tweetBox),
           const SizedBox(height: 8),
           if (_mode == XCardMode.tweetBox || _keepBar) ...[
-            TweetMetricsPanel(style: _style, onChanged: (st) => setState(() => _style = st), counts: _counts, onCountsChanged: () => setState(() {})),
+            TweetMetricsPanel(style: _style, onChanged: (st) => setState(() {
+                _style = st;
+                _savePrefs();
+              }), counts: _counts, onCountsChanged: () => setState(() {})),
             const SizedBox(height: 14),
           ],
           if (_mode == XCardMode.photoCard) ...[
@@ -341,7 +413,10 @@ class _XLinkScreenState extends State<XLinkScreen> {
               title: const Text('Keep Tweet header & traffic bar', style: Pro.body),
               subtitle: const Text('Off: clean photo card with the tweet text as the headline + Source credit. On: the tweet header, text and editable traffic bar sit over the photo (the photo is not repeated inside the tweet).', style: Pro.caption),
               value: _keepBar,
-              onChanged: (v) => setState(() => _keepBar = v),
+              onChanged: (v) => setState(() {
+                _keepBar = v;
+                _savePrefs();
+              }),
             ),
             const Text('The photo fills the card like a blog post: color grading, templates, and an 8s Zoom In & Out video export.', style: Pro.caption),
             const SizedBox(height: 10),
