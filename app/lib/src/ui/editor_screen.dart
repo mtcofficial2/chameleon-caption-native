@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -31,6 +32,8 @@ import 'timeline.dart';
 import 'wave2b_widgets.dart';
 import 'wave2c_widgets.dart';
 import '../wave2c.dart';
+import '../wave2d.dart';
+import 'wave2d_widgets.dart';
 import '../wave2b.dart';
 import 'theme.dart';
 
@@ -155,6 +158,63 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     } on Object {
       // preview-only
     }
+  }
+
+  // ------------------------------------------------------------ Wave 2 Phase D: voiceover + waveform preview
+  Float32List? _env;
+  String? _envKey;
+  bool _envLoading = false;
+
+  /// Preview levels of the clip audio (C++ analyzer through AudioDsp.kt), recomputed when the edit changes.
+  Float32List? _envelopeFor(EditorSession ss) {
+    if (!waveformOf(ss.document).enabled) return null;
+    final segs = [for (final g in _segs(ss)) g.toJson()];
+    final key = segs.toString();
+    if (key != _envKey && !_envLoading && segs.isNotEmpty) {
+      _envLoading = true;
+      VoiceoverService.envelope(segs).then((e) {
+        _env = e;
+        _envKey = key;
+      }).catchError((Object _) {
+        _envKey = key;
+      }).whenComplete(() {
+        _envLoading = false;
+        if (mounted) setState(() {});
+      });
+    }
+    return key == _envKey ? _env : null;
+  }
+
+  /// Record Voiceover: mic permission now (never at launch) -> 3-2-1 -> video plays ducked while recording -> Stop.
+  Future<void> _recordVoiceover(EditorSession ss) async {
+    try {
+      if (!await VoiceoverService.requestPermission()) {
+        _flash('Allow the microphone to record a voiceover.');
+        return;
+      }
+    } on Object catch (e) {
+      _flash('Microphone unavailable: $e');
+      return;
+    }
+    if (!mounted) return;
+    var startMs = _timelineMs(ss);
+    final old = Voiceover.of(_vid(ss));
+    final r = await showVoiceoverRecorder(context, onStart: () async {
+      startMs = _timelineMs(ss);
+      await _video?.setVolume(0.12);
+      await NativeVideo.musicVolume(0.05).catchError((Object _) {});
+      if (!_playing) await _togglePlay();
+    }, onStop: () async {
+      if (_playing) await _togglePlay();
+      await _syncMusic(ss);
+    });
+    if (r == null || r['path'] == null) return;
+    ss.beginGroup();
+    Voiceover.recorded(r['path'] as String, startMs, ((r['durationMs'] as num?) ?? 0).toInt()).forEach((k, v) => ss.set('/video/$k', v));
+    ss.endGroup();
+    if (old.hasTrack && old.path != r['path']) VoiceoverService.delete(old.path!).catchError((Object _) {});
+    _changed();
+    _flash('Voiceover added at ${clock(startMs / 1000)}');
   }
 
   void _splitAtPlayhead(EditorSession ss) {
@@ -578,6 +638,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
   Future<void> _openPanel(EditorSession ss, InspectorPanel panel) async {
     await showInspector(context, state: widget.state, session: ss, onChanged: _changed, onPickMedia: _pickMedia, panel: panel, onSubtitles: () => _openSubtitles(ss),
         onGraphics: () async { await showNewsGraphicsSheet(context, ss, _changed, () => _timelineMs(ss)); _changed(); },
+        onVoiceover: () => _recordVoiceover(ss),
         onExportReel: ss.document['kind'] == 'photo-graphic' ? () => _exportReel(ss) : null);
     _syncHead(ss);
     await _syncMusic(ss);
@@ -756,9 +817,11 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
                       SubtitleOverlay(video: _vid(ss), timelineMs: _timelineMs(ss)),
                       TickerOverlay(video: _vid(ss), seconds: _timelineMs(ss) / 1000 / _speed(ss)),
                       FreezeCalloutOverlay(video: _vid(ss), timelineMs: _timelineMs(ss)),
+                      WaveformOverlay(settings: waveformOf(ss.document), levels: levelsAt(_envelopeFor(ss), waveformPreviewFps, _timelineMs(ss))),
                     ]),
                   ),
                 ),
+              if (kind == DesignKind.photoGraphic) Positioned.fill(child: WaveformOverlay(settings: waveformOf(ss.document), levels: levelsAt(null, waveformPreviewFps, 600))),
               // privacy boxes: live blur / mosaic over the clip (photos are blurred by the C++ renderer) + drag / resize
               if (movable) Positioned.fill(child: PrivacyBoxesOverlay(session: ss, onChanged: _changed, isVideo: isVideo)),
               // platform safe-zone guides: editor only, never part of the C++ render or any export
@@ -1465,6 +1528,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
           title: const Text('Background music?'),
           content: const Text('Add a looping MP3 / M4A / WAV track under the Reel (fades out at the end).'),
           actions: [
+            TextButton(key: const ValueKey('reel-cancel'), onPressed: () => Navigator.pop(c), child: const Text('Cancel')),
             TextButton(onPressed: () => Navigator.pop(c, ''), child: const Text('No music')),
             FilledButton(onPressed: () => Navigator.pop(c, 'pick'), child: const Text('Choose music')),
           ],
@@ -1495,7 +1559,25 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
       c.dispose();
     }
     final plan = presetPlan(ExportPreset.pro1080, fw, fh, m.durationSec.toDouble());
-    say('Rendering ${m.durationSec} s Reel…');
+    MediaService.wire();
+    MediaService.exportProgress.value = 0;
+    var dialogOpen = true;
+    if (!mounted) return;
+    unawaited(showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (c) => AlertDialog(
+        title: Text('Rendering ${m.durationSec} s Reel'),
+        content: ValueListenableBuilder<double>(
+          valueListenable: MediaService.exportProgress,
+          builder: (_, p, __) => Column(mainAxisSize: MainAxisSize.min, children: [LinearProgressIndicator(value: p), const SizedBox(height: 8), Text('${(p * 100).round()}%')]),
+        ),
+        actions: [TextButton(key: const ValueKey('reel-export-cancel'), onPressed: MediaService.cancelExport, child: const Text('Cancel'))],
+      ),
+    ).whenComplete(() => dialogOpen = false));
+    void closeDialog() {
+      if (dialogOpen && mounted) Navigator.of(context, rootNavigator: true).pop();
+    }
     try {
       final r = await MediaService.exportPhotoVideo({
         'photo': photo,
@@ -1513,11 +1595,17 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
         'bgVolume': 0.6,
         'fadeOut': 1.5,
         ...wave2cExportArgs(doc),
+        ...wave2dReelArgs(doc),
         'name': '${safeBaseName('${doc['name']}')}_${DateTime.now().millisecondsSinceEpoch}_reel.mp4',
       });
+      closeDialog();
       final saved = r['saved'] as String?;
       say('Saved Reel · ${m.durationSec} s · ${saved ?? ''}', share: saved);
+    } on PlatformException catch (e) {
+      closeDialog();
+      say(e.code == 'cancelled' ? 'Reel export cancelled' : 'Reel export failed: ${e.message}');
     } on Object catch (e) {
+      closeDialog();
       say('Reel export failed: $e');
     }
   }
@@ -1593,6 +1681,7 @@ Future<Map<String, Object?>> phase3ExportArgs(EditorSession c, String clip, doub
     'subY': ((v['subtitleY'] as num?) ?? 0.82).toDouble(),
     ...wave2bExportArgs(v),
     ...wave2cExportArgs(c.document),
+    ...wave2dExportArgs(c.document, speed),
   };
   if (anim != CardAnimation.none) {
     final layout = c.layout();

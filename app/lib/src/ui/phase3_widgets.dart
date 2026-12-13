@@ -7,6 +7,7 @@ import '../engine/engine.dart';
 import '../media.dart';
 import '../phase3.dart';
 import '../wave2b.dart';
+import '../wave2d.dart';
 import 'pro_widgets.dart';
 import 'theme.dart';
 import 'wave2b_widgets.dart';
@@ -93,15 +94,15 @@ List<Widget> speedAndAudioSections(BuildContext context, EditorSession s, VoidCa
 
   return [
     ProSection(
-      label: 'Playback speed',
+      label: 'Playback speed · natural pitch',
       trailing: Text(speedLabel(speed), style: Pro.mono.copyWith(color: speed == 1 ? Pro.text2 : Pro.accent)),
       child: Wrap(spacing: 8, runSpacing: 8, children: [
-        for (final x in playbackSpeeds) ProPill(key: ValueKey('speed-$x'), dense: true, label: speedLabel(x), on: speed == x, onTap: () => put('/video/playbackSpeed', x)),
+        for (final x in speedPresetsFor(speed)) ProPill(key: ValueKey('speed-$x'), dense: true, label: speedLabel(x), on: speed == x, onTap: () => put('/video/playbackSpeed', x)),
       ]),
     ),
     ProSection(
       label: 'Audio',
-      trailing: Text(AudioMix.of(v).passthrough ? 'Original' : 'Mixed', style: Pro.mono.copyWith(fontSize: 11)),
+      trailing: Text(AudioMix.of(v).passthrough && !phaseDNeedsMix(s.document) ? 'Original' : 'Mixed', style: Pro.mono.copyWith(fontSize: 11)),
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         ProSlider(
           label: vol > 1 ? 'Clip volume · Voice boost' : 'Clip volume',

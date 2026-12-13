@@ -101,6 +101,17 @@ Json readMotion(const Json& value);
 int privacyBlurRadiusPx(double strength, int w, int h);
 int privacyCellPx(double strength, int w, int h);
 
+// Wave 2 Phase D (optional, backwards-compatible):
+// - video: autoDuck bool, duckDb -6|-12|-18 (Low/Medium/Strong), voiceoverPath|null, voiceoverStartMs (edit timeline),
+//   voiceoverDurationMs, voiceoverVolume 0..2, originalVolume 0..1 (clip gain while the voiceover plays), audioCleanup bool.
+// - top-level "waveform" {enabled, style bars|mirror|pill, color, yPos 0.1..0.9, height 0.04..0.16} (video + photo reels).
+extern const char* const kWaveformStyles[3];
+extern const double kDuckLevels[3];
+constexpr double kDuckDbDefault = -12, kVoiceoverVolumeMax = 2.0;
+constexpr double kWaveformYMin = 0.1, kWaveformYMax = 0.9, kWaveformYDefault = 0.78, kWaveformHMin = 0.04, kWaveformHMax = 0.16, kWaveformHDefault = 0.08;
+Json defaultWaveform();
+Json readWaveform(const Json& value);
+
 Json createDocument(Kind kind, const std::string& today);
 int heightForAspect(const std::string& aspect, double width = 1080);
 

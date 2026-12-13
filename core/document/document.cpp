@@ -234,6 +234,10 @@ Json defaultVideoSettings(const std::string& today) {
   v["blurBg"] = false; v["blurRadius"] = kBlurRadiusDefault;
   v["transition"] = "none"; v["transitionMs"] = kTransitionMsDefault;
   v["freezeFrames"] = Json::array();
+  // Wave 2 Phase D: auto-duck music under speech, in-app voiceover, one-tap audio cleanup.
+  v["autoDuck"] = false; v["duckDb"] = static_cast<int>(kDuckDbDefault);
+  v["voiceoverPath"] = nullptr; v["voiceoverStartMs"] = 0; v["voiceoverDurationMs"] = 0; v["voiceoverVolume"] = 1; v["originalVolume"] = 1;
+  v["audioCleanup"] = false;
   return v;
 }
 
@@ -369,6 +373,24 @@ Json readVideoSettings(const Json& row, const std::string& today) {
   o["transitionMs"] = at(row, "transitionMs").is_number() && std::isfinite(at(row, "transitionMs").get<double>())
       ? num(std::round(std::clamp(at(row, "transitionMs").get<double>(), kTransitionMsMin, kTransitionMsMax))) : Json(kTransitionMsDefault);
   o["freezeFrames"] = readFreezeFrames(at(row, "freezeFrames"));
+  o["autoDuck"] = at(row, "autoDuck").is_boolean() && at(row, "autoDuck").get<bool>();
+  o["duckDb"] = static_cast<int>(kDuckDbDefault);
+  if (at(row, "duckDb").is_number()) for (double x : kDuckLevels) if (std::abs(at(row, "duckDb").get<double>() - x) < 1e-9) o["duckDb"] = static_cast<int>(x);
+  auto vop = str("voiceoverPath");
+  bool hasVo = vop && notBlank(*vop);
+  o["voiceoverPath"] = hasVo ? Json(*text(Json(*vop), kMaxMediaPath)) : Json(nullptr);
+  auto clampNum = [&](const char* k, double lo, double hi) -> std::optional<double> {
+    const Json& x = at(row, k);
+    if (x.is_number() && std::isfinite(x.get<double>())) return std::clamp(x.get<double>(), lo, hi);
+    return std::nullopt;
+  };
+  auto vst = clampNum("voiceoverStartMs", 0, 1e9), vdu = clampNum("voiceoverDurationMs", 0, 1e9);
+  o["voiceoverStartMs"] = hasVo && vst ? static_cast<int64_t>(std::round(*vst)) : 0;
+  o["voiceoverDurationMs"] = hasVo && vdu ? static_cast<int64_t>(std::round(*vdu)) : 0;
+  auto vov = clampNum("voiceoverVolume", 0, kVoiceoverVolumeMax), ogv = clampNum("originalVolume", 0, 1);
+  o["voiceoverVolume"] = vov ? num(std::round(*vov * 100) / 100) : Json(1);
+  o["originalVolume"] = ogv ? num(std::round(*ogv * 100) / 100) : Json(1);
+  o["audioCleanup"] = at(row, "audioCleanup").is_boolean() && at(row, "audioCleanup").get<bool>();
   return o;
 }
 
@@ -476,6 +498,25 @@ Json readFreezeFrames(const Json& row) {
   Json a = Json::array();
   for (auto& f : out) a.push_back(f);
   return a;
+}
+
+// ---------- Wave 2 Phase D ----------
+const char* const kWaveformStyles[3] = {"bars", "mirror", "pill"};
+const double kDuckLevels[3] = {-6, -12, -18};
+Json defaultWaveform() { return Json{{"enabled", false}, {"style", "bars"}, {"color", "#ffffff"}, {"yPos", kWaveformYDefault}, {"height", kWaveformHDefault}}; }
+Json readWaveform(const Json& row) {
+  Json o = defaultWaveform();
+  if (!row.is_object()) return o;
+  o["enabled"] = at(row, "enabled").is_boolean() && at(row, "enabled").get<bool>();
+  for (auto s : kWaveformStyles) if (at(row, "style") == s) o["style"] = s;
+  o["color"] = hexColor(at(row, "color"), "#ffffff");
+  auto cl = [&](const char* k, double lo, double hi, double fb) {
+    const Json& v = at(row, k);
+    return v.is_number() && std::isfinite(v.get<double>()) ? num(std::round(std::clamp(v.get<double>(), lo, hi) * 1000) / 1000) : Json(fb);
+  };
+  o["yPos"] = cl("yPos", kWaveformYMin, kWaveformYMax, kWaveformYDefault);
+  o["height"] = cl("height", kWaveformHMin, kWaveformHMax, kWaveformHDefault);
+  return o;
 }
 
 Json defaultMotion() { return Json{{"style", "zoomIn"}, {"durationSec", 8}}; }
@@ -695,6 +736,7 @@ ValidationResult validateDesign(const Json& value) {
   if (kind != "caption-card" && has(value, "grade") && at(value, "grade").is_object()) doc["grade"] = readGrade(at(value, "grade"));
   if (kind != "caption-card" && has(value, "privacyBoxes") && at(value, "privacyBoxes").is_array()) doc["privacyBoxes"] = readPrivacyBoxes(at(value, "privacyBoxes"));
   if (kind == "photo-graphic" && has(value, "motion") && at(value, "motion").is_object()) doc["motion"] = readMotion(at(value, "motion"));
+  if (kind != "caption-card" && has(value, "waveform") && at(value, "waveform").is_object()) doc["waveform"] = readWaveform(at(value, "waveform"));
   return {true, doc, ""};
 }
 

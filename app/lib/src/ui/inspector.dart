@@ -27,6 +27,7 @@ import '../wave2.dart';
 import '../wave2b.dart';
 import 'wave2b_widgets.dart';
 import 'wave2c_widgets.dart';
+import 'wave2d_widgets.dart';
 
 /// The six editor dock panels (Media, Text, Layout, Style, Brand, Social) as clean dark sheets
 /// that leave the canvas visible. Every control writes through EditorSession.set (C++ document + undo).
@@ -42,16 +43,17 @@ enum InspectorPanel {
   final String title;
 }
 
-Future<void> showInspector(BuildContext context, {required AppState state, required EditorSession session, required VoidCallback onChanged, required VoidCallback onPickMedia, InspectorPanel panel = InspectorPanel.text, VoidCallback? onSubtitles, VoidCallback? onGraphics, VoidCallback? onExportReel}) {
+Future<void> showInspector(BuildContext context, {required AppState state, required EditorSession session, required VoidCallback onChanged, required VoidCallback onPickMedia, InspectorPanel panel = InspectorPanel.text, VoidCallback? onSubtitles, VoidCallback? onGraphics, VoidCallback? onExportReel, VoidCallback? onVoiceover}) {
   return showProSheet(
     context,
     heightFactor: 0.6,
-    builder: (_) => Inspector(state: state, session: session, onChanged: onChanged, onPickMedia: onPickMedia, panel: panel, onSubtitles: onSubtitles, onGraphics: onGraphics, onExportReel: onExportReel),
+    builder: (_) => Inspector(state: state, session: session, onChanged: onChanged, onPickMedia: onPickMedia, panel: panel, onSubtitles: onSubtitles, onGraphics: onGraphics, onExportReel: onExportReel, onVoiceover: onVoiceover),
   );
 }
 
 class Inspector extends StatefulWidget {
-  const Inspector({super.key, required this.state, required this.session, required this.onChanged, required this.onPickMedia, this.panel = InspectorPanel.text, this.onSubtitles, this.onGraphics, this.onExportReel});
+  const Inspector({super.key, required this.state, required this.session, required this.onChanged, required this.onPickMedia, this.panel = InspectorPanel.text, this.onSubtitles, this.onGraphics, this.onExportReel, this.onVoiceover});
+  final VoidCallback? onVoiceover;
   /// Photo -> MP4 Reel / Short export (Wave 2 Phase C).
   final VoidCallback? onExportReel;
   final VoidCallback? onSubtitles;
@@ -201,6 +203,8 @@ class _InspectorState extends State<Inspector> {
       ...wave2cMediaSections(context, s, widget.onChanged, () { if (mounted) setState(() {}); },
           onExportReel: widget.onExportReel == null ? null : () { Navigator.pop(context); widget.onExportReel!(); }),
       if (isVideo && video != null) ...speedAndAudioSections(context, s, widget.onChanged, () { if (mounted) setState(() {}); }),
+            if (isVideo && video != null) ...wave2dAudioSections(context, s, widget.onChanged, () { if (mounted) setState(() {}); }, onRecord: widget.onVoiceover),
+            if (!isCard) waveformSection(s, widget.onChanged, () { if (mounted) setState(() {}); }, isVideo: isVideo),
       if (kind == 'photo-graphic' && bg['type'] == 'image')
         ProSection(label: 'Photo', child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           ProToggle(label: 'Darken behind caption', value: bg['scrim'] == true, onChanged: (b) => put('/canvas/background/scrim', b)),

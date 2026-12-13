@@ -255,6 +255,8 @@ class PhotoVideoExporter(
     private val layerW: Int = 0,
     private val layerH: Int = 0,
     private val animation: String = "none",
+    /** Wave 2 Phase D: animated soundwave bars driven by the music. */
+    private val waveform: WaveformParams? = null,
 ) {
     private val w = outW and 1.inv()
     private val h = outH and 1.inv()
@@ -267,10 +269,11 @@ class PhotoVideoExporter(
         val frames = (durationSec.coerceIn(1.0, 60.0) * Wave2c.FPS).roundToInt()
         var audioFormat: MediaFormat? = null
         var packets: List<AudioMixer.Packet> = emptyList()
+        var waveBars: FloatArray? = null
         if (!bgAudio.isNullOrEmpty() && File(bgAudio).exists()) {
             // a silent "clip" of the photo's length; only the looping music is heard
-            val r = AudioMixer(listOf(Segment(photo, 0, totalUs)), 1.0, 0.0, 0.0, fadeOutSec, bgAudio, bgVolume, cancelled) { p -> progress(p * 0.15) }.run()
-            if (r != null) { audioFormat = r.first; packets = r.second }
+            val r = AudioMixer(listOf(Segment(photo, 0, totalUs)), 1.0, 0.0, 0.0, fadeOutSec, bgAudio, bgVolume, cancelled, waveform = waveform != null) { p -> progress(p * 0.15) }.run()
+            if (r != null) { audioFormat = r.format; packets = r.packets; waveBars = r.bars }
         }
         val base = if (audioFormat != null) 0.15 else 0.0
         val fmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
@@ -286,6 +289,7 @@ class PhotoVideoExporter(
         setupEgl(surface)
         val muxer = MediaMuxer(outPath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
         var muxVideo = -1; var muxAudio = -1; var started = false
+        var waveTex = 0; var waveBmp: Bitmap? = null
         val info = MediaCodec.BufferInfo()
         fun drain(eos: Boolean) {
             while (true) {
@@ -359,6 +363,20 @@ class PhotoVideoExporter(
                 GlUtil.drawQuad(imgProg, GlUtil.fb(l, b, r, b, l, t, r, t), GlUtil.fb(0f, 1f, 1f, 1f, 0f, 0f, 1f, 0f))
                 post.unbind()
                 post.compose(grade, boxes, 1f, 0f, scrim)
+                val wp = waveform
+                if (wp != null) {
+                    val sh = WaveformGraphics.stripH(wp, h)
+                    val wb = WaveformGraphics.render(wp, waveBars, AudioDsp.BARS, (tUs * AudioDsp.WAVE_FPS / 1_000_000).toInt(), w, sh, waveBmp)
+                    waveBmp = wb
+                    if (waveTex == 0) waveTex = GlUtil.tex2d(wb) else { GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, waveTex); GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, wb, 0) }
+                    GLES20.glEnable(GLES20.GL_BLEND); GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+                    GLES20.glUseProgram(imgProg)
+                    GLES20.glActiveTexture(GLES20.GL_TEXTURE0); GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, waveTex)
+                    GLES20.glUniform1i(GLES20.glGetUniformLocation(imgProg, "uTex"), 0)
+                    GLES20.glUniform1f(GLES20.glGetUniformLocation(imgProg, "uAlpha"), 1f)
+                    val top = 1f - WaveformGraphics.stripTop(wp, h) * 2f / h; val bot = top - sh * 2f / h
+                    GlUtil.drawQuad(imgProg, GlUtil.fb(-1f, bot, 1f, bot, -1f, top, 1f, top), GlUtil.fb(0f, 1f, 1f, 1f, 0f, 0f, 1f, 0f))
+                }
                 if (layerTex[1] != 0) {
                     val (a, sy) = VideoExporter.cardAnim(animation, tUs / 1e6)
                     layer(layerTex[0], 1f, 0f); layer(layerTex[1], a.toFloat(), sy.toFloat()); layer(layerTex[2], 1f, 0f)

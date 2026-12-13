@@ -1,6 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <!-- Voiceover recorder: requested at runtime only when Record Voiceover is tapped -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <application
         android:label="Chameleon Studio"
         android:name="${applicationName}"

@@ -290,3 +290,36 @@ cc_status cc_store_register_asset(cc_store* s, const char* id, const char* ct, c
 char* cc_store_sync_pending_json(cc_store* s) { return guard([&]() -> char* { return dup(s->s.syncPending().dump()); }, nullptr); }
 cc_status cc_store_mark_synced(cc_store* s, const char* e, const char* id) { return run([&] { s->s.markSynced(e ? e : "", id ? id : ""); }); }
 }
+
+// ---------- Wave 2 Phase D: audio DSP C ABI ----------
+#include "audio/audio_dsp.hpp"
+struct cc_audio { virtual ~cc_audio() = default; };
+namespace {
+struct AWsola : cc_audio { cc::audio::Wsola w; AWsola(int c, int r, double s) : w(c, r, s) {} };
+struct AClean : cc_audio { cc::audio::HighPass hp; cc::audio::Denoiser dn; AClean(int c, int r) : hp(c, r), dn(c, r) {} };
+struct ALoud : cc_audio { cc::audio::LoudnessMeter m; ALoud(int c, int r) : m(c, r) {} };
+struct ALim : cc_audio { cc::audio::Limiter l; ALim(int c, int r, double d) : l(c, r, d) {} };
+struct ADuck : cc_audio { cc::audio::Ducker d; ADuck(int r, double db) : d(r, db) {} };
+struct AWave : cc_audio { cc::audio::WaveformAnalyzer w; AWave(int r, int b) : w(r, b) {} };
+template <class T> T* as(cc_audio* h) { return dynamic_cast<T*>(h); }
+}
+extern "C" {
+void cc_audio_free(cc_audio* h) { delete h; }
+cc_audio* cc_wsola_create(int32_t c, int32_t r, double s) { try { return new AWsola(c, r, s); } catch (...) { return nullptr; } }
+void cc_wsola_push(cc_audio* h, const float* p, size_t n) { if (auto* x = as<AWsola>(h)) x->w.push(p, n); }
+void cc_wsola_finish(cc_audio* h) { if (auto* x = as<AWsola>(h)) x->w.finish(); }
+size_t cc_wsola_pull(cc_audio* h, float* o, size_t n) { auto* x = as<AWsola>(h); return x ? x->w.pull(o, n) : 0; }
+cc_audio* cc_cleaner_create(int32_t c, int32_t r) { try { return new AClean(c, r); } catch (...) { return nullptr; } }
+void cc_cleaner_process(cc_audio* h, float* p, size_t n) { if (auto* x = as<AClean>(h)) { x->hp.process(p, n); x->dn.process(p, n); } }
+cc_audio* cc_loudness_create(int32_t c, int32_t r) { try { return new ALoud(c, r); } catch (...) { return nullptr; } }
+void cc_loudness_add(cc_audio* h, const float* p, size_t n) { if (auto* x = as<ALoud>(h)) x->m.add(p, n); }
+double cc_loudness_lufs(cc_audio* h) { auto* x = as<ALoud>(h); return x ? x->m.integratedLufs() : -100; }
+double cc_audio_normalize_gain(double m, double t) { return cc::audio::normalizeGain(m, t); }
+cc_audio* cc_limiter_create(int32_t c, int32_t r, double d) { try { return new ALim(c, r, d); } catch (...) { return nullptr; } }
+void cc_limiter_process(cc_audio* h, float* p, size_t n) { if (auto* x = as<ALim>(h)) x->l.process(p, n); }
+cc_audio* cc_ducker_create(int32_t r, double db) { try { return new ADuck(r, db); } catch (...) { return nullptr; } }
+void cc_ducker_process(cc_audio* h, const float* s, int32_t c, size_t n, float* g) { if (auto* x = as<ADuck>(h)) x->d.process(s, c, n, g); }
+cc_audio* cc_waveform_create(int32_t r, int32_t b) { try { return new AWave(r, b); } catch (...) { return nullptr; } }
+void cc_waveform_frame(cc_audio* h, const float* m, size_t n, float* o) { if (auto* x = as<AWave>(h)) x->w.frame(m, n, o); }
+int32_t cc_waveform_window(cc_audio* h) { auto* x = as<AWave>(h); return x ? x->w.window() : 0; }
+}

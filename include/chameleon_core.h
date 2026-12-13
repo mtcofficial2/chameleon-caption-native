@@ -125,6 +125,27 @@ CC_API char* cc_store_get_pref(cc_store* s, const char* key);
 CC_API cc_status cc_store_register_asset(cc_store* s, const char* id, const char* content_type, const char* local_path);
 CC_API char* cc_store_sync_pending_json(cc_store* s);
 CC_API cc_status cc_store_mark_synced(cc_store* s, const char* entity, const char* id);
+/* Wave 2 Phase D: on-device audio DSP (interleaved float PCM -1..1). Every handle is released with cc_audio_free. */
+typedef struct cc_audio cc_audio;
+CC_API void cc_audio_free(cc_audio* h);
+CC_API cc_audio* cc_wsola_create(int32_t channels, int32_t rate, double speed);
+CC_API void cc_wsola_push(cc_audio* h, const float* pcm, size_t frames);
+CC_API void cc_wsola_finish(cc_audio* h);
+CC_API size_t cc_wsola_pull(cc_audio* h, float* out, size_t max_frames);
+CC_API cc_audio* cc_cleaner_create(int32_t channels, int32_t rate);          /* 80 Hz high-pass + adaptive denoiser */
+CC_API void cc_cleaner_process(cc_audio* h, float* pcm, size_t frames);
+CC_API cc_audio* cc_loudness_create(int32_t channels, int32_t rate);
+CC_API void cc_loudness_add(cc_audio* h, const float* pcm, size_t frames);
+CC_API double cc_loudness_lufs(cc_audio* h);
+CC_API double cc_audio_normalize_gain(double measured_lufs, double target_lufs);
+CC_API cc_audio* cc_limiter_create(int32_t channels, int32_t rate, double ceiling_db);
+CC_API void cc_limiter_process(cc_audio* h, float* pcm, size_t frames);
+CC_API cc_audio* cc_ducker_create(int32_t rate, double duck_db);
+CC_API void cc_ducker_process(cc_audio* h, const float* speech, int32_t channels, size_t frames, float* gains);
+CC_API cc_audio* cc_waveform_create(int32_t rate, int32_t bars);
+CC_API void cc_waveform_frame(cc_audio* h, const float* mono, size_t n, float* out_bars);
+CC_API int32_t cc_waveform_window(cc_audio* h);
+
 #ifdef __cplusplus
 }
 #endif

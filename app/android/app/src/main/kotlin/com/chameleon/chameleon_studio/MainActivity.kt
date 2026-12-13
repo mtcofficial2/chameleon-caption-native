@@ -1,5 +1,8 @@
 package com.chameleon.chameleon_studio
 
+import io.flutter.plugin.common.EventChannel
+import kotlin.math.max
+import kotlin.math.min
 import android.app.Activity
 import android.app.Notification
 import android.app.NotificationChannel
@@ -157,6 +160,7 @@ class MainActivity : FlutterActivity() {
         flutterEngine.plugins.add(ChameleonTexturePlugin())
         flutterEngine.plugins.add(VideoPlayerPlugin())
         flutterEngine.plugins.add(WhisperPlugin())  // on-device whisper.cpp Auto-caption (no microphone)
+        setupVoiceover(flutterEngine)
         val mediaChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "chameleon/media")
         mediaChannelRef = mediaChannel
         mediaChannel.setMethodCallHandler { call, result ->
@@ -273,6 +277,12 @@ class MainActivity : FlutterActivity() {
                                     blurBg = a["blurBg"] == true, blurRadius = d("blurRadius", 0.5),
                                     grade = GradeParams.of(a["grade"] as Map<*, *>?), boxes = PrivacyBoxParam.list(a["privacyBoxes"] as List<*>?),
                                     transition = (a["transition"] as String?) ?: "none", transitionMs = ((a["transitionMs"] as Number?) ?: 400).toInt(),
+                                    voiceover = (a["voiceover"] as Map<*, *>?)?.let { vo -> (vo["path"] as String?)?.takeIf { File(it).exists() }?.let { path ->
+                                        VoiceoverParams(path, ((vo["startOutMs"] as Number?) ?: 0).toLong() * 1000, ((vo["durationMs"] as Number?) ?: 0).toLong() * 1000,
+                                            ((vo["volume"] as Number?) ?: 1.0).toDouble().coerceIn(0.0, 2.0), ((vo["originalVolume"] as Number?) ?: 1.0).toDouble().coerceIn(0.0, 1.0)) } },
+                                    autoDuck = a["autoDuck"] == true, duckDb = d("duckDb", -12.0).coerceIn(-24.0, 0.0),
+                                    audioCleanup = a["audioCleanup"] == true,
+                                    waveform = WaveformParams.of(a["waveform"] as Map<*, *>?),
                                     freezes = (a["freezeFrames"] as List<*>?)?.mapNotNull { f -> (f as? Map<*, *>)?.let { Freeze(((it["atMs"] as Number?) ?: 0).toLong(), ((it["durationMs"] as Number?) ?: 2500).toLong().coerceIn(1000, 5000), (it["callout"] as String?) ?: "") } } ?: emptyList(),
                                 ).run()
                                 val name = (a["name"] as String?)?.takeIf { it.isNotBlank() } ?: ("chameleon_" + System.currentTimeMillis() + ".mp4")
@@ -311,6 +321,7 @@ class MainActivity : FlutterActivity() {
                                     grade = GradeParams.of(a["grade"] as Map<*, *>?), boxes = PrivacyBoxParam.list(a["privacyBoxes"] as List<*>?), scrim = a["scrim"] == true,
                                     layers = (a["layers"] as List<*>?)?.map { it as String }, layerW = ((a["layerW"] as Number?) ?: 0).toInt(), layerH = ((a["layerH"] as Number?) ?: 0).toInt(),
                                     animation = (a["animation"] as String?) ?: "none",
+                                    waveform = WaveformParams.of(a["waveform"] as Map<*, *>?),
                                 ).run()
                                 val name = (a["name"] as String?)?.takeIf { it.isNotBlank() } ?: ("chameleon_reel_" + System.currentTimeMillis() + ".mp4")
                                 val saved = saveVideo(out, name)
@@ -349,6 +360,84 @@ class MainActivity : FlutterActivity() {
                 }
                 else -> result.notImplemented()
             }
+        }
+    }
+
+    // ---------------------------------------------------------------- Wave 2 Phase D: voiceover + waveform preview
+    private var voRecorder: VoiceoverRecorder? = null
+    private var voSink: EventChannel.EventSink? = null
+    private var voPermResult: MethodChannel.Result? = null
+    private var voPreview: android.media.MediaPlayer? = null
+
+    private fun setupVoiceover(engine: FlutterEngine) {
+        EventChannel(engine.dartExecutor.binaryMessenger, "chameleon/voiceover/levels").setStreamHandler(object : EventChannel.StreamHandler {
+            override fun onListen(arguments: Any?, events: EventChannel.EventSink?) { voSink = events }
+            override fun onCancel(arguments: Any?) { voSink = null }
+        })
+        MethodChannel(engine.dartExecutor.binaryMessenger, "chameleon/voiceover").setMethodCallHandler { call, result ->
+            when (call.method) {
+                // RECORD_AUDIO is asked for here, only when the user taps Record Voiceover (never on launch)
+                "requestPermission" -> {
+                    if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) result.success(true)
+                    else if (voPermResult != null) result.error("busy", "permission prompt already open", null)
+                    else { voPermResult = result; requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), REQ_MIC) }
+                }
+                "start" -> runCatching {
+                    val rec = VoiceoverRecorder(File(filesDir, "voiceovers")) { level, ms -> voSink?.success(mapOf("level" to level, "ms" to ms)) }
+                    voRecorder = rec; rec.start()
+                }.fold({ result.success(it) }, { result.error("record", it.message, null) })
+                "stop" -> { val r = runCatching { voRecorder?.stop() }; voRecorder = null; r.fold({ result.success(it) }, { result.error("record", it.message, null) }) }
+                "cancel" -> { runCatching { voRecorder?.cancel() }; voRecorder = null; result.success(null) }
+                "delete" -> {
+                    val f = File(call.argument<String>("path") ?: "")
+                    val dir = File(filesDir, "voiceovers").canonicalPath
+                    result.success(f.canonicalPath.startsWith(dir + File.separator) && f.delete())
+                }
+                "preview" -> runCatching {
+                    voPreview?.release()
+                    voPreview = android.media.MediaPlayer().apply { setDataSource(call.argument<String>("path")!!); prepare(); start(); setOnCompletionListener { it.release(); if (voPreview === it) voPreview = null } }
+                }.fold({ result.success(true) }, { result.error("preview", it.message, null) })
+                "stopPreview" -> { runCatching { voPreview?.release() }; voPreview = null; result.success(null) }
+                "waveformEnvelope" -> io.execute {
+                    val r = runCatching { waveformEnvelope(call.arguments as Map<*, *>) }
+                    runOnUiThread { r.fold({ result.success(it) }, { result.error("envelope", it.message, null) }) }
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    /** Preview levels: clip audio of the edit (timeline order, 1x) at 15 fps x 28 bars, via the C++ analyzer. */
+    private fun waveformEnvelope(a: Map<*, *>): FloatArray {
+        val segs = (a["segments"] as List<*>?)?.mapNotNull { (it as? Map<*, *>)?.let { s -> Segment(s["path"] as String, (s["startMs"] as Number).toLong() * 1000, (s["endMs"] as Number).toLong() * 1000) } } ?: emptyList()
+        val fps = ((a["fps"] as Number?) ?: 15).toInt().coerceIn(5, 30)
+        val rate = 11025
+        val total = segs.sumOf { (it.endUs - it.startUs) * rate / 1_000_000 }.coerceAtMost(rate * 600L).toInt()
+        val mono = FloatArray(max(1, total))
+        var off = 0
+        val buf = FloatArray(4096 * 2)
+        for (s in segs) {
+            val want = ((s.endUs - s.startUs) * rate / 1_000_000).toInt()
+            val src = runCatching { PcmStream(s.path, s.startUs, s.endUs, AudioMixer.RATE.toDouble() / rate, false) }.getOrNull()
+            var done = 0
+            try {
+                while (src != null && done < want && off < total) {
+                    val n = src.read(buf, min(4096, want - done))
+                    if (n <= 0) break
+                    for (i in 0 until n) if (off + i < total) mono[off + i] = (buf[i * 2] + buf[i * 2 + 1]) * 0.5f
+                    done += n; off += n
+                }
+            } finally { src?.release() }
+            off = min(total, off + (want - done)).coerceAtLeast(off)
+        }
+        return AudioDsp.envelope(mono, total, rate, fps)
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_MIC) {
+            val ok = grantResults.isNotEmpty() && grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED
+            voPermResult?.success(ok); voPermResult = null
         }
     }
 
@@ -591,7 +680,7 @@ class MainActivity : FlutterActivity() {
     }
 
     companion object {
-        private const val REQ_PICK = 4107; private const val REQ_JSON = 4108; private const val REQ_FONT = 4110; private const val REQ_NOTIF = 4109
+        private const val REQ_PICK = 4107; private const val REQ_JSON = 4108; private const val REQ_FONT = 4110; private const val REQ_NOTIF = 4109; private const val REQ_MIC = 4111
         private const val EXPORT_CHANNEL = "chameleon_exports"
         private const val NOTIF_PROGRESS = 7101; private const val NOTIF_DONE = 7200
         private const val EXTRA_OPEN_SAVED = "chameleon_open_saved"
