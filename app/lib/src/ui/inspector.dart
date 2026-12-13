@@ -22,6 +22,8 @@ import 'crop_screen.dart';
 import 'safe_zones.dart';
 import 'x_link_sheet.dart';
 import 'phase3_widgets.dart';
+import 'wave2_widgets.dart';
+import '../wave2.dart';
 
 /// The six editor dock panels (Media, Text, Layout, Style, Brand, Social) as clean dark sheets
 /// that leave the canvas visible. Every control writes through EditorSession.set (C++ document + undo).
@@ -195,7 +197,29 @@ class _InspectorState extends State<Inspector> {
           ProToggle(label: 'Darken behind caption', value: bg['scrim'] == true, onChanged: (b) => put('/canvas/background/scrim', b)),
           Align(alignment: Alignment.centerLeft, child: OutlinedButton(onPressed: bg['assetId'] == null ? null : () => put('/canvas/background/assetId', null), child: const Text('Remove photo'))),
         ])),
+      if (kind == 'photo-graphic') BeforeAfterSection(state: widget.state, session: s, onChanged: widget.onChanged),
+      if (!isCard) StickersSection(state: widget.state, session: s, onChanged: widget.onChanged),
+      if (kind == 'photo-graphic') _carouselSection(),
     ];
+  }
+
+  Widget _carouselSection() {
+    final id = doc['id'] as String;
+    final c = widget.state.carouselFor(id);
+    return ProSection(
+      label: 'Carousel',
+      trailing: Text(c == null ? 'Off' : '${c.slides.length} slides', style: Pro.mono.copyWith(fontSize: 11)),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        const Text('2 to 10 slides that share this brand kit, card style, colors, fonts and socials. Each slide keeps its own photo, headline, quote and stickers.', style: Pro.caption),
+        const SizedBox(height: 8),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: c == null
+              ? FilledButton.icon(key: const ValueKey('make-carousel'), onPressed: () { widget.state.makeCarousel(id); _done(); }, icon: const Icon(Icons.view_carousel_outlined, size: 18), label: const Text('Make carousel'))
+              : OutlinedButton(key: const ValueKey('end-carousel'), onPressed: () { widget.state.dissolveCarousel(id); _done(); }, child: const Text('End carousel (keep slides as projects)')),
+        ),
+      ]),
+    );
   }
 
   // ---------------------------------------------------------------- Text (Screen 4)
@@ -414,20 +438,38 @@ class _InspectorState extends State<Inspector> {
   List<Widget> _style() {
     final v = video;
     final mast = block('masthead');
-    final frame = '${v?['frame'] ?? 'newsroom'}';
+    final frame = cardStyleOf(doc);
     return [
       ProSection(
         first: true,
         label: 'Frame style',
-        trailing: Text(isVideo ? frameStyles.firstWhere((f) => f.$1 == frame, orElse: () => frameStyles.first).$2 : 'Newsroom', style: Pro.mono.copyWith(color: Pro.accent)),
+        trailing: Text(frameStyles.firstWhere((f) => f.$1 == frame, orElse: () => frameStyles.first).$2, style: Pro.mono.copyWith(color: Pro.accent)),
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          Row(children: [
-            for (final (id, label, sub) in frameStyles) ...[
-              Expanded(child: FrameTile(key: ValueKey('frame-$id'), id: id, label: label, subtitle: sub, on: isVideo ? frame == id : id == 'newsroom', onTap: isVideo ? () => put('/video/frame', id) : null)),
-              if (id != frameStyles.last.$1) const SizedBox(width: 10),
-            ],
-          ]),
-          if (!isVideo) const Padding(padding: EdgeInsets.only(top: 10), child: Text('Text cards and photo graphics use your original Newsroom caption card. The Minimal frame is a video post option.', style: Pro.caption)),
+          for (var r = 0; r < frameStyles.length; r += 3)
+            Padding(
+              padding: EdgeInsets.only(top: r == 0 ? 0 : 10),
+              child: Row(children: [
+                for (final (id, label, sub) in frameStyles.skip(r).take(3)) ...[
+                  Expanded(
+                    child: FrameTile(
+                      key: ValueKey('frame-$id'),
+                      id: id,
+                      label: label,
+                      subtitle: sub,
+                      on: frame == id,
+                      onTap: isCard
+                          ? null
+                          : () {
+                              final (p, v) = cardStylePatch(doc, id, QuoteEdit.defaultCard);
+                              put(p, v);
+                            },
+                    ),
+                  ),
+                  if (id != frameStyles.skip(r).take(3).last.$1) const SizedBox(width: 10),
+                ],
+              ]),
+            ),
+          if (isCard) const Padding(padding: EdgeInsets.only(top: 10), child: Text('Text cards keep your original Newsroom caption card. Card styles apply to photo graphics and video posts.', style: Pro.caption)),
         ]),
       ),
       ProSection(label: 'Accent divider', trailing: Text('${mast?['fill'] ?? '#0750ad'}'.toUpperCase()), child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -1139,6 +1181,32 @@ class _FrameGlyph extends CustomPainter {
       c.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(z.width - m - z.width * 0.16, m + 3, z.width * 0.13, z.height * 0.22), const Radius.circular(2)), Paint()..color = Pro.red);
       c.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(z.width * 0.16, z.height * 0.5, z.width * 0.68, z.height * 0.26), const Radius.circular(2)), Paint()..color = Colors.white);
       c.drawRect(Rect.fromLTWH(z.width * 0.2, z.height * 0.8, z.width * 0.16, 1.5), Paint()..color = Pro.red);
+    } else if (id == 'fullBleed') {
+      c.drawRect(Rect.fromLTWH(0, z.height * 0.5, z.width, z.height * 0.5), Paint()..shader = const LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [Color(0x00000000), Color(0xEE000000)]).createShader(Rect.fromLTWH(0, z.height * 0.5, z.width, z.height * 0.5)));
+      c.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(z.width * 0.12, z.height * 0.52, z.width * 0.22, z.height * 0.09), const Radius.circular(2)), Paint()..color = Pro.red);
+      c.drawRect(Rect.fromLTWH(z.width * 0.1, z.height * 0.66, 2.5, z.height * 0.2), Paint()..color = Pro.red);
+      c.drawRect(Rect.fromLTWH(z.width * 0.16, z.height * 0.68, z.width * 0.66, z.height * 0.06), Paint()..color = Colors.white);
+      c.drawRect(Rect.fromLTWH(z.width * 0.16, z.height * 0.78, z.width * 0.5, z.height * 0.06), Paint()..color = Colors.white);
+    } else if (id == 'splitScreen') {
+      c.drawRect(Rect.fromLTWH(0, 0, z.width, z.height * 0.56), Paint()..color = const Color(0xFF3A4150));
+      c.drawRect(Rect.fromLTWH(0, z.height * 0.56, z.width, z.height * 0.44), Paint()..color = const Color(0xFF0750AD));
+      c.drawRect(Rect.fromLTWH(z.width * 0.1, z.height * 0.66, z.width * 0.7, z.height * 0.07), Paint()..color = Colors.white);
+      c.drawRect(Rect.fromLTWH(z.width * 0.1, z.height * 0.78, z.width * 0.5, z.height * 0.07), Paint()..color = Colors.white70);
+    } else if (id == 'pullQuote') {
+      final card = Rect.fromLTWH(z.width * 0.14, z.height * 0.2, z.width * 0.72, z.height * 0.62);
+      c.drawRRect(RRect.fromRectAndRadius(card, const Radius.circular(3)), Paint()..color = Colors.white);
+      c.drawRect(Rect.fromLTWH(z.width * 0.3, z.height * 0.25, z.width * 0.4, 1.5), Paint()..color = Pro.red);
+      c.drawRect(Rect.fromLTWH(z.width * 0.3, z.height * 0.76, z.width * 0.4, 1.5), Paint()..color = Pro.red);
+      final tp = TextPainter(text: const TextSpan(text: '“', style: TextStyle(color: Pro.red, fontSize: 22, fontWeight: FontWeight.w900, height: 1)), textDirection: TextDirection.ltr)..layout();
+      tp.paint(c, Offset(z.width / 2 - tp.width / 2, z.height * 0.27));
+      c.drawRect(Rect.fromLTWH(z.width * 0.25, z.height * 0.58, z.width * 0.5, z.height * 0.06), Paint()..color = const Color(0xFF161310));
+    } else if (id == 'magazine') {
+      c.drawRect(Rect.fromLTWH(0, 0, z.width, z.height * 0.16), Paint()..color = const Color(0xFF0B0C0F));
+      c.drawRect(Rect.fromLTWH(0, z.height * 0.16 - 1.5, z.width, 1.5), Paint()..color = Pro.red);
+      c.drawRect(Rect.fromLTWH(z.width * 0.08, z.height * 0.05, z.width * 0.3, z.height * 0.06), Paint()..color = Colors.white);
+      c.drawRect(Rect.fromLTWH(z.width * 0.1, z.height * 0.5, z.width * 0.7, z.height * 0.08), Paint()..color = Colors.white);
+      c.drawRect(Rect.fromLTWH(z.width * 0.1, z.height * 0.62, z.width * 0.25, 2), Paint()..color = Pro.red);
+      c.drawRect(Rect.fromLTWH(0, z.height * 0.86, z.width, z.height * 0.14), Paint()..color = const Color(0xD90B0C0F));
     } else {
       c.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(m / 2, m / 2, z.width - m, z.height - m), const Radius.circular(4)), line);
       c.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(z.width * 0.62, m, z.width * 0.26, z.height * 0.1), const Radius.circular(9)), Paint()..color = const Color(0xFF9AA3B2));

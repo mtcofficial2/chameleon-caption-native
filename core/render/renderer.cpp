@@ -14,7 +14,7 @@
 namespace cc {
 uint64_t overlayCacheKey(const Json& doc, const std::string& today, float scale) {
   Json k = doc;
-  k.erase("updatedAt"); k.erase("name");
+  k.erase("updatedAt"); k.erase("name"); k.erase("overlays"); k.erase("compare");  // stickers + before/after are drawn outside the cached overlay
   // trim, timing, audio, segments and subtitles never re-rasterize the overlay
   if (k.contains("video")) for (auto f : {"trimStart", "trimEnd", "sourceDuration", "cardAnimation", "playbackSpeed", "clipVolume", "audioFadeInSec", "audioFadeOutSec",
                                           "bgAudioPath", "bgAudioName", "bgAudioVolume", "segments", "subtitlesEnabled", "subtitles", "subtitleStyle", "subtitleSize", "subtitleY"}) k["video"].erase(f);
@@ -56,7 +56,7 @@ std::shared_ptr<const Image> Renderer::loadAsset(const std::string& id, int maxW
       d[3] = static_cast<uint8_t>(a);
     }
   stbi_image_free(data);
-  if (assetCache_.size() >= 4) assetCache_.erase(assetCache_.begin());  // small bounded cache
+  if (assetCache_.size() >= 8) assetCache_.erase(assetCache_.begin());  // small bounded cache
   assetCache_[key] = img;
   return img;
 }
@@ -126,6 +126,171 @@ void blitResampled(Bitmap& out, const Image& img, float ox, float oy, float sx, 
   }
 }
 
+// ---------- Wave 2 helpers ----------
+static float luma(RGBA c);
+namespace {
+float drawRun(Bitmap& b, TextShaper& sh, const std::string& t, const std::string& family, int weight, float size, float tracking, float x, float base, RGBA ink) {
+  auto run = sh.shape(t, family, weight, size, tracking);
+  float px = x;
+  for (size_t i = 0; i < run.codepoints.size(); ++i) {
+    auto m = sh.rasterize(run.codepoints[i], family, weight, size);
+    if (m->w > 0) blendMask(b, static_cast<int>(std::lround(px)) + m->left, static_cast<int>(std::lround(base)) - m->top, m->w, m->h, m->coverage.data(), ink);
+    px += run.advances[i];
+  }
+  return run.width;
+}
+// Anti-aliased thick line segment (distance field coverage).
+void strokeLine(Bitmap& b, float x0, float y0, float x1, float y1, float width, RGBA c) {
+  float hw = width / 2;
+  int bx0 = static_cast<int>(std::floor(std::min(x0, x1) - hw - 1)), by0 = static_cast<int>(std::floor(std::min(y0, y1) - hw - 1));
+  int bx1 = static_cast<int>(std::ceil(std::max(x0, x1) + hw + 1)), by1 = static_cast<int>(std::ceil(std::max(y0, y1) + hw + 1));
+  int mw = bx1 - bx0, mh = by1 - by0;
+  if (mw <= 0 || mh <= 0) return;
+  std::vector<uint8_t> cov(static_cast<size_t>(mw) * mh, 0);
+  float dx = x1 - x0, dy = y1 - y0, len2 = std::max(1e-6f, dx * dx + dy * dy);
+  for (int j = 0; j < mh; ++j) for (int i = 0; i < mw; ++i) {
+    float px = bx0 + i + .5f, py = by0 + j + .5f;
+    float t = std::clamp(((px - x0) * dx + (py - y0) * dy) / len2, 0.f, 1.f);
+    float ex = px - (x0 + t * dx), ey = py - (y0 + t * dy);
+    float d = std::sqrt(ex * ex + ey * ey);
+    cov[static_cast<size_t>(j) * mw + i] = static_cast<uint8_t>(std::lround(std::clamp(hw - d + 0.5f, 0.f, 1.f) * 255));
+  }
+  blendMask(b, bx0, by0, mw, mh, cov.data(), c);
+}
+// Composites src centred at (cx, cy), rotated by deg, with opacity (bilinear, premultiplied "over").
+void compositeRotated(Bitmap& dst, const Bitmap& src, float cx, float cy, float deg, float opacity) {
+  if (src.w <= 0 || src.h <= 0) return;
+  float a = deg * 3.14159265f / 180.f, ca = std::cos(a), sa = std::sin(a);
+  float hw = src.w / 2.f, hh = src.h / 2.f;
+  float ex = std::abs(ca) * hw + std::abs(sa) * hh, ey = std::abs(sa) * hw + std::abs(ca) * hh;
+  int x0 = std::max(0, static_cast<int>(std::floor(cx - ex - 1))), x1 = std::min(dst.w, static_cast<int>(std::ceil(cx + ex + 1)));
+  int y0 = std::max(0, static_cast<int>(std::floor(cy - ey - 1))), y1 = std::min(dst.h, static_cast<int>(std::ceil(cy + ey + 1)));
+  auto at = [&](int x, int y, int c) -> float { if (x < 0 || y < 0 || x >= src.w || y >= src.h) return 0.f; return src.px[(static_cast<size_t>(y) * src.w + x) * 4 + c]; };
+  for (int y = y0; y < y1; ++y) {
+    uint8_t* row = dst.row(y);
+    for (int x = x0; x < x1; ++x) {
+      float px = x + .5f - cx, py = y + .5f - cy;
+      float sx = ca * px + sa * py + hw - .5f, sy = -sa * px + ca * py + hh - .5f;  // inverse rotation
+      if (sx < -1 || sy < -1 || sx > src.w || sy > src.h) continue;
+      int ix = static_cast<int>(std::floor(sx)), iy = static_cast<int>(std::floor(sy));
+      float fx = sx - ix, fy = sy - iy, v[4];
+      for (int c = 0; c < 4; ++c)
+        v[c] = ((at(ix, iy, c) * (1 - fx) + at(ix + 1, iy, c) * fx) * (1 - fy) + (at(ix, iy + 1, c) * (1 - fx) + at(ix + 1, iy + 1, c) * fx) * fy) * opacity;
+      float ia = 1.f - std::clamp(v[3], 0.f, 255.f) / 255.f;
+      for (int c = 0; c < 4; ++c) row[x * 4 + c] = static_cast<uint8_t>(std::clamp(v[c] + row[x * 4 + c] * ia + 0.5f, 0.f, 255.f));
+    }
+  }
+}
+// Cover/contain-fit an image into a pixel rect (clipped to it).
+void drawImageInRect(Bitmap& out, const Image& img, int rx, int ry, int rw, int rh, bool cover, float fx, float fy) {
+  if (rw <= 0 || rh <= 0 || img.w <= 0) return;
+  Bitmap tmp; tmp.resize(rw, rh);
+  float s = cover ? std::max(rw / float(img.w), rh / float(img.h)) : std::min(rw / float(img.w), rh / float(img.h));
+  blitResampled(tmp, img, (rw - img.w * s) * fx, (rh - img.h * s) * fy, s, s);
+  composite(out, tmp, rx, ry);
+}
+std::string shortDate(const std::string& iso) {
+  static const char* m[] = {"JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"};
+  if (iso.size() < 10) return iso;
+  int mo = std::atoi(iso.substr(5, 2).c_str());
+  if (mo < 1 || mo > 12) return iso;
+  return iso.substr(8, 2) + " " + m[mo - 1] + " " + iso.substr(0, 4);
+}
+std::string accentOf(const Json& doc) {
+  for (auto& b : doc["blocks"]) if (b["role"] == "masthead" && b["fill"].is_string() && b["fill"] != "transparent") return b["fill"].get<std::string>();
+  return "#0750ad";
+}
+std::string blockText(const Json& doc, const char* role) {
+  for (auto& b : doc["blocks"]) if (b["role"] == role && b["text"].is_string()) return b["text"].get<std::string>();
+  return std::string();
+}
+}  // namespace
+
+// Before / After (photo posts): two photos split side-by-side or top-bottom, white divider, dark pill labels.
+bool Renderer::drawCompare(const Json& doc, Bitmap& out) {
+  if (doc.value("kind", std::string()) != "photo-graphic" || !doc.contains("compare")) return false;
+  const Json& c = doc["compare"];
+  const Json& bg = doc["canvas"]["background"];
+  if (!c.value("enabled", false) || !c["secondAssetId"].is_string() || !bg["assetId"].is_string()) return false;
+  auto a = loadAsset(bg["assetId"].get<std::string>(), out.w, out.h);
+  auto b = loadAsset(c["secondAssetId"].get<std::string>(), out.w, out.h);
+  if (!a || !b) return false;
+  const bool side = c.value("orientation", std::string("sideBySide")) != "topBottom";
+  const float split = std::clamp(c.value("splitPos", 0.5f), 0.2f, 0.8f);
+  const float frameW = doc["canvas"]["width"].get<float>(), k = out.w / std::max(1.f, frameW);
+  int cut = static_cast<int>(std::lround((side ? out.w : out.h) * split));
+  fillRect(out, 0, 0, static_cast<float>(out.w), static_cast<float>(out.h), parseColor(bg["fallback"]));
+  if (side) { drawImageInRect(out, *a, 0, 0, cut, out.h, true, 0.5f, 0.5f); drawImageInRect(out, *b, cut, 0, out.w - cut, out.h, true, 0.5f, 0.5f); }
+  else { drawImageInRect(out, *a, 0, 0, out.w, cut, true, 0.5f, 0.5f); drawImageInRect(out, *b, 0, cut, out.w, out.h - cut, true, 0.5f, 0.5f); }
+  float dw = c.value("dividerWidth", 4.f) * k;
+  if (dw > 0) {
+    if (side) fillRect(out, cut - dw / 2, 0, dw, static_cast<float>(out.h), {1, 1, 1, 1});
+    else fillRect(out, 0, cut - dw / 2, static_cast<float>(out.w), dw, {1, 1, 1, 1});
+  }
+  if (c.value("showLabels", true)) {
+    TextShaper& sh = defaultShaper();
+    float m = std::round(frameW * 0.04f) * k, h = std::round(frameW * 0.05f) * k, size = std::round(h * 0.42f);
+    auto label = [&](std::string t, float x, float y) {
+      for (auto& ch : t) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+      if (t.find_first_not_of(' ') == std::string::npos) return;
+      float tw = sh.shape(t, "figtree", 800, size, 0.08f).width - 0.08f * size;
+      fillRoundRect(out, x, y, tw + h * 0.9f, h, h / 2, {0.04f, 0.05f, 0.07f, 0.78f});
+      drawRun(out, sh, t, "figtree", 800, size, 0.08f, x + h * 0.45f, y + h / 2 + size * 0.35f, {1, 1, 1, 1});
+    };
+    label(c.value("labelA", std::string("BEFORE")), m, m);
+    if (side) label(c.value("labelB", std::string("AFTER")), cut + m, m);
+    else label(c.value("labelB", std::string("AFTER")), m, cut + m);
+  }
+  if (bg.value("scrim", false)) verticalGradient(out, out.h * 0.45f, static_cast<float>(out.h), {0, 0, 0, 0}, {0, 0, 0, 0.55f});
+  return true;
+}
+
+// Sticker & badge overlays: drawn on top of everything, outside the cached caption overlay (cheap to move).
+void Renderer::drawStickers(Bitmap& out, const Json& doc, float scale) {
+  if (!doc.contains("overlays") || !doc["overlays"].is_array() || doc["overlays"].empty()) return;
+  TextShaper& sh = defaultShaper();
+  const float W = doc["canvas"]["width"].get<float>();
+  const float H = out.h / std::max(1e-3f, scale);
+  for (auto& st : stickerBoxes(doc, W, H, sh)) {
+    int tw = std::max(1, static_cast<int>(std::ceil(st.w * scale))) + 2, th = std::max(1, static_cast<int>(std::ceil(st.h * scale))) + 2;
+    if (tw > 8192 || th > 8192) continue;
+    Bitmap tmp; tmp.resize(tw, th);
+    if (st.kind == "image") {
+      auto img = loadAsset(st.assetId, tw, th);
+      if (!img || img->w <= 0) continue;
+      blitResampled(tmp, *img, 1, 1, (tw - 2) / float(img->w), (th - 2) / float(img->h));
+    } else {
+      float h = th - 2.f, w = tw - 2.f, size = st.font * scale, pad = h * 0.45f;
+      RGBA fill{0.9f, 0.28f, 0.3f, 1}, ink{1, 1, 1, 1};
+      if (st.badgeType == "breaking") fill = {0.84f, 0.15f, 0.24f, 1};
+      else if (st.badgeType == "exclusive") { fill = {0.07f, 0.075f, 0.09f, 1}; ink = {0.96f, 0.77f, 0.09f, 1}; }
+      else if (st.badgeType == "verified") fill = {0.11f, 0.61f, 0.94f, 1};
+      else if (st.badgeType == "source") fill = {0.07f, 0.075f, 0.09f, 0.82f};
+      else if (st.badgeType == "swipe") { fill = {1, 1, 1, 1}; ink = {0.07f, 0.075f, 0.09f, 1}; }
+      fillRoundRect(tmp, 1, 1, w, h, h / 2, fill);
+      float x = 1 + pad, cyy = 1 + h / 2;
+      float icon = st.icon * scale;
+      if (st.badgeType == "live") { fillRoundRect(tmp, x, cyy - h * 0.12f, h * 0.24f, h * 0.24f, h * 0.12f, {1, 1, 1, 1}); x += icon; }
+      if (st.badgeType == "verified") {
+        float r = h * 0.26f, ccx = x + r;
+        fillRoundRect(tmp, ccx - r, cyy - r, 2 * r, 2 * r, r, {1, 1, 1, 1});
+        float lw = std::max(1.f, r * 0.32f);
+        strokeLine(tmp, ccx - r * 0.5f, cyy, ccx - r * 0.1f, cyy + r * 0.4f, lw, fill);
+        strokeLine(tmp, ccx - r * 0.1f, cyy + r * 0.4f, ccx + r * 0.55f, cyy - r * 0.4f, lw, fill);
+        x += icon;
+      }
+      float textW = drawRun(tmp, sh, st.text, "figtree", 800, size, 0.08f, x, cyy + size * 0.35f, ink) - 0.08f * size;
+      if (st.badgeType == "swipe") {
+        float ax = x + textW + h * 0.18f, al = h * 0.36f, lw = std::max(1.f, h * 0.07f);
+        strokeLine(tmp, ax, cyy, ax + al, cyy, lw, ink);
+        strokeLine(tmp, ax + al * 0.55f, cyy - al * 0.4f, ax + al, cyy, lw, ink);
+        strokeLine(tmp, ax + al * 0.55f, cyy + al * 0.4f, ax + al, cyy, lw, ink);
+      }
+    }
+    compositeRotated(out, tmp, st.cx * scale, st.cy * scale, st.rotation, st.opacity);
+  }
+}
+
 void Renderer::drawBackground(const Json& doc, Bitmap& out) {
   const Json& bg = doc["canvas"]["background"];
   std::string type = bg["type"];
@@ -135,12 +300,18 @@ void Renderer::drawBackground(const Json& doc, Bitmap& out) {
     if (live != assetPaths_.end() && live->second == "live") return;
   }
   if (type == "solid") { fillRect(out, 0, 0, static_cast<float>(out.w), static_cast<float>(out.h), parseColor(bg["color"])); return; }
+  if (type == "image" && drawCompare(doc, out)) return;
+  const bool splitMedia = type == "image" && cardStyle(doc) == "splitScreen";
   fillRect(out, 0, 0, static_cast<float>(out.w), static_cast<float>(out.h), parseColor(bg["fallback"]));
   std::string assetId = type == "image" && bg["assetId"].is_string() ? bg["assetId"].get<std::string>() : type == "video" ? std::string("__video_frame") : std::string();
   if (!assetId.empty()) {
     auto img = loadAsset(assetId, out.w, out.h);
     if (img && img->w > 0) {
       bool cover = bg["fit"] == "cover";
+      if (splitMedia) {  // Split-Screen: the photo stays crisp in the upper zone, the brand panel fills the rest
+        drawImageInRect(out, *img, 0, 0, out.w, static_cast<int>(std::lround(out.h * kSplitPanelTop)), cover, bg["focus"]["x"].get<float>(), bg["focus"]["y"].get<float>());
+        return;
+      }
       float s = cover ? std::max(out.w / float(img->w), out.h / float(img->h)) : std::min(out.w / float(img->w), out.h / float(img->h));
       float dw = img->w * s, dh = img->h * s;
       float ox = (out.w - dw) * bg["focus"]["x"].get<float>(), oy = (out.h - dh) * bg["focus"]["y"].get<float>();
@@ -318,7 +489,8 @@ void drawQuoteImage(Bitmap& b, const Image& img, float x, float y, float w, floa
 static void drawChrome(Bitmap& b, const Json& doc, const std::string& today, TextShaper& sh, const Image* logo, int layer) {
   const Json& v = doc["video"];
   const float W = static_cast<float>(b.w), H = static_cast<float>(b.h);
-  const bool minimal = v["frame"] == "minimal";
+  const std::string styleId = v.value("frame", std::string("newsroom"));
+  const bool minimal = styleId != "newsroom";
   const RGBA white{1, 1, 1, 1}, accent{7 / 255.f, 80 / 255.f, 173 / 255.f, 1}, cream{247 / 255.f, 244 / 255.f, 238 / 255.f, 1};
   // chromeLayout()
   const float margin = std::round(W * (minimal ? 0.046f : 0.04f));
@@ -450,7 +622,7 @@ static void drawChrome(Bitmap& b, const Json& doc, const std::string& today, Tex
   }
 
   // header layer: strokeFrame() — open at the bottom-left corner by "gap", 90% white, soft shadow.
-  if (v.value("showFrame", false)) {
+  if (v.value("showFrame", false) && (styleId == "newsroom" || styleId == "minimal")) {
     Bitmap ring; ring.resize(b.w, b.h);
     float r = std::min({fRadius, frameB.w / 3, frameB.h / 3}), half = fStroke / 2;
     fillRoundRect(ring, frameB.x - half, frameB.y - half, frameB.w + fStroke, frameB.h + fStroke, r + half, {1, 1, 1, 1});
@@ -477,6 +649,7 @@ static void drawChrome(Bitmap& b, const Json& doc, const std::string& today, Tex
     for (size_t i = 0; i < ring.px.size(); ++i) ring.px[i] = static_cast<uint8_t>(ring.px[i] * 0.9f);
     composite(b, ring);
   }
+  if (styleId == "magazine") return;  // the magazine masthead bar carries the brand and date
   if (v.value("showBrand", false)) {
     std::string label = brand.empty() ? std::string("Chameleon") : brand;
     if (minimal) {
@@ -530,6 +703,41 @@ static void drawChrome(Bitmap& b, const Json& doc, const std::string& today, Tex
   }
 }
 
+// Static (non-dragged) decorations of the Wave 2 card styles, drawn under the caption.
+static void drawStyleUnder(Bitmap& b, const Json& doc, const std::string& style, const std::string& today, TextShaper& sh, float s) {
+  if (doc["canvas"]["mode"] != "fixed") return;
+  const float W = static_cast<float>(b.w), H = static_cast<float>(b.h), FW = W / s;
+  const RGBA accent = parseColor(accentOf(doc));
+  const bool video = doc.contains("video");
+  if (style == "fullBleed") verticalGradient(b, H * 0.45f, H, {0.02f, 0.02f, 0.03f, 0}, {0.02f, 0.02f, 0.03f, 0.92f});
+  else if (style == "splitScreen") {
+    float top = std::round(H * kSplitPanelTop);
+    fillRect(b, 0, top, W, H - top, accent);
+    fillRect(b, 0, top, W, std::max(1.f, 3 * s), {1, 1, 1, 0.22f});
+  } else if (style == "magazine") {
+    float bar = magazineBarH(FW, H / s) * s, strip = magazineStripH(FW) * s;
+    fillRect(b, 0, 0, W, bar, {0.043f, 0.047f, 0.06f, 0.94f});
+    fillRect(b, 0, bar - std::max(2.f, 4 * s), W, std::max(2.f, 4 * s), accent);
+    float size = std::round(bar * 0.36f), m = std::round(FW * 0.05f) * s;
+    std::string brand = blockText(doc, "masthead");
+    for (auto& ch : brand) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+    drawRun(b, sh, brand, "figtree", 800, size, 0.06f, m, bar * 0.5f + size * 0.35f, {1, 1, 1, 1});
+    std::string date = shortDate(video ? resolvedDate(doc["video"], today) : today);
+    float dsz = std::round(size * 0.6f), dw = sh.shape(date, "figtree", 700, dsz, 0.08f).width;
+    drawRun(b, sh, date, "figtree", 700, dsz, 0.08f, W - m - dw, bar * 0.5f + dsz * 0.35f, accent.a > 0 ? RGBA{1, 1, 1, 0.8f} : accent);
+    fillRect(b, 0, H - strip, W, strip, {0.043f, 0.047f, 0.06f, 0.85f});
+    if (!video) {
+      std::string foot = blockText(doc, "footer");
+      float fs = std::round(strip * 0.3f), fw = sh.shape(foot, "figtree", 700, fs, 0.04f).width;
+      drawRun(b, sh, foot, "figtree", 700, fs, 0.04f, (W - fw) / 2, H - strip / 2 + fs * 0.35f, {1, 1, 1, 0.9f});
+    }
+  }
+}
+
+static bool styledCard(const std::string& style, bool video) {
+  return style == "fullBleed" || style == "splitScreen" || style == "pullQuote" || style == "magazine" || (style == "minimal" && !video);
+}
+
 void Renderer::drawOverlay(Bitmap& out, const Json& doc, const std::string& today, float scale, unsigned layers) {
   TextShaper& sh = defaultShaper();
   Layout L = computeLayout(doc, sh);
@@ -539,17 +747,24 @@ void Renderer::drawOverlay(Bitmap& out, const Json& doc, const std::string& toda
     const Json& lid = doc["video"].value("logoAssetId", Json());
     if (lid.is_string()) logo = loadAsset(lid.get<std::string>(), 512, 512);
   }
+  const std::string style = cardStyle(doc);
+  const bool styled = styledCard(style, doc.contains("video"));
+  if (layers & kLayerChromeUnder) drawStyleUnder(*bmp, doc, style, today, sh, scale);
   if (doc.contains("video") && (layers & kLayerChromeUnder)) drawChrome(*bmp, doc, today, sh, logo.get(), 0);
   if (layers & kLayerCard) {  // everything that moves with the caption: shadow, card fills, quote, text
     const Json& sh_ = doc["overlay"]["shadow"];
-    if (sh_.is_object()) {
+    if (sh_.is_object() && (!styled || style == "pullQuote" || style == "minimal")) {
       RGBA c = parseColor(sh_["color"]);
       float blur = sh_["blur"].get<float>() * scale;
       fillRoundRect(*bmp, L.cardX * scale, (L.cardY + sh_["offsetY"].get<float>()) * scale, L.cardW * scale, L.cardH * scale, L.radius * scale, c, std::max(0.75f, blur / 2));
     }
     // Card: clip block fills to the rounded card.
+    const RGBA accent = parseColor(accentOf(doc));
+    std::string headFill = "#ffffff";
+    for (auto& b : L.blocks) if (b.role == "headline") headFill = b.fill;
     Bitmap card; card.resize(bmp->w, bmp->h);
-    for (auto& b : L.blocks) if (b.insideCard) fillRect(card, b.x * scale, b.y * scale, b.w * scale, b.h * scale + 1, parseColor(b.fill));
+    if (!styled) { for (auto& b : L.blocks) if (b.insideCard) fillRect(card, b.x * scale, b.y * scale, b.w * scale, b.h * scale + 1, parseColor(b.fill)); }
+    else if (style == "pullQuote" || style == "minimal") fillRect(card, L.cardX * scale, L.cardY * scale, L.cardW * scale, L.cardH * scale + 1, parseColor(headFill));
     Bitmap mask; mask.resize(bmp->w, bmp->h);
     fillRoundRect(mask, L.cardX * scale, L.cardY * scale, L.cardW * scale, L.cardH * scale, L.radius * scale, {1, 1, 1, 1});
     for (size_t i = 0; i < card.px.size(); i += 4) { unsigned m = mask.px[i + 3]; for (int k = 0; k < 4; ++k) card.px[i + k] = static_cast<uint8_t>(card.px[i + k] * m / 255); }
@@ -567,8 +782,54 @@ void Renderer::drawOverlay(Bitmap& out, const Json& doc, const std::string& toda
         drawQuoteImage(*bmp, *img, (b.x + b.quoteX) * scale, (b.y + b.quoteY) * scale, b.quoteW * scale, b.quoteH * scale, b.quoteRadius * scale, hair, std::max(1.f, scale));
       }
     }
-    for (auto& b : L.blocks) {
-      if (!b.insideCard && b.fill != "transparent") fillRect(*bmp, b.x * scale, b.y * scale, b.w * scale, b.h * scale, parseColor(b.fill));
+    if (styled && style == "pullQuote") {  // thin accent rules + oversized quotation mark
+      float t = std::max(2.f, L.frameW * 0.004f) * scale, rw = L.cardW * 0.6f * scale, rx = (L.cardX + L.cardW * 0.2f) * scale;
+      float inset = std::round(L.cardW * 0.035f) * scale;
+      fillRect(*bmp, rx, L.cardY * scale + inset, rw, t, accent);
+      fillRect(*bmp, rx, (L.cardY + L.cardH) * scale - inset - t, rw, t, accent);
+      for (auto& b : L.blocks) if (b.role == "headline") {
+        float size = b.fontSize * 2.4f * scale, qw = sh.shape("\xE2\x80\x9C", b.family, b.weight, size, 0).width;
+        drawRun(*bmp, sh, "\xE2\x80\x9C", b.family, b.weight, size, 0, (L.cardX + L.cardW / 2) * scale - qw / 2, (b.y + b.padTop + b.fontSize * 0.5f) * scale, accent);
+      }
+    }
+    for (auto& b0 : L.blocks) {
+      if (!styled) {
+        if (!b0.insideCard && b0.fill != "transparent") fillRect(*bmp, b0.x * scale, b0.y * scale, b0.w * scale, b0.h * scale, parseColor(b0.fill));
+        drawText(*bmp, sh, b0, scale);
+        continue;
+      }
+      BlockLayout b = b0;
+      if (!b.insideCard) { if (b.fill != "transparent") fillRect(*bmp, b.x * scale, b.y * scale, b.w * scale, b.h * scale, parseColor(b.fill)); drawText(*bmp, sh, b, scale); continue; }
+      float maxW = 0; for (auto& ln : b.lines) maxW = std::max(maxW, ln.width);
+      if (style == "pullQuote" || style == "minimal") {
+        if (b.role == "masthead") b.color = accentOf(doc);
+        else if (b.role == "footer") { b.color = "#6b7280"; if (style == "pullQuote" && !b.lines.empty()) b.lines[0].text = "\xE2\x80\x94 " + b.lines[0].text; }
+      } else {
+        b.color = b.role == "headline" ? "#ffffff" : b.role == "masthead" ? "#ffffff" : "rgba(255,255,255,0.85)";
+        if (style == "fullBleed" && b.role == "masthead" && !b.lines.empty()) {  // crisp editorial badge
+          b.align = "left";
+          float pad = b.fontSize * 0.45f;
+          fillRoundRect(*bmp, (b.x + b.padX - pad) * scale, (b.y + b.padTop * 0.5f) * scale, (maxW + 2 * pad) * scale, (b.h - b.padTop * 0.5f - b.padTop * 0.3f) * scale, b.fontSize * 0.3f * scale, accent);
+        }
+        if (style == "fullBleed" && b.role == "headline")
+          fillRect(*bmp, (b.x + b.padX * 0.35f) * scale, (b.y + b.padTop * 0.6f) * scale, std::max(6.f, L.frameW * 0.009f) * scale, (b.h - b.padTop * 0.9f) * scale, accent);
+        if (style == "splitScreen" && b.role == "masthead") {
+          fillRect(*bmp, (b.x + b.padX) * scale, (b.y + b.h - 1) * scale, (b.w - 2 * b.padX) * scale, std::max(1.f, 2 * scale), {1, 1, 1, 0.25f});
+          std::string date = shortDate(doc.contains("video") ? resolvedDate(doc["video"], today) : today);
+          float ds = b.fontSize * 0.6f * scale, dw = sh.shape(date, "figtree", 700, ds, 0.06f).width;
+          drawRun(*bmp, sh, date, "figtree", 700, ds, 0.06f, (b.x + b.w - b.padX) * scale - dw, (b.y + b.padTop) * scale + sh.ascent(b.family, b.weight, b.fontSize * scale) * 0.92f, {1, 1, 1, 0.75f});
+          b.align = "left";
+        }
+        if (style == "magazine" && b.role == "headline") {
+          BlockLayout shadow = b; shadow.color = "rgba(0,0,0,0.55)";
+          float d = std::max(2.f, b.fontSize * 0.06f); shadow.x += d * 0.5f; shadow.y += d;
+          drawText(*bmp, sh, shadow, scale);
+          float uy = b.y + b.padTop + b.lineHeight * static_cast<float>(b.lines.size()) + b.fontSize * 0.1f;
+          float uw = std::min(b.w - 2 * b.padX, L.cardW * 0.35f), ux = b.align == "center" ? b.x + (b.w - uw) / 2 : b.align == "right" ? b.x + b.w - b.padX - uw : b.x + b.padX;
+          fillRect(*bmp, ux * scale, uy * scale, uw * scale, std::max(3.f, b.fontSize * 0.08f) * scale, accent);
+        }
+      }
+      b.hasPill = b0.hasPill;
       drawText(*bmp, sh, b, scale);
     }
   }
@@ -594,6 +855,7 @@ void Renderer::renderLayer(const Json& doc, const std::string& today, float scal
   if (out.w != w || out.h != h) out.resize(w, h); else std::fill(out.px.begin(), out.px.end(), 0);
   if (layers & kLayerBackground) drawBackground(doc, out);
   if (layers & kLayerOverlay) drawOverlay(out, doc, today, scale, layers & kLayerOverlay);
+  if (layers & kLayerChromeOver) drawStickers(out, doc, scale);
 }
 
 void Renderer::renderFull(const Json& doc, const std::string& today, float scale, Bitmap& out) {
@@ -601,6 +863,7 @@ void Renderer::renderFull(const Json& doc, const std::string& today, float scale
   if (out.w != ov->w || out.h != ov->h) out.resize(ov->w, ov->h); else std::fill(out.px.begin(), out.px.end(), 0);
   drawBackground(doc, out);
   composite(out, *ov);
+  drawStickers(out, doc, scale);
 }
 
 bool Renderer::renderPng(const Json& doc, const std::string& today, const std::string& path) {

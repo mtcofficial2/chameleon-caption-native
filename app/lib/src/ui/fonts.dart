@@ -71,6 +71,10 @@ int heightForAspect(String aspect, [int width = 1080]) {
 const frameStyles = <(String, String, String)>[
   ('newsroom', 'Newsroom', 'Classic · original card'),
   ('minimal', 'Minimal', 'Thin frame, pill date'),
+  ('fullBleed', 'Full-Bleed', 'Breaking · dark scrim'),
+  ('splitScreen', 'Split-Screen', 'Photo over brand panel'),
+  ('pullQuote', 'Pull-Quote', 'Editorial quote card'),
+  ('magazine', 'Magazine', 'Masthead cover'),
 ];
 const accentColors = <String>['#e5484d', '#0750ad', '#10233f', '#8d1d2c', '#0f6a4c', '#1a1a1a'];
 const badgeColors = <String>['#0750ad', '#e5484d', '#141820', '#ffffff', '#0f6a4c'];

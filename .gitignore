@@ -6,3 +6,9 @@ app/android/local.properties
 app/build/
 build*/
 qa-shots/
+
+# release signing (never commit)
+*.jks
+*.keystore
+key.properties
+chameleon-key.properties

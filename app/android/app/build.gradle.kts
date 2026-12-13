@@ -1,8 +1,21 @@
+import java.io.FileInputStream
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
 }
+
+// Permanent release signing: key.properties (storeFile, storePassword, keyAlias, keyPassword) is read from
+// $CHAMELEON_KEY_PROPERTIES or android/key.properties. Neither the keystore nor its properties are ever
+// committed; without them (CI, other dev machines) release builds fall back to debug signing.
+val keyProperties = Properties().apply {
+    val path = System.getenv("CHAMELEON_KEY_PROPERTIES")
+    val f = if (!path.isNullOrBlank()) file(path) else rootProject.file("key.properties")
+    if (f.exists()) FileInputStream(f).use { load(it) }
+}
+val hasReleaseKey = keyProperties.getProperty("storeFile")?.let { file(it).exists() } == true
 
 android {
     namespace = "com.chameleon.chameleon_studio"
@@ -42,11 +55,20 @@ android {
 
     packaging { jniLibs { excludes += listOf("lib/armeabi-v7a/**", "lib/x86_64/**", "lib/x86/**") } }
 
+    signingConfigs {
+        if (hasReleaseKey) {
+            create("release") {
+                storeFile = file(keyProperties.getProperty("storeFile"))
+                storePassword = keyProperties.getProperty("storePassword")
+                keyAlias = keyProperties.getProperty("keyAlias")
+                keyPassword = keyProperties.getProperty("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (hasReleaseKey) signingConfigs.getByName("release") else signingConfigs.getByName("debug")
         }
     }
 }

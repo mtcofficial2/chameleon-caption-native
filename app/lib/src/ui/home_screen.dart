@@ -12,6 +12,7 @@ import '../phase3.dart';
 import 'phase2_widgets.dart';
 import '../sync/account_service.dart';
 import 'pro_widgets.dart';
+import 'wave2_widgets.dart';
 import 'theme.dart';
 
 /// Screen 1: Projects home. Search, Projects/Templates switch, quick starts, 2-column gallery of saved
@@ -115,7 +116,9 @@ class _HomeScreenState extends State<HomeScreen> {
       if (bg['type'] == 'image' && bg['assetId'] is String) {
         final p = state.engine.getPref('asset:${bg['assetId']}');
         if (p is String) s.setAsset(bg['assetId'] as String, p);
-      } else if (bg['type'] == 'video') {
+      }
+      restoreWave2Assets(state.engine, s, doc);
+      if (bg['type'] == 'video') {
         final p = state.engine.getPref('poster:${doc['id']}');
         if (p is String) s.setAsset('__video_frame', p);
       }
@@ -261,6 +264,22 @@ class _HomeScreenState extends State<HomeScreen> {
               ],
             ]),
             const SizedBox(height: 22),
+            const SizedBox(height: 10),
+            ProCard(
+              key: const ValueKey('new-carousel'),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              onTap: () {
+                HapticFeedback.lightImpact();
+                state.startCarousel();
+              },
+              child: const Row(children: [
+                Icon(Icons.view_carousel_outlined, size: 22, color: Pro.text2),
+                SizedBox(width: 12),
+                Expanded(child: Text('New Carousel', style: Pro.bodyStrong)),
+                Text('2–10 slides · one look', style: Pro.caption),
+              ]),
+            ),
+            const SizedBox(height: 12),
             Row(children: [
               const Expanded(child: Text('RECENT', style: Pro.eyebrow)),
               if (projects.isNotEmpty)
@@ -409,6 +428,7 @@ class _HomeScreenState extends State<HomeScreen> {
       builder: (c) => Column(mainAxisSize: MainAxisSize.min, children: [
         ProSheetHeader(title: '${p['name']}'),
         ListTile(leading: const Icon(Icons.open_in_new_rounded), title: const Text('Open'), onTap: () => Navigator.pop(c, 'open')),
+        ListTile(key: const ValueKey('action-duplicate'), leading: const Icon(Icons.copy_all_rounded), title: const Text('Duplicate'), onTap: () => Navigator.pop(c, 'duplicate')),
         ListTile(leading: const Icon(Icons.sell_outlined), title: const Text('Manage tags / folder'), onTap: () => Navigator.pop(c, 'tags')),
         ListTile(leading: const Icon(Icons.ios_share_rounded), title: const Text('Download .chameleon.json'), onTap: () => Navigator.pop(c, 'export')),
         ListTile(leading: const Icon(Icons.delete_outline_rounded, color: Pro.red), title: const Text('Remove from this device', style: TextStyle(color: Pro.red)), onTap: () => Navigator.pop(c, 'delete')),
@@ -420,6 +440,9 @@ class _HomeScreenState extends State<HomeScreen> {
     switch (a) {
       case 'open':
         state.openDesign(id);
+      case 'duplicate':
+        final copy = state.duplicateDesign(id);
+        if (mounted) proToast(context, copy == null ? 'Could not duplicate' : 'Duplicated “${p['name']}”');
       case 'tags':
         final json = state.engine.loadDesign(id);
         if (json == null) return;

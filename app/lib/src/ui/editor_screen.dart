@@ -16,6 +16,8 @@ import '../phase2.dart';
 import '../phase3.dart';
 import 'phase3_widgets.dart';
 import 'phase2_widgets.dart';
+import 'wave2_widgets.dart';
+import '../wave2.dart';
 import '../video_player.dart';
 import 'caption_drag.dart';
 import 'fonts.dart';
@@ -252,6 +254,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
       final qp = e.getPref('asset:$quoteId');
       if (qp is String && File(qp).existsSync()) ss.setAsset(quoteId, qp);
     }
+    restoreWave2Assets(e, ss, doc);
     if (bg['type'] == 'image' && bg['assetId'] is String) {
       final p = e.getPref('asset:${bg['assetId']}');
       if (p is String) ss.setAsset(bg['assetId'] as String, p);
@@ -450,6 +453,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
         _topBar(ss, doc, kind),
         Expanded(child: Padding(padding: const EdgeInsets.fromLTRB(20, 16, 20, 12), child: _stage(ss, kind))),
         if (kind == DesignKind.video && !keyboard) _playDock(ss),
+        if (!keyboard && kind == DesignKind.photoGraphic) CarouselStrip(state: widget.state, projectId: doc['id'] as String),
         if (!keyboard) _dock(ss, kind),
       ]),
     );
@@ -595,6 +599,8 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
         batch: (mp4, preset, ratios, status) => _exportBatch(ss, mp4 && kind == DesignKind.video, preset, ratios, status),
         cover: kind == DesignKind.video ? () async { final saved = await _exportCover(ss); return ExportOutcome(saved, 'Saved cover PNG to $saved'); } : null,
         background: kind == DesignKind.video ? (preset, ratios) => _enqueueBackground(ss, preset, ratios) : null,
+        slides: widget.state.carouselFor(ss.document['id'] as String) == null ? null : _exportSlides,
+        slideCount: widget.state.carouselFor(ss.document['id'] as String)?.slides.length ?? 0,
       ));
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -649,9 +655,18 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
             behavior: HitTestBehavior.opaque,
             onTap: () => FocusScope.of(context).unfocus(),
             onDoubleTap: movable ? () => _resetPosition(ss) : null,
-            onScaleStart: movable ? (d) => _dragStart(ss, dw / fw) : null,
+            onScaleStart: movable
+                ? (d) {
+                    if (_stickerStart(ss, d.localFocalPoint / (dw / fw))) return;
+                    _dragStart(ss, dw / fw);
+                  }
+                : null,
             onScaleUpdate: movable
                 ? (d) {
+                    if (_stk != null) {
+                      _stickerUpdate(ss, d, dw / fw);
+                      return;
+                    }
                     final g = _drag;
                     if (g == null) return;
                     if (d.pointerCount >= 2) {
@@ -661,7 +676,15 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
                     g.update(d.focalPointDelta); // GPU transform only: no engine call, no setState
                   }
                 : null,
-            onScaleEnd: movable ? (_) => _dragEnd(ss, isVideo) : null,
+            onScaleEnd: movable
+                ? (_) {
+                    if (_stk != null) {
+                      _stickerEnd(ss);
+                      return;
+                    }
+                    _dragEnd(ss, isVideo);
+                  }
+                : null,
             child: Stack(fit: StackFit.expand, children: [
               if (kind == DesignKind.captionCard) const CustomPaint(painter: _Checker()),
               if (isVideo) const ColoredBox(color: Colors.black),
@@ -854,6 +877,87 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
       setState(() => _drag = null);
       g.dispose();
     }
+  }
+
+  // ------------------------------------------------------------ sticker / badge drag
+  // A finger landing on a sticker moves that sticker (one undo step); stickers are drawn outside the cached
+  // caption overlay, so each move is a cheap latest-wins re-composite with no guide lines.
+  String? _stk;
+  double _stkScale0 = 1, _stkRot0 = 0;
+
+  bool _stickerStart(EditorSession ss, Offset frame) {
+    final boxes = (ss.layout()['stickers'] as List?) ?? const [];
+    final id = StickerOps.hitTest(boxes, frame.dx, frame.dy);
+    if (id == null) return false;
+    final o = StickerOps.of(ss.document).firstWhere((x) => x['id'] == id);
+    _stk = id;
+    _stkScale0 = (o['scale'] as num).toDouble();
+    _stkRot0 = (o['rotation'] as num).toDouble();
+    ss.beginGroup();
+    HapticFeedback.selectionClick();
+    return true;
+  }
+
+  void _stickerUpdate(EditorSession ss, ScaleUpdateDetails d, double displayScale) {
+    final id = _stk!;
+    final f = ss.layout()['frame'] as Map;
+    var l = StickerOps.moveBy(StickerOps.of(ss.document), id, d.focalPointDelta.dx / displayScale, d.focalPointDelta.dy / displayScale, (f['width'] as num).toDouble(), (f['height'] as num).toDouble());
+    if (d.pointerCount >= 2) {
+      final rot = _stkRot0 + d.rotation * 180 / math.pi;
+      l = StickerOps.update(l, id, {
+        'scale': ((_stkScale0 * d.scale).clamp(0.25, 3.0) * 100).round() / 100,
+        'rotation': (((rot + 180) % 360) - 180).roundToDouble(),
+      });
+    }
+    if (ss.set('/overlays', l)) _requestPreview();
+  }
+
+  void _stickerEnd(EditorSession ss) {
+    _stk = null;
+    ss.endGroup();
+    _changed();
+  }
+
+  /// Carousel: every slide as a numbered high-res PNG (slide_01.png, slide_02.png...).
+  Future<List<ExportOutcome>> _exportSlides(void Function(String) status) async {
+    final ss = s;
+    if (ss == null) return const [];
+    widget.state.syncCarouselLook();
+    final c = widget.state.carouselFor(ss.document['id'] as String);
+    if (c == null) return const [];
+    final e = widget.state.engine;
+    final stamp = DateTime.now().millisecondsSinceEpoch;
+    final dir = await getTemporaryDirectory();
+    final out = <ExportOutcome>[];
+    for (final (i, id) in c.slides.indexed) {
+      status('Slide ${i + 1} of ${c.slides.length}');
+      final json = e.loadDesign(id);
+      if (json == null) continue;
+      final slide = e.openDocument(json);
+      try {
+        final doc = slide.document;
+        final bg = doc['canvas']['background'] as Map;
+        if (bg['assetId'] is String) {
+          final p = e.getPref('asset:${bg['assetId']}');
+          if (p is String) slide.setAsset(bg['assetId'] as String, p);
+        }
+        final q = QuoteEdit.quoteId(doc);
+        if (q != null) {
+          final p = e.getPref('asset:$q');
+          if (p is String) slide.setAsset(q, p);
+        }
+        restoreWave2Assets(e, slide, doc);
+        final name = slideFileName(i, prefix: 'carousel_${stamp}_');
+        final path = '${dir.path}/$name';
+        final err = await slide.exportPng(path);
+        if (err != null) throw StateError(err);
+        final saved = await MediaService.savePng(path, name);
+        out.add(ExportOutcome(saved, 'Slide ${i + 1}: saved ${slideFileName(i)}'));
+      } finally {
+        slide.dispose();
+      }
+    }
+    return out;
   }
 
   void _resetPosition(EditorSession ss) {

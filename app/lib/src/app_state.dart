@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'engine/engine.dart';
 import 'media.dart';
 import 'phase2.dart';
+import 'wave2.dart';
 import 'sync/account_service.dart';
 
 enum AppTab { home, studio, designs, account }
@@ -124,6 +125,13 @@ class AppState extends ChangeNotifier {
     }
     engine.deleteDesign(id);
     account.recordDeletion('project', id);
+    final all = carousels;
+    final c = carouselOf(all, id);
+    if (c != null) {
+      c.slides.remove(id);
+      if (c.slides.length < 2) all.remove(c.id);
+      _saveCarousels(all);
+    }
     notifyListeners();
   }
 
@@ -135,6 +143,154 @@ class AppState extends ChangeNotifier {
   }
 
   void refresh() => notifyListeners();
+
+  // ---------------------------------------------------------------- Wave 2: duplicate + carousel
+  /// One-tap Duplicate: clones project [id] (look, brand, socials, tags, folder, media, stickers) under a
+  /// fresh id and "<Title> (Copy)", saves it at the top of Recents and returns the new id.
+  String? duplicateDesign(String id) {
+    if (session != null && session!.document['id'] == id) saveCurrent();
+    final json = engine.loadDesign(id);
+    if (json == null) return null;
+    final src = Map<String, dynamic>.from(jsonDecode(json) as Map);
+    final copy = duplicateDocument(src, takenNames: [for (final d in engine.listDesigns()) '${d['name']}']);
+    try {
+      final probe = engine.openDocument(jsonEncode(copy));
+      engine.saveDesign(probe.toJson());
+      probe.dispose();
+    } on Object {
+      return null;
+    }
+    for (final k in projectPrefKeys) {
+      final v = engine.getPref('$k:$id');
+      if (v != null) engine.setPref('$k:${copy['id']}', v);
+    }
+    notifyListeners();
+    return copy['id'] as String;
+  }
+
+  Map<String, Carousel> get carousels => carouselsFrom(engine.getPref('carousels'));
+  void _saveCarousels(Map<String, Carousel> m) => engine.setPref('carousels', carouselsToPref(m));
+  Carousel? carouselFor(String projectId) => carouselOf(carousels, projectId);
+
+  /// New Carousel (Projects Home): two linked photo slides sharing one look; opens slide 1.
+  void startCarousel() {
+    startDesign(DesignKind.photoGraphic);
+    final first = session!.document['id'] as String;
+    session!.set('/name', 'Carousel · slide 1');
+    saveCurrent();
+    makeCarousel(first);
+  }
+
+  /// Turns photo project [projectId] into a carousel (it becomes slide 1, plus a fresh slide 2).
+  Carousel? makeCarousel(String projectId) {
+    final all = carousels;
+    final have = carouselOf(all, projectId);
+    if (have != null) return have;
+    final c = Carousel('car_${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}', [projectId]);
+    all[c.id] = c;
+    _saveCarousels(all);
+    addSlide(projectId, open: false);
+    notifyListeners();
+    return carouselFor(projectId);
+  }
+
+  /// Ends the carousel (the slides stay as normal photo projects).
+  void dissolveCarousel(String projectId) {
+    final all = carousels;
+    final c = carouselOf(all, projectId);
+    if (c == null) return;
+    all.remove(c.id);
+    _saveCarousels(all);
+    notifyListeners();
+  }
+
+  /// Applies the open slide's look to every other slide (brand kit, card style, colors, fonts, socials).
+  void syncCarouselLook() {
+    final s = session;
+    if (s == null) return;
+    final c = carouselFor(s.document['id'] as String);
+    if (c == null) return;
+    saveCurrent();
+    for (final id in c.slides) {
+      if (id == s.document['id']) continue;
+      final json = engine.loadDesign(id);
+      if (json == null) continue;
+      try {
+        final next = syncLook(s.document, Map<String, dynamic>.from(jsonDecode(json) as Map));
+        final probe = engine.openDocument(jsonEncode(next));
+        engine.saveDesign(probe.toJson());
+        probe.dispose();
+      } on Object {
+        // a slide that cannot take the look keeps its own
+      }
+    }
+  }
+
+  /// Adds a slide after [afterId] with the same look (blank headline, no photo). [duplicate] copies the
+  /// whole slide instead (its photo, headline, quote and stickers too).
+  String? addSlide(String afterId, {bool duplicate = false, bool open = true}) {
+    final all = carousels;
+    final c = carouselOf(all, afterId);
+    if (c == null || !c.canAdd) return null;
+    if (session != null && session!.document['id'] == afterId) saveCurrent();
+    final json = engine.loadDesign(afterId);
+    if (json == null) return null;
+    final src = Map<String, dynamic>.from(jsonDecode(json) as Map);
+    final copy = duplicateDocument(src);
+    copy['name'] = 'Carousel · slide ${c.slides.length + 1}';
+    if (!duplicate) {
+      for (final b in (copy['blocks'] as List)) {
+        if (b['role'] == 'headline') b['text'] = '';
+      }
+      (copy['canvas']['background'] as Map)['assetId'] = null;
+      copy.remove('overlays');
+      copy.remove('compare');
+      final card = copy['card'];
+      if (card is Map) {
+        card['quoteAssetId'] = null;
+        card['quoteAspect'] = null;
+      }
+    }
+    try {
+      final probe = engine.openDocument(jsonEncode(copy));
+      engine.saveDesign(probe.toJson());
+      probe.dispose();
+    } on Object {
+      return null;
+    }
+    c.add(copy['id'] as String, after: afterId);
+    _saveCarousels(all);
+    if (open) switchSlide(copy['id'] as String);
+    notifyListeners();
+    return copy['id'] as String;
+  }
+
+  void switchSlide(String id) {
+    syncCarouselLook();
+    openDesign(id);
+  }
+
+  void moveSlide(String id, int dir) {
+    final all = carousels;
+    final c = carouselOf(all, id);
+    if (c != null && c.move(id, dir)) {
+      _saveCarousels(all);
+      notifyListeners();
+    }
+  }
+
+  /// Deletes slide [id] (a carousel keeps at least 2 slides) and opens its neighbour.
+  bool deleteSlide(String id) {
+    final all = carousels;
+    final c = carouselOf(all, id);
+    if (c == null || !c.canRemove) return false;
+    final i = c.indexOf(id);
+    c.remove(id);
+    _saveCarousels(all);
+    deleteDesign(id);
+    openDesign(c.slides[i.clamp(0, c.slides.length - 1)]);
+    return true;
+  }
 
   /// Share to Chameleon: videos open a new Video post; images open a Photo post, or ask when a project is open.
   ShareRoute handleShared(Map<String, dynamic> m) {

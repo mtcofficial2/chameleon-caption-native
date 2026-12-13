@@ -14,6 +14,7 @@ Json makeTemplate(const Json& doc, const std::string& name) {
     d["video"]["bgAudioPath"] = nullptr; d["video"]["bgAudioName"] = nullptr;
   }
   if (d.contains("card") && d["card"].is_object()) { d["card"]["quoteAssetId"] = nullptr; d["card"]["quoteAspect"] = nullptr; }
+  d.erase("overlays"); d.erase("compare");  // stickers and the before/after photos are content
   d.erase("meta");  // tags and the post caption belong to the project, not the look
   Json t;
   t["schemaVersion"] = 1; t["id"] = createId("tpl"); t["name"] = name.substr(0, 40); t["kind"] = d["kind"];
@@ -64,7 +65,8 @@ Json applyTemplate(const Json& doc, const Json& tmpl) {
       if (!out.contains("card") || !out["card"].is_object()) out["card"] = defaultCardSettings();
       for (auto k : {"quoteAssetId", "quoteAspect", "quoteScale"}) if (doc["card"].contains(k)) out["card"][k] = doc["card"][k];
     }
-    if (doc.contains("meta")) out["meta"] = doc["meta"]; else out.erase("meta");  // keep the project's tags / post caption
+    if (doc.contains("meta")) out["meta"] = doc["meta"]; else out.erase("meta");
+    for (auto k : {"overlays", "compare"}) { if (doc.contains(k)) out[k] = doc[k]; else out.erase(k); }  // keep the project's tags / post caption
   } else {
     out = doc;
     for (auto& b : out["blocks"]) {

@@ -5,6 +5,9 @@
 
 namespace cc {
 const char* const kSocials[6] = {"facebook", "tiktok", "instagram", "x", "youtube", "whatsapp"};
+const char* const kCardStyles[6] = {"newsroom", "minimal", "fullBleed", "splitScreen", "pullQuote", "magazine"};
+const char* const kBadgeTypes[6] = {"swipe", "live", "exclusive", "breaking", "verified", "source"};
+bool isCardStyle(const std::string& s) { for (auto c : kCardStyles) if (s == c) return true; return false; }
 
 const char* kindName(Kind k) { return k == Kind::Video ? "video" : k == Kind::PhotoGraphic ? "photo-graphic" : "caption-card"; }
 std::optional<Kind> kindFromName(const std::string& s) {
@@ -217,7 +220,7 @@ Json readVideoSettings(const Json& row, const std::string& today) {
   auto str = [&](const char* k) { return at(row, k).is_string() ? std::optional<std::string>(at(row, k).get<std::string>()) : std::nullopt; };
   auto nonneg = [&](const char* k) { return at(row, k).is_number() && at(row, k).get<double>() >= 0 ? num(at(row, k).get<double>()) : Json(0); };
   Json o;
-  o["frame"] = at(row, "frame") == "minimal" ? "minimal" : "newsroom";
+  o["frame"] = at(row, "frame").is_string() && isCardStyle(at(row, "frame").get<std::string>()) ? at(row, "frame").get<std::string>() : std::string("newsroom");
   o["showBrand"] = at(row, "showBrand") != false;
   auto bn = str("brandName");
   o["brandName"] = bn && notBlank(*bn) ? *text(Json(*bn), 40) : base["brandName"].get<std::string>();
@@ -304,6 +307,59 @@ Json readCardSettings(const Json& row) {
   o["watermarkCorner"] = corner == "top-left" || corner == "top-right" || corner == "bottom-left" ? corner.get<std::string>() : std::string("bottom-right");
   const Json& op = at(row, "watermarkOpacity");
   o["watermarkOpacity"] = op.is_number() ? num(std::clamp(op.get<double>(), kWatermarkOpacityMin, kWatermarkOpacityMax)) : Json(kWatermarkOpacityDefault);
+  if (at(row, "style").is_string() && isCardStyle(at(row, "style").get<std::string>())) o["style"] = at(row, "style");
+  return o;
+}
+
+Json readOverlays(const Json& row) {
+  Json out = Json::array();
+  if (!row.is_array()) return out;
+  auto clampNum = [](const Json& v, double lo, double hi, double fb) { return v.is_number() && std::isfinite(v.get<double>()) ? std::clamp(v.get<double>(), lo, hi) : fb; };
+  for (auto& it : row) {
+    if (out.size() >= kMaxOverlays) break;
+    if (!it.is_object()) continue;
+    auto id = text(at(it, "id"), 80);
+    const Json& kind = at(it, "kind");
+    if (!id || id->empty() || (kind != "badge" && kind != "image")) continue;
+    Json o; o["id"] = *id; o["kind"] = kind;
+    if (kind == "image") {
+      auto a = text(at(it, "assetId"), 80);
+      if (!a || !notBlank(*a)) continue;
+      o["assetId"] = *a; o["badgeType"] = nullptr;
+    } else {
+      const Json& bt = at(it, "badgeType");
+      bool ok = false; for (auto b : kBadgeTypes) if (bt == b) ok = true;
+      if (!ok) continue;
+      o["assetId"] = nullptr; o["badgeType"] = bt;
+    }
+    auto label = text(at(it, "label"), 32);
+    o["label"] = label ? *label : std::string();
+    o["x"] = num(clampNum(at(it, "x"), 0, 1, 0.5)); o["y"] = num(clampNum(at(it, "y"), 0, 1, 0.5));
+    o["scale"] = num(clampNum(at(it, "scale"), 0.25, 3.0, 1)); o["rotation"] = num(clampNum(at(it, "rotation"), -180, 180, 0));
+    o["opacity"] = num(clampNum(at(it, "opacity"), 0.1, 1.0, 1)); o["aspect"] = num(clampNum(at(it, "aspect"), 0.1, 10, 1));
+    out.push_back(o);
+  }
+  return out;
+}
+
+Json defaultCompareSettings() {
+  Json c; c["enabled"] = false; c["secondAssetId"] = nullptr; c["orientation"] = "sideBySide"; c["splitPos"] = 0.5;
+  c["labelA"] = "BEFORE"; c["labelB"] = "AFTER"; c["showLabels"] = true; c["dividerWidth"] = 4;
+  return c;
+}
+
+Json readCompareSettings(const Json& row) {
+  Json o = defaultCompareSettings();
+  if (!row.is_object()) return o;
+  o["enabled"] = at(row, "enabled").is_boolean() && at(row, "enabled").get<bool>();
+  auto a = at(row, "secondAssetId").is_string() ? text(at(row, "secondAssetId"), 80) : std::nullopt;
+  o["secondAssetId"] = a && notBlank(*a) ? Json(*a) : Json(nullptr);
+  o["orientation"] = at(row, "orientation") == "topBottom" ? "topBottom" : "sideBySide";
+  if (at(row, "splitPos").is_number()) o["splitPos"] = num(std::clamp(at(row, "splitPos").get<double>(), 0.2, 0.8));
+  if (auto la = text(at(row, "labelA"), 24)) o["labelA"] = *la;
+  if (auto lb = text(at(row, "labelB"), 24)) o["labelB"] = *lb;
+  o["showLabels"] = at(row, "showLabels") != false;
+  if (at(row, "dividerWidth").is_number()) o["dividerWidth"] = num(std::clamp(at(row, "dividerWidth").get<double>(), 0.0, 24.0));
   return o;
 }
 
@@ -417,6 +473,8 @@ ValidationResult validateDesign(const Json& value) {
   if (kind == "video") doc["video"] = readVideoSettings(at(value, "video"), localDate());
   if (has(value, "card") && !at(value, "card").is_null()) doc["card"] = readCardSettings(at(value, "card"));
   if (has(value, "meta") && !at(value, "meta").is_null()) doc["meta"] = readMetaSettings(at(value, "meta"));
+  if (has(value, "overlays") && at(value, "overlays").is_array()) doc["overlays"] = readOverlays(at(value, "overlays"));
+  if (kind == "photo-graphic" && has(value, "compare") && at(value, "compare").is_object()) doc["compare"] = readCompareSettings(at(value, "compare"));
   return {true, doc, ""};
 }
 

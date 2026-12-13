@@ -118,7 +118,7 @@ char* cc_document_make_template(const cc_document* d, const char* name) {
 void cc_document_set_today(cc_document* d, const char* iso) { std::lock_guard<std::mutex> l(d->m); d->ed.setToday(iso ? iso : ""); }
 
 char* cc_layout_json(const cc_document* d) {
-  return guard([&]() -> char* { std::lock_guard<std::mutex> l(d->m); return dup(layoutToJson(computeLayout(d->ed.json(), defaultShaper())).dump()); }, nullptr);
+  return guard([&]() -> char* { std::lock_guard<std::mutex> l(d->m); return dup(layoutToJsonFor(d->ed.json(), computeLayout(d->ed.json(), defaultShaper()), defaultShaper()).dump()); }, nullptr);
 }
 char* cc_document_retarget_json(const cc_document* d, const char* aspect) {
   return guard([&]() -> char* {

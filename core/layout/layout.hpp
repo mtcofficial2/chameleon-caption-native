@@ -32,6 +32,7 @@ struct SnapResult { double x, y; std::vector<std::string> guides; };
 
 Layout computeLayout(const Json& doc, TextShaper& shaper);
 Json layoutToJson(const Layout& l);
+Json layoutToJsonFor(const Json& doc, const Layout& l, TextShaper& shaper);  // + "style" and "stickers"
 std::vector<LineBox> wrapText(TextShaper& s, const std::string& text, const std::string& family, int weight, float size, float tracking, float maxW,
                               const std::vector<uint8_t>* flags = nullptr);
 // Strips ==highlight== markers: returns the visible text and one flag per codepoint (1 = highlighted).
@@ -49,4 +50,14 @@ Json retargetAspect(const Json& doc, const std::string& aspect, TextShaper& shap
 // Corner watermark box (frame units) for a design whose "card" enables it; w == 0 when it is off.
 struct WatermarkBox { float x = 0, y = 0, w = 0, h = 0, size = 0, opacity = 0; std::string text, corner; };
 WatermarkBox watermarkBox(const Json& doc, float frameW, float frameH, TextShaper& shaper);
+// Wave 2: card style of a design (video: video.frame; photo: card.style; text cards: always "newsroom").
+std::string cardStyle(const Json& doc);
+// Chrome geometry family for a style ("newsroom" or "minimal").
+std::string chromeFrame(const std::string& style);
+constexpr float kSplitPanelTop = 0.58f;
+float magazineBarH(float W, float H);
+float magazineStripH(float W);
+// Sticker / badge overlays: unrotated box (frame units) centred at (cx, cy).
+struct StickerBox { std::string id, kind, badgeType, text, assetId; float cx = 0, cy = 0, w = 0, h = 0, rotation = 0, opacity = 1, font = 0, icon = 0; };
+std::vector<StickerBox> stickerBoxes(const Json& doc, float W, float H, TextShaper& shaper);
 }  // namespace cc

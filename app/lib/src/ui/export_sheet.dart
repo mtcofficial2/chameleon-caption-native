@@ -16,7 +16,10 @@ class ExportOutcome {
 
 /// What the Export & Share sheet can ask the editor to do.
 class ExportActions {
-  const ExportActions({required this.single, required this.batch, this.cover, this.background});
+  const ExportActions({required this.single, required this.batch, this.cover, this.background, this.slides, this.slideCount = 0});
+  /// Carousel: exports every slide as numbered PNGs (slide_01.png, ...).
+  final Future<List<ExportOutcome>> Function(void Function(String) status)? slides;
+  final int slideCount;
   final Future<ExportOutcome> Function(bool mp4, ExportPreset preset) single;
   final Future<List<ExportOutcome>> Function(bool mp4, ExportPreset preset, List<String> ratios, void Function(String) status) batch;
   final Future<ExportOutcome> Function()? cover;
@@ -179,6 +182,19 @@ class _ExportSheetState extends State<_ExportSheet> {
                       ])
                     : Text('Export 9:16, 4:5 and 1:1 in one tap', style: Pro.caption),
               ),
+            if (widget.actions.slides != null)
+              ProSection(
+                label: 'Carousel',
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: FilledButton.icon(
+                    key: const ValueKey('export-all-slides'),
+                    onPressed: _busy ? null : () => _run(() => widget.actions.slides!((s) { if (mounted) setState(() => _status = s); })),
+                    icon: const Icon(Icons.collections_outlined, size: 18),
+                    label: Text('Export All Slides (${widget.actions.slideCount} PNGs)'),
+                  ),
+                ),
+              ),
             ProSection(label: 'Summary', child: Column(children: [
               _row('Aspect ratio', count > 1 ? normalizeBatch(_ratios).map(ratioLabel).join(' · ') : aspect),
               if (count == 1) _row('Dimensions', '$outW × $outH'),
@@ -269,7 +285,7 @@ class _ExportSheetState extends State<_ExportSheet> {
                           });
                         },
                   icon: const Icon(Icons.ios_share_rounded, size: 18),
-                  label: Text(_done.length > 1 ? 'Share all' : 'Share'),
+                  label: Text(_done.length > 1 ? (widget.actions.slides != null && _done.every((d) => d.summary.startsWith('Slide ')) ? 'Share All Slides' : 'Share all') : 'Share'),
                 ),
               ),
               if (widget.actions.cover != null) ...[

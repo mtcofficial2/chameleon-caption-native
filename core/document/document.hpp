@@ -50,6 +50,15 @@ constexpr size_t kMaxTags = 12, kMaxTagLength = 24, kMaxPostCaption = 2200;
 Json defaultMetaSettings();
 Json readMetaSettings(const Json& value);
 
+// Wave 2 Phase A: card styles, sticker/badge overlays, before/after compare (all optional, backwards-compatible).
+extern const char* const kCardStyles[6];
+extern const char* const kBadgeTypes[6];
+bool isCardStyle(const std::string& s);
+constexpr size_t kMaxOverlays = 24;
+Json readOverlays(const Json& value);
+Json defaultCompareSettings();
+Json readCompareSettings(const Json& value);
+
 Json createDocument(Kind kind, const std::string& today);
 int heightForAspect(const std::string& aspect, double width = 1080);
 

@@ -81,6 +81,49 @@ std::vector<LineBox> wrapText(TextShaper& s, const std::string& text, const std:
   return lines;
 }
 
+std::string cardStyle(const Json& doc) {
+  if (!doc.is_object() || doc.value("kind", std::string()) == "caption-card") return "newsroom";
+  const Json& src = doc.value("kind", std::string()) == "video" ? (doc.contains("video") ? doc["video"] : Json()) : cardSettings(doc);
+  std::string k = doc.value("kind", std::string()) == "video" ? "frame" : "style";
+  if (src.is_object() && src.contains(k) && src[k].is_string() && isCardStyle(src[k].get<std::string>())) return src[k].get<std::string>();
+  return "newsroom";
+}
+std::string chromeFrame(const std::string& style) { return style == "newsroom" ? "newsroom" : "minimal"; }
+float magazineBarH(float W, float H) { return std::round(std::max(H * 0.07f, W * 0.12f)); }
+float magazineStripH(float W) { return std::round(W * 0.085f); }
+
+static const char* badgeDefault(const std::string& t) {
+  return t == "swipe" ? "SWIPE" : t == "live" ? "LIVE" : t == "exclusive" ? "EXCLUSIVE" : t == "breaking" ? "BREAKING" : t == "verified" ? "VERIFIED" : "SOURCE";
+}
+std::vector<StickerBox> stickerBoxes(const Json& doc, float W, float H, TextShaper& sh) {
+  std::vector<StickerBox> out;
+  if (!doc.is_object() || !doc.contains("overlays") || !doc["overlays"].is_array()) return out;
+  for (auto& o : doc["overlays"]) {
+    StickerBox b;
+    b.id = o.value("id", std::string()); b.kind = o.value("kind", std::string());
+    float sc = o.value("scale", 1.f);
+    b.cx = o.value("x", 0.5f) * W; b.cy = o.value("y", 0.5f) * H; b.rotation = o.value("rotation", 0.f); b.opacity = o.value("opacity", 1.f);
+    if (b.kind == "image") {
+      b.assetId = o["assetId"].is_string() ? o["assetId"].get<std::string>() : std::string();
+      float aspect = std::max(0.1f, o.value("aspect", 1.f));
+      b.w = std::max(4.f, std::round(W * 0.3f * sc)); b.h = std::max(4.f, std::round(b.w / aspect));
+    } else {
+      b.badgeType = o["badgeType"].is_string() ? o["badgeType"].get<std::string>() : std::string("live");
+      std::string t = o.value("label", std::string());
+      if (t.find_first_not_of(" \t\r\n") == std::string::npos) t = badgeDefault(b.badgeType);
+      for (auto& ch : t) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+      b.text = t;
+      b.h = std::max(8.f, std::round(W * 0.06f * sc));
+      b.font = std::round(b.h * 0.42f);
+      b.icon = b.badgeType == "live" ? b.h * 0.42f : (b.badgeType == "verified" || b.badgeType == "swipe") ? b.h * 0.62f : 0.f;
+      float tw = sh.shape(t, "figtree", 800, b.font, 0.08f).width - 0.08f * b.font;
+      b.w = std::round(std::max(0.f, tw) + b.h * 0.9f + b.icon);
+    }
+    out.push_back(std::move(b));
+  }
+  return out;
+}
+
 static float num(const Json& j, const char* k, float fb) { return j.is_object() && j.contains(k) && j[k].is_number() ? j[k].get<float>() : fb; }
 
 Layout computeLayout(const Json& doc, TextShaper& shaper) {
@@ -125,6 +168,7 @@ Layout computeLayout(const Json& doc, TextShaper& shaper) {
   const float sizeK = fixed ? capScale : 1.f;
   float outsideH = 0;
   L.quote = quote;
+  const std::string style = cardStyle(doc);
   auto build = [&](float t) -> float {
   float y = 0;
   outsideH = 0;
@@ -132,6 +176,7 @@ Layout computeLayout(const Json& doc, TextShaper& shaper) {
   for (auto& b : doc["blocks"]) {
     std::string role = b["role"];
     if (role == "footer" && !showFooter) continue;
+    if (style == "magazine" && (role == "masthead" || role == "footer")) continue;  // drawn in the masthead bar / social strip
     BlockLayout bl;
     bl.id = b["id"]; bl.role = role; bl.align = b["align"]; bl.color = b["color"]; bl.fill = b["fill"];
     const Json& f = b["font"];
@@ -143,7 +188,7 @@ Layout computeLayout(const Json& doc, TextShaper& shaper) {
     float baseSize = f["size"].is_number() ? f["size"].get<float>()
         : role == "footer" ? std::clamp(std::round(cardWU * 0.018f), 15.f, 20.f)
         : role == "masthead" ? std::clamp(std::round(cardWU * 0.06f), 40.f, 68.f) : pubSize * 0.36f;
-    float pref = baseSize * scale, lo = std::min(mn, baseSize) * scale;
+    float pref = baseSize * scale * (role == "headline" && (style == "fullBleed" || style == "magazine") ? 1.12f : 1.f), lo = std::min(mn, baseSize) * scale;
     float size = role == "tagline" ? std::max(mn, baseSize) : std::round(lo + (pref - lo) * t);
     size *= (fixed ? capScale : 1.f);
     mn *= (fixed ? capScale : 1.f);
@@ -170,6 +215,7 @@ Layout computeLayout(const Json& doc, TextShaper& shaper) {
     float padTop = role == "masthead" ? 0.4f : role == "headline" ? 0.7f : role == "footer" ? 0.52f : 0.3f;
     float padBot = role == "headline" ? 0.58f : padTop;
     bl.padTop = std::round(size * padTop);
+    if (style == "pullQuote") { bl.align = "center"; if (role == "headline") bl.padTop += std::round(size * 1.1f); }
     bl.h = bl.padTop + bl.lineHeight * static_cast<float>(lines.size()) + std::round(size * padBot);
     float pillBlock = 0;
     if (pill && role == "headline") {  // rounded editorial pill anchored above the headline, aligned with it
@@ -251,6 +297,13 @@ Layout computeLayout(const Json& doc, TextShaper& shaper) {
       L.minCardY = top; L.maxCardY = std::max(top, bottom);
     }
   }
+  if (fixed && (style == "splitScreen" || style == "magazine")) {  // keep the card inside the style's editorial zone
+    float lo = style == "splitScreen" ? std::round(L.frameH * kSplitPanelTop) : magazineBarH(L.frameW, L.frameH) + std::round(L.frameW * 0.03f);
+    float hi = style == "magazine" ? L.frameH - magazineStripH(L.frameW) - std::round(L.frameW * 0.02f) - L.cardH : L.frameH - L.cardH;
+    hi = std::max(0.f, hi); lo = std::min(lo, hi);
+    L.minCardY = std::max(L.minCardY, lo); L.maxCardY = std::max(L.minCardY, std::min(L.maxCardY, hi));
+    L.cardY = std::clamp(L.cardY, L.minCardY, L.maxCardY);
+  }
   for (auto& b : L.blocks) { b.x = L.cardX; b.y += L.cardY; }
   float ty = L.cardY + L.cardH + 8;
   for (auto& b : outside) { b.x = L.cardX; b.y = ty; ty += b.h; L.blocks.push_back(std::move(b)); }
@@ -304,8 +357,7 @@ WatermarkBox watermarkBox(const Json& doc, float W, float H, TextShaper& sh) {
   const bool top = box.corner == "top-left" || box.corner == "top-right";
   float topY = margin, bottomY = H - margin - box.h;
   if (doc.contains("video") && doc["video"].is_object()) {  // stay clear of the brand / date header and the footer bug
-    const Json& v = doc["video"];
-    topY = static_cast<float>(headerBottom(W, H, v.value("frame", std::string("newsroom")))) + std::round(margin * 0.25f);
+    topY = static_cast<float>(headerBottom(W, H, cardStyle(doc))) + std::round(margin * 0.25f);
     bottomY = H - std::round(W * 0.11f) - box.h;
   }
   if (doc["canvas"].value("mode", std::string()) != "fixed") { topY = std::round(box.size * 0.6f); bottomY = H - box.h - std::round(box.size * 0.6f); }
@@ -334,10 +386,20 @@ Json layoutToJson(const Layout& l) {
   return j;
 }
 
+Json layoutToJsonFor(const Json& doc, const Layout& l, TextShaper& sh) {
+  Json j = layoutToJson(l);
+  j["style"] = cardStyle(doc);
+  Json st = Json::array();
+  for (auto& b : stickerBoxes(doc, l.frameW, l.frameH, sh))
+    st.push_back({{"id", b.id}, {"kind", b.kind}, {"cx", b.cx}, {"cy", b.cy}, {"width", b.w}, {"height", b.h}, {"rotation", b.rotation}});
+  j["stickers"] = st;
+  return j;
+}
+
 // Mirrors video/settings.ts chromeLayout() header geometry.
 double headerBottom(double width, double height, const std::string& frame) {
-  (void)height;
-  if (frame == "minimal") {
+  if (frame == "magazine") return magazineBarH(static_cast<float>(width), static_cast<float>(height)) + std::round(width * 0.012);
+  if (frame != "newsroom") {
     double margin = std::round(width * 0.046), chipH = std::round(width * 0.042);
     return margin + chipH + std::round(width * 0.012);
   }

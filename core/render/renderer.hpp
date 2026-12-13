@@ -35,6 +35,8 @@ class Renderer {
   std::mutex& mutex() { return m_; }
  private:
   void drawBackground(const Json& doc, Bitmap& out);
+  bool drawCompare(const Json& doc, Bitmap& out);
+  void drawStickers(Bitmap& out, const Json& doc, float scale);
   void drawOverlay(Bitmap& out, const Json& doc, const std::string& today, float scale, unsigned layers);
   std::shared_ptr<const Image> loadAsset(const std::string& id, int maxW, int maxH);
   BitmapPool pool_;
