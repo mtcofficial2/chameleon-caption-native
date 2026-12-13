@@ -75,4 +75,18 @@ class MediaService {
   }
 
   static Future<void> cancelExport() => _ch.invokeMethod('cancelExport');
+
+  /// v2.2.0: re-encodes an exported PNG as JPEG natively (Android Bitmap / libjpeg-turbo) and saves it to Pictures/Chameleon.
+  /// [args] come from jpegSaveArgs (path, name .jpg, quality, background). Returns the saved key (works with [share]).
+  static Future<String?> saveJpeg(Map<String, Object?> args) => _ch.invokeMethod<String>('saveJpeg', args);
+
+  /// v2.2.0: carousel slides -> one MP4 (SlideshowExporter.kt: MediaCodec + OpenGL ES, cut / crossfade / dip to black, optional music).
+  static Future<Map<String, dynamic>> exportSlideshow(Map<String, Object?> args) async {
+    _wire();
+    exportProgress.value = 0;
+    return ((await _ch.invokeMethod<Map>('exportSlideshow', args)) ?? const {}).cast<String, dynamic>();
+  }
+
+  /// v2.2.0: duration / size / poster frame of a video file already in app storage (a downloaded tweet video): the same map pickVideo returns.
+  static Future<Map<String, dynamic>?> probeVideo(String path) async => (await _ch.invokeMethod<Map>('probeVideo', {'path': path}))?.cast<String, dynamic>();
 }

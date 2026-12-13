@@ -24,7 +24,10 @@ export '../x_project_store.dart' show XTweetSnapshot;
 ///   tweet header + traffic bar PNG ("Keep Tweet header & traffic bar").
 /// - [XCardMode.tweetBox]: [quote] is the floating tweet card PNG (with its inline 1-4 photo grid).
 class XLinkResult {
-  const XLinkResult({required this.mode, this.quote, this.imagePath, this.title = '', this.credit = const {}, this.clearHeadline = false, this.post, this.tweet});
+  const XLinkResult({required this.mode, this.quote, this.imagePath, this.title = '', this.credit = const {}, this.clearHeadline = false, this.post, this.tweet, this.video});
+
+  /// v2.2.0 **Use Tweet Video**: the downloaded tweet video / GIF ({path, duration, width, height, poster}); the app opens a video project.
+  final Map<String, dynamic>? video;
   final XCardMode mode;
   final ({String path, int width, int height})? quote;
   final String? imagePath;
@@ -41,14 +44,24 @@ class XLinkResult {
 /// "Paste X link": fetch a public post, edit author / text, pick Dark or Light, and render a crisp 1200 px native quote card PNG,
 /// or (Blog style, when the post has photos) use the tweet photo as the main project photo. Pops with an [XLinkResult], or null.
 /// [allowPhotoCard] is false inside video / caption-card projects, which have no main photo to replace.
-Future<XLinkResult?> showXLinkSheet(BuildContext context, {required Future<String> Function() outPath, bool allowPhotoCard = true, String initialUrl = ''}) {
+Future<XLinkResult?> showXLinkSheet(BuildContext context, {required Future<String> Function() outPath, bool allowPhotoCard = true, String initialUrl = '', bool allowVideo = true}) {
   return Navigator.of(context).push<XLinkResult>(
-    MaterialPageRoute(fullscreenDialog: true, builder: (_) => XLinkScreen(outPath: outPath, allowPhotoCard: allowPhotoCard, initialUrl: initialUrl)),
+    MaterialPageRoute(fullscreenDialog: true, builder: (_) => XLinkScreen(outPath: outPath, allowPhotoCard: allowPhotoCard, initialUrl: initialUrl, allowVideo: allowVideo)),
   );
 }
 
 class XLinkScreen extends StatefulWidget {
-  const XLinkScreen({super.key, required this.outPath, this.pickPhoto, this.fetchPost, this.allowPhotoCard = true, this.initialUrl = '', this.downloadPhoto, this.photoOutPath, this.initial, this.focusText = false, this.loadAvatar});
+  const XLinkScreen({super.key, required this.outPath, this.pickPhoto, this.fetchPost, this.allowPhotoCard = true, this.initialUrl = '', this.downloadPhoto, this.photoOutPath, this.initial, this.focusText = false, this.loadAvatar, this.allowVideo = true, this.downloadVideo, this.probeVideo, this.videoOutPath, this.loadQuotedMedia});
+
+  /// v2.2.0: offer **Use Tweet Video** for posts with a video / GIF (opens a new video project). Off inside an open project.
+  final bool allowVideo;
+
+  /// Test seams (v2.2.0): download an MP4 to a path, probe it ({path, duration, width, height, poster}), where it is saved, and the
+  /// quoted post's photo loader.
+  final Future<String?> Function(String url, String outPath)? downloadVideo;
+  final Future<Map<String, dynamic>?> Function(String path)? probeVideo;
+  final Future<String> Function()? videoOutPath;
+  final Future<ui.Image?> Function(String url)? loadQuotedMedia;
   final Future<String> Function() outPath;
 
   /// Blog style ("Photo Card") needs a project whose main photo can be replaced; false = Tweet Box Overlay only.
@@ -95,6 +108,42 @@ class _XLinkScreenState extends State<XLinkScreen> {
   XCardMode? _modeChoice;
   final _textFocus = FocusNode();
   bool get _edit => widget.initial != null;
+
+  /// v2.2.0 quote-tweet: the quoted post, its editable text, the Show quoted post toggle and its decoded avatar / photo.
+  XQuotedPost? _quoted;
+  final _quotedText = TextEditingController();
+  bool _showQuoted = true;
+  ui.Image? _qAvatar, _qMedia;
+  int _qNonce = 0;
+
+  void _setQuoted(XQuotedPost? q, {bool show = true}) {
+    _quoted = q;
+    _showQuoted = show;
+    _quotedText.text = q?.text ?? '';
+    final nonce = ++_qNonce;
+    final oldA = _qAvatar, oldM = _qMedia;
+    _qAvatar = null;
+    _qMedia = null;
+    oldA?.dispose();
+    oldM?.dispose();
+    if (q == null) return;
+    () async {
+      final a = await (widget.loadAvatar ?? fetchAvatar)(q.avatarUrl).catchError((Object _) => null);
+      final mu = q.mediaUrl;
+      final m = mu == null ? null : await (widget.loadQuotedMedia ?? (u) async => (await fetchTweetMediaImages([u])).firstOrNull)(mu).catchError((Object _) => null);
+      if (!mounted || nonce != _qNonce) {
+        a?.dispose();
+        m?.dispose();
+        return;
+      }
+      setState(() {
+        _qAvatar = a;
+        _qMedia = m;
+      });
+    }();
+  }
+
+  XQuotedPost? get _quotedEdited => _quoted?.copyWith(text: _quotedText.text);
 
   /// v2.1.8: saved X edit settings. [_touched] = the user changed something here before the saved prefs finished loading.
   XEditPrefs _prefs = XEditPrefsStore.cached ?? XEditPrefs.defaults;
@@ -176,6 +225,7 @@ class _XLinkScreenState extends State<XLinkScreen> {
       final v = f.read(p);
       _counts[f]!.text = v == null ? '' : '$v';
     }
+    _setQuoted(t.quoted, show: t.showQuoted);
     _touched = true;
     _reloadMedia();
     (widget.loadAvatar ?? fetchAvatar)(p.avatarUrl).then((a) {
@@ -242,6 +292,7 @@ class _XLinkScreenState extends State<XLinkScreen> {
           final v = f.read(p);
           _counts[f]!.text = v == null ? '' : '$v';
         }
+        _setQuoted(p.quoted);
       });
     } on Object catch (e) {
       if (mounted) setState(() => _error = '$e');
@@ -309,7 +360,9 @@ class _XLinkScreenState extends State<XLinkScreen> {
     return XPost(id: p.id, name: _name.text.trim().isEmpty ? p.name : _name.text.trim(), handle: _handle.text.trim().replaceAll('@', ''), text: _text.text, avatarUrl: p.avatarUrl, verified: p.verified, createdAt: p.createdAt,
         views: _countOf(XCountField.views), retweets: _countOf(XCountField.reposts), likes: _countOf(XCountField.likes), replies: _countOf(XCountField.replies),
         bookmarks: _countOf(XCountField.bookmarks), quotes: _countOf(XCountField.quotes), shares: _countOf(XCountField.shares),
-        mediaUrls: [for (final m in _media) if (_isUrl(m)) m], localMediaPaths: [for (final m in _media) if (!_isUrl(m)) m]);
+        mediaUrls: [for (final m in _media) if (_isUrl(m)) m], localMediaPaths: [for (final m in _media) if (!_isUrl(m)) m],
+        videoUrl: p.videoUrl, videoThumbUrl: p.videoThumbUrl, isGif: p.isGif, videoDurationMs: p.videoDurationMs,
+        quoted: _showQuoted ? _quotedEdited : null);
   }
 
   static bool _isUrl(String s) => RegExp(r'^https?://', caseSensitive: false).hasMatch(s);
@@ -322,7 +375,10 @@ class _XLinkScreenState extends State<XLinkScreen> {
     for (final i in _mediaImages) {
       i.dispose();
     }
-    for (final c in [_url, _name, _handle, _text, ..._counts.values]) {
+    _qNonce++;
+    _qAvatar?.dispose();
+    _qMedia?.dispose();
+    for (final c in [_url, _name, _handle, _text, _quotedText, ..._counts.values]) {
       c.dispose();
     }
     _textFocus.dispose();
@@ -333,8 +389,9 @@ class _XLinkScreenState extends State<XLinkScreen> {
   /// and optionally renders the tweet header + traffic bar (no photo grid, so the photo is never duplicated).
   Future<XLinkResult?> _buildPhotoCard(XPost p) async {
     final out = await (widget.photoOutPath ?? postImageOutPath)();
-    final src = _media.isEmpty ? null : _media[_mainIdx.clamp(0, _media.length - 1)];
     final init = widget.initial;
+    // A tweet-video project has a clip, not a main photo: never download / replace a photo for it.
+    final src = _media.isEmpty || init?.localVideoPath != null ? null : _media[_mainIdx.clamp(0, _media.length - 1)];
     // Edit Tweet: the project already has this exact main photo, so keep it (never re-download or replace the user's photo edits).
     final reuse = src != null && init != null && init.mainSource == src && init.imagePath != null && File(init.imagePath!).existsSync();
     String? saved;
@@ -347,7 +404,7 @@ class _XLinkScreenState extends State<XLinkScreen> {
     }
     ({String path, int width, int height})? quote;
     if (_keepBar) {
-      quote = await renderTweetBarPng(p, outPath: '$out.png', dark: _dark, style: _style, avatar: _avatar);
+      quote = await renderTweetBarPng(p, outPath: '$out.png', dark: _dark, style: _style, avatar: _avatar, quotedAvatar: _qAvatar, quotedMedia: _qMedia);
     }
     return XLinkResult(
       mode: XCardMode.photoCard,
@@ -361,7 +418,7 @@ class _XLinkScreenState extends State<XLinkScreen> {
     );
   }
 
-  XTweetSnapshot _snapshot(XPost p, XCardMode mode, {String? mainSource, String? imagePath}) => XTweetSnapshot.fromPost(
+  XTweetSnapshot _snapshot(XPost p, XCardMode mode, {String? mainSource, String? imagePath, String? localVideoPath}) => XTweetSnapshot.fromPost(
         p,
         url: _url.text.trim(),
         media: _media,
@@ -373,6 +430,115 @@ class _XLinkScreenState extends State<XLinkScreen> {
         mode: mode,
         keepBar: _keepBar,
         headlineIsTweet: mode == XCardMode.photoCard && !_keepBar,
+        localVideoPath: localVideoPath ?? widget.initial?.localVideoPath,
+        quoted: _quotedEdited,
+        showQuoted: _showQuoted,
+      );
+
+  /// v2.2.0 **Use Tweet Video**: downloads the tweet's MP4 (highest bitrate) into app storage, reads its duration / poster natively and
+  /// pops a result that opens a real video project (tweet text headline, "Source: X (@handle)" credit, optional tweet header + traffic bar).
+  Future<void> _useVideo() async {
+    final p = _edited;
+    final url = p?.videoUrl;
+    if (p == null || url == null) return;
+    if (_touched || _prefsLoaded) _savePrefs();
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final out = await (widget.videoOutPath ?? tweetVideoOutPath)();
+      final path = await (widget.downloadVideo ?? (u, o) => downloadXVideo(u, o))(url, out);
+      if (path == null) {
+        if (mounted) setState(() => _error = 'Could not download the tweet video. Check your connection and try again, or use the Photo Card / Tweet Box with its thumbnail.');
+        return;
+      }
+      final info = await (widget.probeVideo ?? MediaService.probeVideo)(path);
+      if (info == null || info['poster'] is! String) {
+        if (mounted) setState(() => _error = 'That video could not be opened on this phone.');
+        return;
+      }
+      ({String path, int width, int height})? quote;
+      if (_keepBar) quote = await renderTweetBarPng(p, outPath: '$out.bar.png', dark: _dark, style: _style, avatar: _avatar, quotedAvatar: _qAvatar, quotedMedia: _qMedia);
+      if (!mounted) return;
+      Navigator.pop(
+        context,
+        XLinkResult(
+          mode: XCardMode.photoCard,
+          video: {...info, 'path': path},
+          quote: quote,
+          title: quote != null ? '' : stripTrailingTcoLinks(p.text),
+          credit: xCreditJson(p, url: _url.text.trim().isEmpty ? null : _url.text.trim()),
+          clearHeadline: quote != null,
+          post: p,
+          tweet: _snapshot(p, XCardMode.photoCard, localVideoPath: path),
+        ),
+      );
+    } on Object catch (e) {
+      if (mounted) setState(() => _error = 'Could not use the tweet video: $e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  /// v2.2.0: "Show quoted post" + editable quoted text (with the same Highlight markers).
+  List<Widget> _quotedBlock() {
+    final q = _quoted;
+    if (q == null) return const [];
+    return [
+      SwitchListTile(
+        key: const ValueKey('x-show-quoted'),
+        contentPadding: EdgeInsets.zero,
+        title: const Text('Show quoted post', style: Pro.body),
+        subtitle: Text('Quoting @${q.handle}: drawn as a nested card under the tweet.', style: Pro.caption),
+        value: _showQuoted,
+        onChanged: (v) => setState(() => _showQuoted = v),
+      ),
+      if (_showQuoted)
+        TextField(
+          key: const ValueKey('x-quoted-text'),
+          controller: _quotedText,
+          minLines: 2,
+          maxLines: 6,
+          decoration: const InputDecoration(labelText: 'Quoted post text (==word== highlights)', alignLabelWithHint: true),
+          onChanged: (_) => setState(() {}),
+        ),
+      const SizedBox(height: 12),
+    ];
+  }
+
+  Widget _videoBlock(XPost p) => Container(
+        key: const ValueKey('x-video-block'),
+        padding: const EdgeInsets.all(12),
+        margin: const EdgeInsets.only(bottom: 12),
+        decoration: BoxDecoration(color: Pro.control, borderRadius: Pro.r12),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Row(children: [
+            Icon(p.isGif ? Icons.gif_box_outlined : Icons.movie_outlined, size: 20),
+            const SizedBox(width: 8),
+            Expanded(child: Text(p.isGif ? 'This post has a GIF' : 'This post has a video', style: Pro.bodyStrong)),
+          ]),
+          const SizedBox(height: 6),
+          const Text('Use Tweet Video opens a video project with the clip (best quality MP4), the tweet as the headline and the Source credit. Turn on Keep Tweet header & traffic bar to overlay the tweet. Or keep going below for a Photo Card / Tweet Box with the thumbnail.', style: Pro.caption),
+          const SizedBox(height: 8),
+          FilledButton.icon(
+            key: const ValueKey('x-use-video'),
+            onPressed: _busy ? null : _useVideo,
+            icon: const Icon(Icons.video_library_outlined, size: 18),
+            label: const Text('Use Tweet Video'),
+          ),
+          Row(children: [
+            const Expanded(child: Text('Keep Tweet header & traffic bar', style: Pro.body)),
+            Switch(
+              key: const ValueKey('x-video-keep-bar'),
+              value: _keepBar,
+              onChanged: (v) => setState(() {
+                _keepBar = v;
+                _savePrefs();
+              }),
+            ),
+          ]),
+        ]),
       );
 
   /// The Highlight button: smart `==...==` toggle on the selection / word under the cursor (see [toggleHighlight]).
@@ -395,7 +561,7 @@ class _XLinkScreenState extends State<XLinkScreen> {
         return;
       }
       await _mediaLoad;
-      final r = await XQuoteCardPainter(p, dark: _dark, avatar: _avatar, style: _style, media: _mediaImages).toPng();
+      final r = await XQuoteCardPainter(p, dark: _dark, avatar: _avatar, style: _style, media: _mediaImages, quotedAvatar: _qAvatar, quotedMedia: _qMedia).toPng();
       final path = await widget.outPath();
       await File(path).writeAsBytes(r.png, flush: true);
       if (mounted) {
@@ -534,6 +700,7 @@ class _XLinkScreenState extends State<XLinkScreen> {
         if (_error != null) Padding(padding: const EdgeInsets.only(top: 10), child: Text(_error!, key: const ValueKey('x-error'), style: Pro.caption.copyWith(color: const Color(0xFFFF6B6B)))),
         if (p != null) ...[
           const SizedBox(height: 20),
+          if (p.hasVideo && widget.allowVideo && !_edit) _videoBlock(p),
           if (widget.allowPhotoCard && (_media.isNotEmpty || _edit)) ...[
             SegmentedButton<XCardMode>(
               key: const ValueKey('x-mode'),
@@ -600,7 +767,7 @@ class _XLinkScreenState extends State<XLinkScreen> {
             ClipRRect(
               borderRadius: Pro.r12,
               child: LayoutBuilder(builder: (context, c) {
-                final painter = XQuoteCardPainter(p, dark: _dark, avatar: _avatar, width: 1200, style: _mode == XCardMode.photoCard ? _style.copyWith(showMedia: false) : _style, media: _mode == XCardMode.photoCard ? const [] : _mediaImages);
+                final painter = XQuoteCardPainter(p, dark: _dark, avatar: _avatar, width: 1200, style: _mode == XCardMode.photoCard ? _style.copyWith(showMedia: false) : _style, media: _mode == XCardMode.photoCard ? const [] : _mediaImages, quotedAvatar: _qAvatar, quotedMedia: _qMedia);
                 final k = c.maxWidth / 1200;
                 return SizedBox(width: c.maxWidth, height: painter.height * k, child: CustomPaint(painter: _ScaledCard(painter, k)));
               }),
@@ -611,6 +778,7 @@ class _XLinkScreenState extends State<XLinkScreen> {
           TextField(controller: _handle, decoration: const InputDecoration(labelText: 'Handle', prefixText: '@'), onChanged: (_) => setState(() {})),
           const SizedBox(height: 10),
           if (!_edit) ..._postTextBlock(),
+          ..._quotedBlock(),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             title: const Text('Verified checkmark', style: Pro.body),

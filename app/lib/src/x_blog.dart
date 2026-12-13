@@ -1,6 +1,8 @@
 import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:path_provider/path_provider.dart';
+
 import 'post_importer.dart';
 import 'x_quote.dart';
 
@@ -23,8 +25,9 @@ Map<String, Object> xCreditJson(XPost p, {String prefix = 'Source', bool show = 
 }
 
 /// Renders just the tweet header + author + text + traffic bar (no photo grid, so the photo is never duplicated) to [outPath].
-Future<({String path, int width, int height})> renderTweetBarPng(XPost post, {required String outPath, bool dark = true, TweetStyle style = const TweetStyle(), ui.Image? avatar}) async {
-  final r = await XQuoteCardPainter(post, dark: dark, avatar: avatar, style: style.copyWith(showMedia: false), media: const []).toPng();
+Future<({String path, int width, int height})> renderTweetBarPng(XPost post, {required String outPath, bool dark = true, TweetStyle style = const TweetStyle(), ui.Image? avatar, ui.Image? quotedAvatar, ui.Image? quotedMedia}) async {
+  // showMedia off hides the tweet's own photos (they are the main photo / clip); a quoted post keeps its avatar but not its photo.
+  final r = await XQuoteCardPainter(post, dark: dark, avatar: avatar, style: style.copyWith(showMedia: false), media: const [], quotedAvatar: quotedAvatar, quotedMedia: quotedMedia).toPng();
   await File(outPath).writeAsBytes(r.png, flush: true);
   return (path: outPath, width: r.width, height: r.height);
 }
@@ -40,4 +43,10 @@ Future<String?> persistLocalPhoto(String src, String outPath) async {
   } on Object {
     return null;
   }
+}
+
+/// v2.2.0: where a downloaded tweet video / GIF is kept (app documents/x_videos, survives the cache being cleared).
+Future<String> tweetVideoOutPath() async {
+  final dir = Directory('${(await getApplicationDocumentsDirectory()).path}/x_videos')..createSync(recursive: true);
+  return '${dir.path}/xvid_${DateTime.now().millisecondsSinceEpoch}.mp4';
 }

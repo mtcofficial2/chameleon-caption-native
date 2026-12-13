@@ -162,7 +162,9 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _fromX() async {
     final r = await showXLinkSheet(context, outPath: () async => '${await postImageOutPath()}.png');
     if (r == null || !mounted) return;
-    if (r.mode == XCardMode.photoCard) {
+    if (r.video != null) {
+      state.startFromTweetVideo(r);
+    } else if (r.mode == XCardMode.photoCard) {
       state.startFromPostImport(title: r.title, credit: r.credit, imagePath: r.imagePath, quote: r.quote, clearHeadline: r.clearHeadline, tweet: r.tweet);
     } else {
       state.startFromPostImport(title: '', credit: r.credit, quote: r.quote, clearHeadline: true, tweet: r.tweet);

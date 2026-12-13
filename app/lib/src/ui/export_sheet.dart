@@ -5,6 +5,7 @@ import '../engine/engine.dart';
 import '../media.dart';
 import '../phase2.dart';
 import '../wave2c.dart';
+import '../wave3a.dart';
 import 'wave2c_widgets.dart';
 import 'pro_widgets.dart';
 import 'theme.dart';
@@ -18,7 +19,16 @@ class ExportOutcome {
 
 /// What the Export & Share sheet can ask the editor to do.
 class ExportActions {
-  const ExportActions({required this.single, required this.batch, this.cover, this.background, this.slides, this.slideCount = 0, this.clipMissing, this.relink, this.reel, this.pickMusic});
+  const ExportActions({required this.single, required this.batch, this.cover, this.background, this.slides, this.slideCount = 0, this.clipMissing, this.relink, this.reel, this.pickMusic, this.still, this.slidesVideo, this.projectMusic});
+
+  /// v2.2.0: still image format for PNG exports (Photo / Text Card / carousel slides). null = PNG only (video projects).
+  final ValueNotifier<StillFormat>? still;
+
+  /// v2.2.0: carousel -> one MP4 slideshow (seconds per slide, transition, preset, music path or null, status line).
+  final Future<ExportOutcome> Function(SlideshowSettings settings, ExportPreset preset, String? audio, void Function(String) status)? slidesVideo;
+
+  /// v2.2.0: the project's own background music track (used by the carousel video unless the user picks another).
+  final String? projectMusic;
   /// v2.1.2: true when the video project's clip file is gone from this phone (needs a re-link before export).
   final bool Function()? clipMissing;
   /// v2.1.2: opens the video picker, replaces the clip and clears stale segments. Returns true on success.
@@ -64,6 +74,89 @@ class _ExportSheetState extends State<_ExportSheet> {
   }
   bool _busy = false;
   bool _batch = false;
+  SlideshowSettings _show = const SlideshowSettings();
+  bool _useProjectMusic = true;
+  String? get _slideMusic => _musicPath ?? (_useProjectMusic ? widget.actions.projectMusic : null);
+
+  Widget _stillFormatSection(ValueNotifier<StillFormat> still) => ValueListenableBuilder<StillFormat>(
+        valueListenable: still,
+        builder: (_, f, __) => ProSection(
+          key: const ValueKey('still-format-section'),
+          label: 'Image format',
+          trailing: Text(f.label, key: const ValueKey('still-format-summary'), style: Pro.mono.copyWith(fontSize: 11)),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            SegmentedButton<bool>(
+              showSelectedIcon: false,
+              segments: const [
+                ButtonSegment(value: false, label: Text('PNG (Lossless)', key: ValueKey('still-png'))),
+                ButtonSegment(value: true, label: Text('JPEG (Compact)', key: ValueKey('still-jpeg'))),
+              ],
+              selected: {f.jpeg},
+              onSelectionChanged: _busy ? null : (v) => still.value = v.first ? StillFormat.jpeg(f.quality) : const StillFormat.png(),
+            ),
+            if (f.jpeg) ...[
+              const SizedBox(height: 8),
+              Wrap(spacing: 8, children: [
+                for (final q in JpegQuality.values)
+                  ChoiceChip(key: ValueKey('jpeg-q-${q.name}'), label: Text(q.label), selected: f.quality == q, onSelected: _busy ? null : (_) => still.value = StillFormat.jpeg(q)),
+              ]),
+              const SizedBox(height: 6),
+              const Text('Smaller .jpg files for WhatsApp and slow connections (no transparency). PNG stays lossless.', style: Pro.caption),
+            ],
+          ]),
+        ),
+      );
+
+  Widget _carouselVideoControls() {
+    final pm = widget.actions.projectMusic;
+    return Column(key: const ValueKey('carousel-video-controls'), crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      const SizedBox(height: 10),
+      const Text('Seconds per slide', style: Pro.caption),
+      const SizedBox(height: 6),
+      Wrap(spacing: 8, children: [
+        for (final n in SlideshowSettings.secondChoices)
+          ChoiceChip(key: ValueKey('slide-secs-$n'), label: Text('${n}s'), selected: _show.secondsPerSlide == n, onSelected: _busy ? null : (_) => setState(() => _show = _show.copyWith(secondsPerSlide: n))),
+      ]),
+      const SizedBox(height: 8),
+      const Text('Transition', style: Pro.caption),
+      const SizedBox(height: 6),
+      Wrap(spacing: 8, children: [
+        for (final t in SlideshowTransition.values)
+          ChoiceChip(key: ValueKey('slide-tr-${t.id}'), label: Text(t.label), selected: _show.transition == t, onSelected: _busy ? null : (_) => setState(() => _show = _show.copyWith(transition: t))),
+      ]),
+      const SizedBox(height: 6),
+      Row(children: [
+        const Icon(Icons.music_note_outlined, size: 18),
+        const SizedBox(width: 8),
+        Expanded(child: Text(_slideMusic == null ? 'No background music' : 'Music: ${_slideMusic!.split('/').last} (fades in & out)', key: const ValueKey('carousel-music-label'), style: Pro.caption, overflow: TextOverflow.ellipsis)),
+        if (widget.actions.pickMusic != null || pm != null)
+          TextButton(
+            key: const ValueKey('carousel-music'),
+            onPressed: _busy
+                ? null
+                : () async {
+                    if (_slideMusic != null) {
+                      setState(() {
+                        _musicPath = null;
+                        _useProjectMusic = false;
+                      });
+                      return;
+                    }
+                    final p = await widget.actions.pickMusic?.call();
+                    if (mounted) setState(() => _musicPath = p);
+                  },
+            child: Text(_slideMusic == null ? 'Add music' : 'Remove'),
+          ),
+      ]),
+      const SizedBox(height: 6),
+      FilledButton.icon(
+        key: const ValueKey('export-carousel-video'),
+        onPressed: _busy ? null : () => _run(() async => [await widget.actions.slidesVideo!(_show, _chosen, _slideMusic, (s) { if (mounted) setState(() => _status = s); })]),
+        icon: const Icon(Icons.slideshow_outlined, size: 18),
+        label: Text('Export Carousel as Video (MP4) · ${_show.durationSec(widget.actions.slideCount).round()}s'),
+      ),
+    ]);
+  }
   final Set<String> _ratios = {'9/16', '4/5', '1/1'};
   List<ExportOutcome> _done = const [];
   String? _error, _status;
@@ -84,10 +177,16 @@ class _ExportSheetState extends State<_ExportSheet> {
   void initState() {
     super.initState();
     _chosen = _preset;
+    widget.actions.still?.addListener(_onStill);
+  }
+
+  void _onStill() {
+    if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
+    widget.actions.still?.removeListener(_onStill);
     _caption.dispose();
     super.dispose();
   }
@@ -243,18 +342,22 @@ class _ExportSheetState extends State<_ExportSheet> {
                       ])
                     : Text('Export 9:16, 4:5 and 1:1 in one tap', style: Pro.caption),
               ),
+            if (widget.actions.still != null && (!_mp4 || widget.actions.slides != null)) _stillFormatSection(widget.actions.still!),
             if (widget.actions.slides != null)
               ProSection(
                 label: 'Carousel',
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: FilledButton.icon(
-                    key: const ValueKey('export-all-slides'),
-                    onPressed: _busy ? null : () => _run(() => widget.actions.slides!((s) { if (mounted) setState(() => _status = s); })),
-                    icon: const Icon(Icons.collections_outlined, size: 18),
-                    label: Text('Export All Slides (${widget.actions.slideCount} PNGs)'),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: FilledButton.icon(
+                      key: const ValueKey('export-all-slides'),
+                      onPressed: _busy ? null : () => _run(() => widget.actions.slides!((s) { if (mounted) setState(() => _status = s); })),
+                      icon: const Icon(Icons.collections_outlined, size: 18),
+                      label: Text('Export All Slides (${widget.actions.slideCount} ${widget.actions.still?.value.jpeg == true ? 'JPEGs' : 'PNGs'})'),
+                    ),
                   ),
-                ),
+                  if (widget.actions.slidesVideo != null) _carouselVideoControls(),
+                ]),
               ),
             ProSection(label: 'Summary', child: Column(children: [
               _row('Aspect ratio', count > 1 ? normalizeBatch(_ratios).map(ratioLabel).join(' · ') : aspect),

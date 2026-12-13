@@ -38,6 +38,8 @@ import '../wave2b.dart';
 import 'theme.dart';
 import 'post_import_sheet.dart' show postImageOutPath;
 import 'x_link_sheet.dart';
+import '../wave3a.dart';
+import 'wave3a_widgets.dart';
 
 /// Pixel size the live editor preview is rendered at: the stage's on-screen size x devicePixelRatio (1 canvas pixel per device pixel), but never below
 /// 1080 px wide (supersampled, so captions and photos stay razor-sharp even on low-DPI screens) and never above 1440 x 2560 so editing stays fast.
@@ -593,6 +595,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
           itemBuilder: (_) => [
             if (_hasTweet(ss)) const PopupMenuItem(key: ValueKey('menu-edit-tweet'), value: 'edit-tweet', child: Text('Edit Tweet')),
             const PopupMenuItem(value: 'templates', child: Text('Templates')),
+            if (ss.document['kind'] == 'photo-graphic') const PopupMenuItem(key: ValueKey('menu-collage'), value: 'collage', child: Text('Photo collage (2-4 photos)')),
             if (ss.document['kind'] != 'video') const PopupMenuItem(key: ValueKey('menu-switch-video'), value: 'switch-video', child: Text('Switch to video (keep design)')),
             if (ss.document['kind'] != 'photo-graphic') const PopupMenuItem(key: ValueKey('menu-switch-photo'), value: 'switch-photo', child: Text('Switch to photo (keep design)')),
             const PopupMenuItem(value: 'post-caption', child: Text('Post caption & hashtags')),
@@ -684,6 +687,8 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     switch (v) {
       case 'edit-tweet':
         await _editTweet(ss);
+      case 'collage':
+        await _openCollage(ss);
       case 'switch-video':
         await _switchMedia(ss, DesignKind.video);
       case 'switch-photo':
@@ -759,6 +764,9 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
         slideCount: widget.state.carouselFor(ss.document['id'] as String)?.slides.length ?? 0,
         clipMissing: kind == DesignKind.video ? () => _clipMissing(ss) : null,
         relink: kind == DesignKind.video ? _relinkVideo : null,
+        still: kind == DesignKind.video ? null : _still,
+        slidesVideo: widget.state.carouselFor(ss.document['id'] as String) == null ? null : _exportSlidesVideo,
+        projectMusic: (ss.document['video'] as Map?)?['bgAudioPath'] as String?,
       ));
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -1099,6 +1107,104 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
   }
 
   /// Carousel: every slide as a numbered high-res PNG (slide_01.png, slide_02.png...).
+  /// v2.2.0: the still format chosen in Export & Share (PNG lossless by default, or JPEG at a quality preset).
+  final _still = ValueNotifier<StillFormat>(const StillFormat.png());
+
+  /// Saves the C++-rendered PNG at [path] in the chosen still format; returns (saved key, saved file name).
+  Future<(String?, String)> _saveStill(String path, String name) async {
+    final f = _still.value;
+    if (!f.jpeg) return (await MediaService.savePng(path, name), name);
+    final args = jpegSaveArgs(path, name, f.quality);
+    return (await MediaService.saveJpeg(args), args['name'] as String);
+  }
+
+  /// v2.2.0 **Export Carousel as Video**: every slide rendered by the C++ core at full quality, then SlideshowExporter.kt encodes them
+  /// into one MP4 (seconds per slide, cut / crossfade / dip to black, optional music with fades) via MediaCodec + OpenGL ES.
+  Future<ExportOutcome> _exportSlidesVideo(SlideshowSettings settings, ExportPreset preset, String? audio, void Function(String) status) async {
+    final ss = s;
+    if (ss == null) throw StateError('No project open');
+    widget.state.syncCarouselLook();
+    final c = widget.state.carouselFor(ss.document['id'] as String);
+    if (c == null) throw StateError('This project is not a carousel');
+    final e = widget.state.engine;
+    final stamp = DateTime.now().millisecondsSinceEpoch;
+    final dir = await getTemporaryDirectory();
+    final paths = <String>[];
+    for (final (i, id) in c.slides.indexed) {
+      status('Rendering slide ${i + 1} of ${c.slides.length}');
+      final json = e.loadDesign(id);
+      if (json == null) continue;
+      final slide = e.openDocument(json);
+      try {
+        final doc = slide.document;
+        final bg = doc['canvas']['background'] as Map;
+        if (bg['assetId'] is String) {
+          final p = e.getPref('asset:${bg['assetId']}');
+          if (p is String) slide.setAsset(bg['assetId'] as String, p);
+        }
+        final q = QuoteEdit.quoteId(doc);
+        if (q != null) {
+          final p = e.getPref('asset:$q');
+          if (p is String) slide.setAsset(q, p);
+        }
+        restoreWave2Assets(e, slide, doc);
+        final path = '${dir.path}/slideshow_${stamp}_${i + 1}.png';
+        final err = await slide.exportPng(path);
+        if (err != null) throw StateError(err);
+        paths.add(path);
+      } finally {
+        slide.dispose();
+      }
+    }
+    if (paths.isEmpty) throw StateError('No slides to export');
+    status('Encoding ${paths.length} slides · ${settings.summary}');
+    final layout = ss.layout();
+    final fw = (layout['frame']['width'] as num).toDouble(), fh = (layout['frame']['height'] as num).toDouble();
+    final plan = presetPlan(preset, fw, fh, settings.durationSec(paths.length));
+    final r = await MediaService.exportSlideshow(slideshowArgs(
+      slides: paths,
+      settings: settings,
+      width: plan.width,
+      height: plan.height,
+      bitrate: plan.videoBps,
+      audio: audio,
+      name: '${safeBaseName('${ss.document['name']}')}_${stamp}_carousel',
+    ));
+    for (final p in paths) {
+      try {
+        File(p).deleteSync();
+      } on Object {
+        // temp file
+      }
+    }
+    final saved = r['saved'] as String?;
+    return ExportOutcome(saved, 'Saved ${paths.length}-slide carousel video (${settings.summary}) to ${saved ?? ''}');
+  }
+
+  /// v2.2.0 **Photo collage**: 2-4 photos in a grid composed at 4K into this photo project's background (works with every template,
+  /// headline, the 8s Zoom In & Out video and lossless PNG export). The collage is remembered so it can be re-edited.
+  Future<void> _openCollage(EditorSession ss) async {
+    final id = '${ss.document['id']}';
+    final prev = widget.state.engine.getPref('collage:$id');
+    final layout = ss.layout();
+    final fw = (layout['frame']['width'] as num).toDouble(), fh = (layout['frame']['height'] as num).toDouble();
+    final spec = await showCollageSheet(context, initial: CollageSpec.fromJson(prev is String ? jsonDecode(prev) : prev), aspect: Size(fw, fh));
+    if (spec == null || !mounted || !identical(s, ss)) return;
+    setState(() => _busy = true);
+    try {
+      final out = '${await postImageOutPath()}.collage.png';
+      final r = await composeCollage(spec, out, size: collageOutputSize(fw, fh));
+      if (!mounted || !identical(s, ss)) return;
+      widget.state.engine.setPref('collage:$id', jsonEncode(spec.toJson()));
+      await _pickMedia(preset: {'path': r.path, 'contentType': 'image/png'});
+      _flash('Collage applied · ${r.width} × ${r.height}');
+    } on Object catch (e) {
+      _flash('Could not build the collage: $e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<List<ExportOutcome>> _exportSlides(void Function(String) status) async {
     final ss = s;
     if (ss == null) return const [];
@@ -1131,8 +1237,8 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
         final path = '${dir.path}/$name';
         final err = await slide.exportPng(path);
         if (err != null) throw StateError(err);
-        final saved = await MediaService.savePng(path, name);
-        out.add(ExportOutcome(saved, 'Slide ${i + 1}: saved ${slideFileName(i)}'));
+        final (saved, savedName) = await _saveStill(path, name);
+        out.add(ExportOutcome(saved, 'Slide ${i + 1}: saved ${_still.value.fileName(slideFileName(i))}${savedName.endsWith('.jpg') ? ' (${_still.value.label})' : ''}'));
       } finally {
         slide.dispose();
       }
@@ -1784,8 +1890,8 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     final err = await ss.exportPng(path);
     debugPrint('[chameleon] CC_EXPORT png in ${sw.elapsedMilliseconds} ms err=$err');
     if (err != null) throw StateError(err);
-    final saved = await MediaService.savePng(path, name);
-    return ExportOutcome(saved, 'Saved PNG to ${saved ?? path}');
+    final (saved, _) = await _saveStill(path, name);
+    return ExportOutcome(saved, 'Saved ${_still.value.jpeg ? _still.value.label : 'PNG'} to ${saved ?? path}');
   }
 }
 

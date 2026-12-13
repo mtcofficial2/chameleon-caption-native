@@ -26,6 +26,11 @@ class XPost {
     this.shares,
     this.mediaUrls = const [],
     this.localMediaPaths = const [],
+    this.videoUrl,
+    this.videoThumbUrl,
+    this.isGif = false,
+    this.videoDurationMs,
+    this.quoted,
   });
   final String id;
   String name, handle, text;
@@ -45,6 +50,224 @@ class XPost {
   bool get hasMedia => mediaSources.isNotEmpty;
 
   bool get hasAnyCounts => [views, retweets, likes, replies, bookmarks, quotes, shares].any((e) => e != null);
+
+  /// v2.2.0: the post's attached video / GIF (highest-bitrate MP4 variant), its poster thumbnail, and whether X calls it a GIF.
+  final String? videoUrl, videoThumbUrl;
+  final bool isGif;
+  final int? videoDurationMs;
+  bool get hasVideo => videoUrl != null && videoUrl!.isNotEmpty;
+
+  /// v2.2.0: the post this one quotes (quote-tweet), drawn as a nested card. Editable; null = none or hidden.
+  XQuotedPost? quoted;
+}
+
+/// v2.2.0: a quoted post (the inner card of a quote-tweet).
+class XQuotedPost {
+  const XQuotedPost({this.id = '', required this.name, required this.handle, this.verified = false, this.avatarUrl, this.text = '', this.mediaUrl, this.createdAt});
+  final String id, name, handle, text;
+  final bool verified;
+  final String? avatarUrl;
+
+  /// First photo of the quoted post (or its video thumbnail); null = text only.
+  final String? mediaUrl;
+  final DateTime? createdAt;
+
+  XQuotedPost copyWith({String? text}) => XQuotedPost(id: id, name: name, handle: handle, verified: verified, avatarUrl: avatarUrl, text: text ?? this.text, mediaUrl: mediaUrl, createdAt: createdAt);
+
+  Map<String, Object?> toJson() => {
+        'id': id,
+        'name': name,
+        'handle': handle,
+        'verified': verified,
+        'avatarUrl': avatarUrl,
+        'text': text,
+        'mediaUrl': mediaUrl,
+        'createdAtMs': createdAt?.millisecondsSinceEpoch,
+      };
+
+  /// Lenient: null when [m] is not a map or has neither a handle nor text.
+  static XQuotedPost? fromJson(Object? m) {
+    if (m is! Map) return null;
+    String s(Object? v) => v is String ? v : '';
+    String? sn(Object? v) => v is String && v.trim().isNotEmpty ? v : null;
+    final handle = s(m['handle']), text = s(m['text']);
+    if (handle.isEmpty && text.isEmpty) return null;
+    return XQuotedPost(
+      id: s(m['id']),
+      name: s(m['name']).isEmpty ? handle : s(m['name']),
+      handle: handle,
+      verified: m['verified'] == true,
+      avatarUrl: sn(m['avatarUrl']),
+      text: text,
+      mediaUrl: sn(m['mediaUrl']),
+      createdAt: m['createdAtMs'] is int ? DateTime.fromMillisecondsSinceEpoch(m['createdAtMs'] as int) : null,
+    );
+  }
+}
+
+/// v2.2.0: a video / GIF attached to an X post.
+class XVideoInfo {
+  const XVideoInfo({required this.url, this.thumbUrl, this.isGif = false, this.width, this.height, this.durationMs, this.bitrate});
+  final String url;
+  final String? thumbUrl;
+  final bool isGif;
+  final int? width, height, durationMs, bitrate;
+}
+
+bool _isMp4(String u, [Object? contentType]) {
+  if (contentType is String && contentType.isNotEmpty) return contentType.toLowerCase().contains('mp4');
+  return RegExp(r'\.mp4(\?|$)', caseSensitive: false).hasMatch(u);
+}
+
+/// The highest-bitrate MP4 among X / fxtwitter video variants ([{content_type, bitrate, url}]). HLS (m3u8) is skipped. A variant without a
+/// bitrate ranks below any with one, except that a WxH size in its path still orders it against other unlabeled variants.
+({String url, int bitrate})? bestMp4Variant(Object? variants) {
+  if (variants is! List) return null;
+  ({String url, int bitrate})? best;
+  for (final v in variants) {
+    if (v is! Map) continue;
+    final u = _str(v['url']) ?? _str(v['src']);
+    if (u == null || !_isMp4(u, v['content_type'] ?? v['type'])) continue;
+    var b = v['bitrate'] is num ? (v['bitrate'] as num).toInt() : -1;
+    if (b < 0) {
+      final m = RegExp(r'/(\d{2,5})x(\d{2,5})/').firstMatch(u);
+      if (m != null) b = (int.parse(m.group(1)!) * int.parse(m.group(2)!)) ~/ 1000 - 1000000000;
+    }
+    if (best == null || b > best.bitrate) best = (url: u, bitrate: b);
+  }
+  return best;
+}
+
+int? _int(Object? v) => v is num && v.isFinite && v >= 0 ? v.toInt() : null;
+
+/// The first video / GIF in an fxtwitter tweet.media map (videos[], then all[] of type video / gif), using its best MP4 variant.
+XVideoInfo? parseFxVideo(Object? media) {
+  if (media is! Map) return null;
+  final cands = <Map>[];
+  for (final key in ['videos', 'all']) {
+    final l = media[key];
+    if (l is List) {
+      for (final m in l) {
+        if (m is Map && (key == 'videos' || m['type'] == 'video' || m['type'] == 'gif')) cands.add(m);
+      }
+    }
+  }
+  for (final m in cands) {
+    final best = bestMp4Variant(m['variants']);
+    final direct = _str(m['url']);
+    final url = best?.url ?? (direct != null && _isMp4(direct, m['format']) ? direct : null);
+    if (url == null) continue;
+    final dur = m['duration'] is num ? ((m['duration'] as num) * 1000).round() : _int(m['duration_millis']);
+    return XVideoInfo(
+      url: url,
+      thumbUrl: _str(m['thumbnail_url']),
+      isGif: m['type'] == 'gif' || m['type'] == 'animated_gif',
+      width: _int(m['width']),
+      height: _int(m['height']),
+      durationMs: dur,
+      bitrate: best == null || best.bitrate < 0 ? null : best.bitrate,
+    );
+  }
+  return null;
+}
+
+/// The first video / GIF in a vxtwitter payload (media_extended of type video / gif, else an .mp4 in mediaURLs).
+XVideoInfo? parseVxVideo(Map vx) {
+  final ext = vx['media_extended'];
+  if (ext is List) {
+    for (final m in ext) {
+      if (m is! Map || (m['type'] != 'video' && m['type'] != 'gif')) continue;
+      final best = bestMp4Variant(m['variants']);
+      final direct = _str(m['url']);
+      final url = best?.url ?? (direct != null && !RegExp(r'\.m3u8', caseSensitive: false).hasMatch(direct) ? direct : null);
+      if (url == null) continue;
+      final size = m['size'] is Map ? m['size'] as Map : const {};
+      return XVideoInfo(url: url, thumbUrl: _str(m['thumbnail_url']), isGif: m['type'] == 'gif', width: _int(size['width']), height: _int(size['height']), durationMs: _int(m['duration_millis']));
+    }
+  }
+  if (vx['mediaURLs'] is List) {
+    for (final m in vx['mediaURLs'] as List) {
+      final u = _str(m);
+      if (u != null && _isMp4(u)) return XVideoInfo(url: u, isGif: u.contains('tweet_video/'));
+    }
+  }
+  return null;
+}
+
+/// The quoted post of an fxtwitter tweet (tweet.quote, or quoted_tweet).
+XQuotedPost? parseFxQuote(Object? t) {
+  if (t is! Map) return null;
+  final q = t['quote'] ?? t['quoted_tweet'];
+  if (q is! Map) return null;
+  final a = q['author'] is Map ? q['author'] as Map : const {};
+  final handle = _str(a['screen_name']) ?? '';
+  final text = _unescape('${(q['raw_text'] is Map ? (q['raw_text'] as Map)['text'] : null) ?? q['text'] ?? ''}');
+  if (handle.isEmpty && text.trim().isEmpty) return null;
+  return XQuotedPost(
+    id: '${q['id'] ?? ''}',
+    name: _str(a['name']) ?? handle,
+    handle: handle,
+    verified: (a['verification'] is Map && (a['verification'] as Map)['verified'] == true) || a['verified'] == true,
+    avatarUrl: _str(a['avatar_url']),
+    text: text,
+    mediaUrl: parseFxMedia(q['media']).firstOrNull,
+    createdAt: q['created_timestamp'] is num ? DateTime.fromMillisecondsSinceEpoch(((q['created_timestamp'] as num) * 1000).round()) : null,
+  );
+}
+
+/// The quoted post of a vxtwitter payload (qrt, or quoted_tweet / quote).
+XQuotedPost? parseVxQuote(Map vx) {
+  final q = vx['qrt'] ?? vx['quoted_tweet'] ?? vx['quote'];
+  if (q is! Map) return null;
+  final handle = _str(q['user_screen_name']) ?? '';
+  final text = _unescape('${q['text'] ?? ''}');
+  if (handle.isEmpty && text.trim().isEmpty) return null;
+  return XQuotedPost(
+    id: '${q['tweetID'] ?? q['id'] ?? ''}',
+    name: _str(q['user_name']) ?? handle,
+    handle: handle,
+    verified: q['user_verified'] == true || q['verified'] == true,
+    avatarUrl: _str(q['user_profile_image_url']),
+    text: text,
+    mediaUrl: parseVxMedia(q.cast<String, dynamic>()).firstOrNull,
+    createdAt: q['date_epoch'] is num ? DateTime.fromMillisecondsSinceEpoch(((q['date_epoch'] as num) * 1000).round()) : null,
+  );
+}
+
+/// v2.2.0: downloads an X video / GIF MP4 to [outPath] (streamed to a temp file, then renamed). Returns the path, or null on any failure
+/// (HTTP error, timeout, empty, larger than [maxBytes]). Never throws.
+Future<String?> downloadXVideo(String url, String outPath, {http.Client? client, Duration timeout = const Duration(seconds: 120), int maxBytes = 512 * 1024 * 1024}) async {
+  final c = client ?? http.Client();
+  final tmp = File('$outPath.part');
+  try {
+    final req = http.Request('GET', Uri.parse(url))..headers['User-Agent'] = 'ChameleonCaptionStudio/1.0';
+    final r = await c.send(req).timeout(const Duration(seconds: 20));
+    if (r.statusCode != 200) return null;
+    await tmp.parent.create(recursive: true);
+    final sink = tmp.openWrite();
+    var n = 0;
+    try {
+      await for (final chunk in r.stream.timeout(timeout)) {
+        n += chunk.length;
+        if (n > maxBytes) throw const FormatException('too big');
+        sink.add(chunk);
+      }
+    } finally {
+      await sink.close();
+    }
+    if (n == 0) return null;
+    await tmp.rename(outPath);
+    return outPath;
+  } on Object {
+    return null;
+  } finally {
+    try {
+      if (tmp.existsSync()) tmp.deleteSync();
+    } on Object {
+      // ignore
+    }
+    if (client == null) c.close();
+  }
 }
 
 const maxMedia = 4;
@@ -173,6 +396,7 @@ Future<XPost> fetchXPost(String url, {http.Client? client}) async {
     final t = fx?['tweet'];
     if (t is Map) {
       final a = (t['author'] as Map?) ?? const {};
+      final fxVideo = parseFxVideo(t['media']);
       return XPost(
         id: id,
         name: '${a['name'] ?? handle}',
@@ -188,10 +412,16 @@ Future<XPost> fetchXPost(String url, {http.Client? client}) async {
         bookmarks: _count(t['bookmarks']),
         quotes: _count(t['quotes']),
         mediaUrls: parseFxMedia(t['media']),
+        videoUrl: fxVideo?.url,
+        videoThumbUrl: fxVideo?.thumbUrl,
+        isGif: fxVideo?.isGif ?? false,
+        videoDurationMs: fxVideo?.durationMs,
+        quoted: parseFxQuote(t),
       );
     }
     final vx = await getJson('https://api.vxtwitter.com/$handle/status/$id');
     if (vx != null && vx['text'] is String) {
+      final vxVideo = parseVxVideo(vx);
       return XPost(
         id: id,
         name: '${vx['user_name'] ?? handle}',
@@ -206,6 +436,11 @@ Future<XPost> fetchXPost(String url, {http.Client? client}) async {
         bookmarks: _count(vx['bookmarks']),
         quotes: _count(vx['quotes']),
         mediaUrls: parseVxMedia(vx),
+        videoUrl: vxVideo?.url,
+        videoThumbUrl: vxVideo?.thumbUrl,
+        isGif: vxVideo?.isGif ?? false,
+        videoDurationMs: vxVideo?.durationMs,
+        quoted: parseVxQuote(vx),
       );
     }
     final oe = await getJson('https://publish.twitter.com/oembed?omit_script=1&dnt=1&url=${Uri.encodeComponent('https://twitter.com/$handle/status/$id')}');
@@ -511,8 +746,11 @@ class TweetStyle {
 
 /// Lays out and paints a crisp native quote card (dark or light) at [width] px. Returns the picture size.
 class XQuoteCardPainter {
-  XQuoteCardPainter(this.post, {this.dark = true, this.avatar, this.width = 1200, this.style = const TweetStyle(), this.media = const []});
+  XQuoteCardPainter(this.post, {this.dark = true, this.avatar, this.width = 1200, this.style = const TweetStyle(), this.media = const [], this.quotedAvatar, this.quotedMedia});
   final XPost post;
+
+  /// v2.2.0 quote-tweet: decoded avatar and first photo of [XPost.quoted] (both optional).
+  final ui.Image? quotedAvatar, quotedMedia;
   /// Decoded tweet photos (see [fetchTweetMediaImages]); at most [maxMedia] are drawn, and only when [TweetStyle.showMedia] is on.
   final List<ui.Image> media;
   final bool dark;
@@ -554,7 +792,7 @@ class XQuoteCardPainter {
 
   /// The tweet body: `==highlighted==` spans lose their markers (see [parseTweetHighlights]) and use [_markInk] on top of the marker pill
   /// painted by [paint]. Returns the painter plus the highlighted character ranges of the visible (marker-free) text.
-  (TextPainter, List<TextRange>) _bodyTp(String raw, double size, FontWeight w, Color c, {required double maxW, required double height, List<Shadow>? shadows}) {
+  (TextPainter, List<TextRange>) _bodyTp(String raw, double size, FontWeight w, Color c, {required double maxW, required double height, List<Shadow>? shadows, int? maxLines}) {
     final parts = parseTweetHighlights(raw);
     final base = TextStyle(fontFamily: 'Figtree', fontSize: size * _k, fontWeight: w, color: c, height: height, shadows: shadows);
     final marks = <TextRange>[];
@@ -571,7 +809,7 @@ class XQuoteCardPainter {
       at += p.text.length;
     }
     if (spans.isEmpty) spans.add(const TextSpan(text: ' '));
-    final tp = TextPainter(text: TextSpan(style: base, children: spans), textDirection: TextDirection.ltr)..layout(maxWidth: maxW);
+    final tp = TextPainter(text: TextSpan(style: base, children: spans), textDirection: TextDirection.ltr, maxLines: maxLines, ellipsis: maxLines == null ? null : '…')..layout(maxWidth: maxW);
     return (tp, marks);
   }
 
@@ -690,7 +928,7 @@ class XQuoteCardPainter {
     return _MetricsLayout(rows: rows, rowH: rowH, rowGap: rowGap, barH: barH, iconGap: iconGap, minGap: minGap, avail: avail);
   }
 
-  ({TextPainter name, TextPainter handle, TextPainter body, List<TextRange> marks, TextPainter? time, _MetricsLayout? metrics, double mediaH, double height}) _layout() {
+  ({TextPainter name, TextPainter handle, TextPainter body, List<TextRange> marks, TextPainter? time, _MetricsLayout? metrics, double mediaH, _QuotedLayout? quoted, double height}) _layout() {
     final pad = _pad, av = 56 * _k;
     final right = _shadowPad + _border + pad;
     final textLeft = _left + av + 14 * _k;
@@ -703,8 +941,71 @@ class XQuoteCardPainter {
     final time = post.createdAt == null ? null : _tp(formatXTime(post.createdAt!), 15, FontWeight.w400, sub, maxW: width - _left - right, maxLines: 1);
     final metrics = _layoutMetrics(width - _left - right);
     final mediaH = _mediaHeight(width - _left - right);
-    final h = _shadowPad + _border + pad + av + 18 * _k + body.height + (mediaH == 0 ? 0 : 14 * _k + mediaH) + (time == null ? 0 : 16 * _k + time.height) + (metrics?.barH ?? 0) + pad + _border + _shadowPad * 1.4;
-    return (name: name, handle: handle, body: body, marks: marks, time: time, metrics: metrics, mediaH: mediaH, height: h.ceilToDouble());
+    final quoted = _layoutQuoted(width - _left - right);
+    final h = _shadowPad + _border + pad + av + 18 * _k + body.height + (mediaH == 0 ? 0 : 14 * _k + mediaH) + (quoted == null ? 0 : 14 * _k + quoted.height) + (time == null ? 0 : 16 * _k + time.height) + (metrics?.barH ?? 0) + pad + _border + _shadowPad * 1.4;
+    return (name: name, handle: handle, body: body, marks: marks, time: time, metrics: metrics, mediaH: mediaH, quoted: quoted, height: h.ceilToDouble());
+  }
+
+  /// True when the nested quote-tweet card is drawn.
+  bool get hasQuoted => post.quoted != null;
+
+  _QuotedLayout? _layoutQuoted(double cw) {
+    final q = post.quoted;
+    if (q == null) return null;
+    final qp = 14 * _k, av = 26 * _k;
+    final inner = cw - 2 * qp;
+    final badge = q.verified && style.badge != TweetBadge.off ? 22 * _k : 0.0;
+    final name = _tp(q.name.isEmpty ? q.handle : q.name, 15.5, FontWeight.w800, ink, maxW: math.max(20 * _k, inner - av - 8 * _k - badge), maxLines: 1, height: 1.2);
+    final meta = '@${q.handle}${q.createdAt == null ? '' : ' · ${formatXTime(q.createdAt!).split(' · ').last}'}';
+    final rest = inner - av - 8 * _k - name.width - badge - 6 * _k;
+    final handle = rest > 30 * _k ? _tp(meta, 14.5, FontWeight.w400, sub, maxW: rest, maxLines: 1, height: 1.2) : null;
+    final txt = q.text.trim();
+    final (body, marks) = _bodyTp(txt.isEmpty ? ' ' : txt, 17 * style.textScale, style.weight == TweetWeight.regular ? FontWeight.w400 : FontWeight.w600, ink, maxW: inner, height: style.tightLines ? 1.18 : 1.32, maxLines: 10);
+    final img = style.showMedia ? quotedMedia : null;
+    final mh = img == null ? 0.0 : inner / (img.width / math.max(1, img.height)).clamp(4 / 3, 16 / 9).toDouble();
+    final headH = math.max(av, name.height);
+    final h = qp + headH + 8 * _k + body.height + (mh == 0 ? 0 : 10 * _k + mh) + qp;
+    return _QuotedLayout(name: name, handle: handle, body: body, marks: marks, mediaH: mh, headH: headH, height: h, avatar: av, pad: qp, badge: badge);
+  }
+
+  void _paintQuoted(Canvas c, _QuotedLayout l, double x, double y, double cw) {
+    final q = post.quoted!;
+    final box = RRect.fromRectAndRadius(Rect.fromLTWH(x, y, cw, l.height), Radius.circular(16 * _k));
+    c.drawRRect(box, Paint()..color = ink.withAlpha(_lightBg ? 8 : 14));
+    c.drawRRect(box, Paint()..color = sub.withAlpha(110)..style = PaintingStyle.stroke..strokeWidth = math.max(1, 1.2 * _k));
+    final ax = x + l.pad, ay = y + l.pad;
+    final center = Offset(ax + l.avatar / 2, ay + l.headH / 2);
+    final img = quotedAvatar;
+    if (img != null) {
+      c.save();
+      c.clipPath(Path()..addOval(Rect.fromCircle(center: center, radius: l.avatar / 2)));
+      drawXQuoteImageCover(c, Rect.fromCircle(center: center, radius: l.avatar / 2), img);
+      c.restore();
+    } else {
+      c.drawCircle(center, l.avatar / 2, Paint()..color = const Color(0xFF1D9BF0));
+      final initial = _tp(q.name.isEmpty ? '?' : String.fromCharCode(q.name.runes.first).toUpperCase(), 12, FontWeight.w800, const Color(0xFFFFFFFF));
+      initial.paint(c, center - Offset(initial.width / 2, initial.height / 2));
+    }
+    var nx = ax + l.avatar + 8 * _k;
+    l.name.paint(c, Offset(nx, center.dy - l.name.height / 2));
+    nx += l.name.width;
+    if (l.badge > 0) {
+      _badge(c, Offset(nx + 11 * _k, center.dy), 8 * _k);
+      nx += l.badge;
+    }
+    l.handle?.paint(c, Offset(nx + 6 * _k, center.dy - l.handle!.height / 2));
+    final by = ay + l.headH + 8 * _k;
+    _paintMarks(c, l.body, l.marks, Offset(ax, by));
+    l.body.paint(c, Offset(ax, by));
+    final m = style.showMedia ? quotedMedia : null;
+    if (m != null && l.mediaH > 0) {
+      final r = Rect.fromLTWH(ax, by + l.body.height + 10 * _k, cw - 2 * l.pad, l.mediaH);
+      final rr = RRect.fromRectAndRadius(r, Radius.circular(12 * _k));
+      c.save();
+      c.clipRRect(rr);
+      drawXQuoteImageCover(c, r, m);
+      c.restore();
+    }
   }
 
   double get height => _layout().height;
@@ -756,6 +1057,11 @@ class XQuoteCardPainter {
     if (l.mediaH > 0) {
       _paintMedia(c, _left, y + 14 * _k, width - _left - (_shadowPad + _border + pad), l.mediaH);
       y += 14 * _k + l.mediaH;
+    }
+    final ql = l.quoted;
+    if (ql != null) {
+      _paintQuoted(c, ql, _left, y + 14 * _k, width - _left - (_shadowPad + _border + pad));
+      y += 14 * _k + ql.height;
     }
     l.time?.paint(c, Offset(_left, y + 16 * _k));
     final m = l.metrics;
@@ -813,7 +1119,7 @@ class XQuoteCardPainter {
   /// Always at least [minWidth] px wide (default [kXQuoteExportWidth]) so the card and its photos stay sharp on 1080p / 4K exports;
   /// the layout is resolution independent, so the aspect ratio is unchanged.
   Future<({Uint8List png, int width, int height})> toPng({double minWidth = kXQuoteExportWidth}) async {
-    if (width < minWidth) return XQuoteCardPainter(post, dark: dark, avatar: avatar, width: minWidth, style: style, media: media).toPng(minWidth: minWidth);
+    if (width < minWidth) return XQuoteCardPainter(post, dark: dark, avatar: avatar, width: minWidth, style: style, media: media, quotedAvatar: quotedAvatar, quotedMedia: quotedMedia).toPng(minWidth: minWidth);
     final h = height;
     final rec = ui.PictureRecorder();
     paint(Canvas(rec, Rect.fromLTWH(0, 0, width, h)));
@@ -843,6 +1149,14 @@ Size measureXQuoteSize(XPost post, {bool dark = true, double width = 1200, Tweet
     Size(width, XQuoteCardPainter(post, dark: dark, width: width, style: style, media: media).height);
 
 enum XMetricKind { reply, repost, quote, like, views, bookmark, share }
+
+class _QuotedLayout {
+  _QuotedLayout({required this.name, required this.handle, required this.body, required this.marks, required this.mediaH, required this.headH, required this.height, required this.avatar, required this.pad, required this.badge});
+  final TextPainter name, body;
+  final TextPainter? handle;
+  final List<TextRange> marks;
+  final double mediaH, headH, height, avatar, pad, badge;
+}
 
 class _MetricsLayout {
   _MetricsLayout({required this.rows, required this.rowH, required this.rowGap, required this.barH, required this.iconGap, required this.minGap, required this.avail});

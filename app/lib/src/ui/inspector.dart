@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
@@ -11,6 +12,8 @@ import '../app_state.dart';
 import '../brand_kits.dart';
 import '../palette.dart';
 import '../x_highlight.dart';
+import '../x_blog.dart';
+import '../x_quote.dart';
 import '../engine/engine.dart';
 import '../media.dart';
 import 'caption_drag.dart';
@@ -83,6 +86,14 @@ class _InspectorState extends State<Inspector> {
 
   @override
   void dispose() {
+    _tweetDebounce?.cancel();
+    _tweetCtlOrNull?.dispose();
+    _twAvatar?.dispose();
+    _twQAvatar?.dispose();
+    _twQMedia?.dispose();
+    for (final i in _twMedia) {
+      i.dispose();
+    }
     _headCtl.dispose();
     super.dispose();
   }
@@ -238,6 +249,186 @@ class _InspectorState extends State<Inspector> {
     );
   }
 
+
+  // ---------------------------------------------------------------- v2.2.0 Tweet content (saved tweet, edited in place)
+  XTweetSnapshot? get _tweet => widget.state.xTweets.load('${doc['id']}');
+  TextEditingController? _tweetCtlOrNull;
+  TextEditingController get _tweetCtl => _tweetCtlOrNull ??= TextEditingController(text: _tweet?.text ?? '');
+  int? _tweetHl;
+  Timer? _tweetDebounce;
+  bool _tweetBusy = false, _tweetAgain = false;
+  Future<void>? _tweetImgs;
+  ui.Image? _twAvatar, _twQAvatar, _twQMedia;
+  List<ui.Image> _twMedia = const [];
+  String? _tweetNote;
+
+  Future<void> _loadTweetImages(XTweetSnapshot t) => _tweetImgs ??= () async {
+        try {
+          _twAvatar = await fetchAvatar(t.avatarUrl);
+          if (t.mode == XCardMode.tweetBox && t.style.showMedia && t.media.isNotEmpty) _twMedia = await fetchTweetMediaImages(t.media);
+          final q = t.showQuoted ? t.quoted : null;
+          if (q != null) {
+            _twQAvatar = await fetchAvatar(q.avatarUrl);
+            if (q.mediaUrl != null) _twQMedia = (await fetchTweetMediaImages([q.mediaUrl!])).firstOrNull;
+          }
+        } on Object {
+          // the card still renders (initial avatar, no photos)
+        }
+      }();
+
+  void _tweetChanged({bool now = false}) {
+    _tweetDebounce?.cancel();
+    if (now) {
+      _applyTweetText();
+    } else {
+      _tweetDebounce = Timer(const Duration(milliseconds: 500), _applyTweetText);
+    }
+  }
+
+  /// Re-renders the project's tweet card / bar (or rewrites the tweet headline) from the edited text + highlight colour, IN PLACE:
+  /// the card keeps its size and position, the saved tweet (XProjectStore) is updated, no new project is made.
+  Future<void> _applyTweetText() async {
+    if (_tweetBusy) {
+      _tweetAgain = true;
+      return;
+    }
+    final snap = _tweet;
+    if (snap == null) return;
+    final ss = s;
+    _tweetBusy = true;
+    try {
+      final style = snap.style.copyWith(highlightColor: _tweetHl ?? snap.style.highlightColor);
+      final next = XTweetSnapshot.fromJson({...snap.toJson(), 'text': _tweetCtl.text, 'style': style.toJson()})!;
+      final p = next.toPost();
+      ({String path, int width, int height})? quote;
+      if (snap.mode == XCardMode.tweetBox || snap.keepBar) {
+        await _loadTweetImages(snap);
+        final dir = Directory('${widget.state.xTweets.directory?.path ?? Directory.systemTemp.path}/cards')..createSync(recursive: true);
+        final out = '${dir.path}/tweet_${DateTime.now().microsecondsSinceEpoch}.png';
+        if (snap.mode == XCardMode.tweetBox) {
+          final r = await XQuoteCardPainter(p, dark: next.dark, avatar: _twAvatar, style: style, media: _twMedia, quotedAvatar: _twQAvatar, quotedMedia: _twQMedia).toPng();
+          await File(out).writeAsBytes(r.png, flush: true);
+          quote = (path: out, width: r.width, height: r.height);
+        } else {
+          quote = await renderTweetBarPng(p, outPath: out, dark: next.dark, style: style, avatar: _twAvatar, quotedAvatar: _twQAvatar, quotedMedia: _twQMedia);
+        }
+      }
+      if (!mounted || !identical(widget.session, ss)) return;
+      final err = widget.state.applyTweetEdit(ss, XLinkResult(
+        mode: snap.mode,
+        quote: quote,
+        title: quote != null ? '' : stripTrailingTcoLinks(p.text),
+        credit: xCreditJson(p, url: snap.url.isEmpty ? null : snap.url),
+        clearHeadline: quote != null,
+        post: p,
+        tweet: next,
+      ));
+      if (quote == null) {
+        _headCtl.text = text('headline');
+        _headlineNonce++;
+      }
+      _tweetNote = err == null ? 'Tweet card updated' : 'Could not update: $err';
+      _done();
+    } on Object catch (e) {
+      _tweetNote = 'Could not update the tweet: $e';
+      if (mounted) setState(() {});
+    } finally {
+      _tweetBusy = false;
+      if (_tweetAgain && mounted) {
+        _tweetAgain = false;
+        _applyTweetText();
+      }
+    }
+  }
+
+  Future<void> _editFullTweet() async {
+    final saved = _tweet;
+    if (saved == null) return;
+    final ss = s;
+    final r = await Navigator.of(context).push<XLinkResult>(MaterialPageRoute(
+      fullscreenDialog: true,
+      builder: (_) => XLinkScreen(outPath: () => _newAssetPath('quote_x'), initial: saved),
+    ));
+    if (r == null || !mounted || !identical(widget.session, ss)) return;
+    final err = widget.state.applyTweetEdit(ss, r);
+    _tweetCtl.text = _tweet?.text ?? _tweetCtl.text;
+    _tweetHl = null;
+    _tweetImgs = null;
+    _headCtl.text = text('headline');
+    _headlineNonce++;
+    _tweetNote = err == null ? 'Tweet updated' : 'Could not update the tweet: $err';
+    _done();
+  }
+
+  Widget _tweetSection(XTweetSnapshot t) {
+    final hl = _tweetHl ?? t.style.highlightColor;
+    return ProSection(
+      key: const ValueKey('tweet-content-section'),
+      first: true,
+      label: 'Tweet content',
+      trailing: Text('@${t.handle}', style: Pro.caption),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        TextField(
+          key: const ValueKey('tweet-content-text'),
+          controller: _tweetCtl,
+          minLines: 2,
+          maxLines: 8,
+          textCapitalization: TextCapitalization.sentences,
+          decoration: const InputDecoration(labelText: 'Tweet text', alignLabelWithHint: true),
+          onChanged: (_) => _tweetChanged(),
+        ),
+        const SizedBox(height: 8),
+        Row(children: [
+          OutlinedButton.icon(
+            key: const ValueKey('tweet-highlight-selection'),
+            onPressed: () {
+              final next = toggleHighlight(_tweetCtl.value);
+              if (next.text == _tweetCtl.text && next.selection == _tweetCtl.selection) return;
+              _tweetCtl.value = next;
+              HapticFeedback.selectionClick();
+              _tweetChanged(now: true);
+            },
+            icon: const Icon(Icons.highlight_rounded, size: 18),
+            label: const Text('Highlight selection'),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Wrap(spacing: 6, runSpacing: 6, children: [
+              for (var i = 0; i < TweetStyle.highlightColors.length; i++)
+                GestureDetector(
+                  key: ValueKey('tweet-hl-color-$i'),
+                  onTap: () {
+                    setState(() => _tweetHl = TweetStyle.highlightColors[i]);
+                    _tweetChanged(now: true);
+                  },
+                  child: Container(
+                    width: 24,
+                    height: 24,
+                    decoration: BoxDecoration(
+                      color: Color(TweetStyle.highlightColors[i]),
+                      shape: BoxShape.circle,
+                      border: Border.all(color: hl == TweetStyle.highlightColors[i] ? const Color(0xFF4F8CFF) : Colors.white24, width: hl == TweetStyle.highlightColors[i] ? 3 : 1),
+                    ),
+                  ),
+                ),
+            ]),
+          ),
+        ]),
+        const SizedBox(height: 8),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton.icon(
+            key: const ValueKey('tweet-edit-full'),
+            onPressed: _editFullTweet,
+            icon: const Icon(Icons.edit_note_rounded, size: 18),
+            label: const Text('Edit full tweet (author, counts, theme)'),
+          ),
+        ),
+        if (_tweetNote != null) Text(_tweetNote!, key: const ValueKey('tweet-content-note'), style: Pro.caption),
+      ]),
+    );
+  }
+
   // ---------------------------------------------------------------- Text (Screen 4)
   List<Widget> _text() {
     final head = block('headline');
@@ -246,9 +437,11 @@ class _InspectorState extends State<Inspector> {
     final headRange = isCard ? (26.0, 80.0) : (32.0, 108.0);
     final pubRange = isCard ? (36.0, 96.0) : (44.0, 132.0);
     const weights = [(400, 'Regular'), (500, 'Medium'), (700, 'Bold'), (800, 'Black')];
+    final tweet = _tweet;
     return [
+      if (tweet != null) _tweetSection(tweet),
       ProSection(
-        first: true,
+        first: tweet == null,
         label: 'Headline',
         trailing: text('headline').isEmpty
             ? null
@@ -905,7 +1098,7 @@ class _InspectorState extends State<Inspector> {
 
   /// "Paste X link": fetch the public post and render a native quote card PNG into the quote slot.
   Future<void> _pasteXLink() async {
-    final r = await showXLinkSheet(context, outPath: () => _newAssetPath('quote_x'), allowPhotoCard: s.document['kind'] == 'photo-graphic');
+    final r = await showXLinkSheet(context, outPath: () => _newAssetPath('quote_x'), allowPhotoCard: s.document['kind'] == 'photo-graphic', allowVideo: false);
     if (r == null || !mounted) return;
     if (r.mode == XCardMode.photoCard) {
       // Blog style: the tweet photo becomes the main project photo, the tweet text the headline, "Source: X (@handle)" the credit

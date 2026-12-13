@@ -206,6 +206,19 @@ class AppState extends ChangeNotifier {
     applyPostImport(session!, title: title, credit: credit, imagePath: imagePath, quote: quote, clearHeadline: clearHeadline, tweet: tweet);
   }
 
+  /// v2.2.0 **Use Tweet Video**: a new VIDEO project whose clip is the downloaded tweet video / GIF ([r.video], attached by the editor on
+  /// open), with the tweet text as the headline, the "Source: X (@handle)" credit and the optional tweet header + traffic bar quote.
+  /// The tweet (with its video URL and local clip path) is saved for **Edit Tweet**.
+  void startFromTweetVideo(XLinkResult r) {
+    final v = r.video;
+    if (v == null) return;
+    startDesign(DesignKind.video);
+    pendingPick = false;
+    applyPostImport(session!, title: r.title, credit: r.credit, quote: r.quote, clearHeadline: r.clearHeadline, tweet: r.tweet);
+    sharedForEditor = {...v, 'as': 'video'};
+    notifyListeners();
+  }
+
   void startFromTemplate(String templateJson, DesignKind kind) {
     startDesign(kind);
     session!.applyTemplate(templateJson);

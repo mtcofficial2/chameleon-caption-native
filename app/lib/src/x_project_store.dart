@@ -31,7 +31,21 @@ class XTweetSnapshot {
     this.quoteAssetId,
     this.headlineIsTweet = false,
     this.updatedAtMs,
+    this.videoUrl,
+    this.videoThumbUrl,
+    this.isGif = false,
+    this.localVideoPath,
+    this.quoted,
+    this.showQuoted = true,
   });
+
+  /// v2.2.0 tweet video / GIF: its MP4 URL, poster, and the downloaded copy used as the project's clip (Use Tweet Video).
+  final String? videoUrl, videoThumbUrl, localVideoPath;
+  final bool isGif;
+
+  /// v2.2.0 quote-tweet: the (possibly edited) quoted post and whether the nested card is shown.
+  final XQuotedPost? quoted;
+  final bool showQuoted;
 
   final String url, postId, name, handle, text;
   final bool verified;
@@ -77,6 +91,9 @@ class XTweetSnapshot {
     bool keepBar = false,
     String? quoteAssetId,
     bool headlineIsTweet = false,
+    String? localVideoPath,
+    XQuotedPost? quoted,
+    bool showQuoted = true,
   }) {
     final m = media ?? p.mediaSources;
     return XTweetSnapshot(
@@ -102,6 +119,12 @@ class XTweetSnapshot {
       keepBar: keepBar,
       quoteAssetId: quoteAssetId,
       headlineIsTweet: headlineIsTweet,
+      videoUrl: p.videoUrl,
+      videoThumbUrl: p.videoThumbUrl,
+      isGif: p.isGif,
+      localVideoPath: localVideoPath,
+      quoted: quoted ?? p.quoted,
+      showQuoted: showQuoted,
     );
   }
 
@@ -123,6 +146,10 @@ class XTweetSnapshot {
         shares: counts['shares'],
         mediaUrls: [for (final m in media) if (_isUrl(m)) m],
         localMediaPaths: [for (final m in media) if (!_isUrl(m)) m],
+        videoUrl: videoUrl,
+        videoThumbUrl: videoThumbUrl,
+        isGif: isGif,
+        quoted: showQuoted ? quoted : null,
       );
 
   XTweetSnapshot copyWith({
@@ -135,6 +162,7 @@ class XTweetSnapshot {
     bool? headlineIsTweet,
     XCardMode? mode,
     bool? keepBar,
+    String? localVideoPath,
   }) =>
       XTweetSnapshot(
         url: url ?? this.url,
@@ -157,6 +185,12 @@ class XTweetSnapshot {
         quoteAssetId: clearQuote ? null : (quoteAssetId ?? this.quoteAssetId),
         headlineIsTweet: headlineIsTweet ?? this.headlineIsTweet,
         updatedAtMs: updatedAtMs,
+        videoUrl: videoUrl,
+        videoThumbUrl: videoThumbUrl,
+        isGif: isGif,
+        localVideoPath: localVideoPath ?? this.localVideoPath,
+        quoted: quoted,
+        showQuoted: showQuoted,
       );
 
   Map<String, Object?> toJson() => {
@@ -181,6 +215,12 @@ class XTweetSnapshot {
         'quoteAssetId': quoteAssetId,
         'headlineIsTweet': headlineIsTweet,
         'updatedAtMs': updatedAtMs,
+        'videoUrl': videoUrl,
+        'videoThumbUrl': videoThumbUrl,
+        'isGif': isGif,
+        'localVideoPath': localVideoPath,
+        'quoted': quoted?.toJson(),
+        'showQuoted': showQuoted,
       };
 
   static String _s(Object? v) => v is String ? v : '';
@@ -219,6 +259,12 @@ class XTweetSnapshot {
       quoteAssetId: _sn(m['quoteAssetId']),
       headlineIsTweet: m['headlineIsTweet'] == true,
       updatedAtMs: m['updatedAtMs'] is int ? m['updatedAtMs'] as int : null,
+      videoUrl: _sn(m['videoUrl']),
+      videoThumbUrl: _sn(m['videoThumbUrl']),
+      isGif: m['isGif'] == true,
+      localVideoPath: _sn(m['localVideoPath']),
+      quoted: XQuotedPost.fromJson(m['quoted']),
+      showQuoted: m['showQuoted'] is bool ? m['showQuoted'] as bool : true,
     );
   }
 
@@ -317,6 +363,7 @@ class XProjectStore {
           url: s.url, postId: s.postId, name: s.name, handle: s.handle, verified: s.verified, avatarUrl: s.avatarUrl, text: s.text, createdAtMs: s.createdAtMs,
           counts: s.counts, media: kept, mainIdx: s.mainIdx, mainSource: main, imagePath: s.imagePath, style: s.style, dark: s.dark, mode: s.mode,
           keepBar: s.keepBar, quoteAssetId: s.quoteAssetId, headlineIsTweet: s.headlineIsTweet, updatedAtMs: DateTime.now().millisecondsSinceEpoch,
+          videoUrl: s.videoUrl, videoThumbUrl: s.videoThumbUrl, isGif: s.isGif, localVideoPath: s.localVideoPath, quoted: s.quoted, showQuoted: s.showQuoted,
         );
         f.parent.createSync(recursive: true);
         final json = jsonEncode(stored.toJson());

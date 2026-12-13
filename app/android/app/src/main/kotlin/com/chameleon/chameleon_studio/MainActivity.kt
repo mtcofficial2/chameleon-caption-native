@@ -235,6 +235,48 @@ class MainActivity : FlutterActivity() {
                     val r = runCatching { savePng(call.argument<String>("path")!!, call.argument<String>("name")!!) }
                     runOnUiThread { r.fold({ result.success(it) }, { result.error("save", it.message, null) }) }
                 }
+                "saveJpeg" -> io.execute {
+                    val r = runCatching { saveJpeg(call.argument<String>("path")!!, call.argument<String>("name")!!, (call.argument<Number>("quality") ?: 92).toInt(), (call.argument<Number>("background") ?: 0xFFFFFFFF).toLong().toInt()) }
+                    runOnUiThread { r.fold({ result.success(it) }, { result.error("save", it.message, null) }) }
+                }
+                "probeVideo" -> io.execute {
+                    val r = runCatching { probeVideo(call.argument<String>("path")!!) }
+                    runOnUiThread { r.fold({ result.success(it) }, { result.error("probe", it.message, null) }) }
+                }
+                "exportSlideshow" -> {
+                    if (exportBusy) { result.error("busy", "an export is already running", null) } else {
+                        exportBusy = true; exportCancel = false
+                        val a = call.arguments as Map<*, *>
+                        exportIo.execute {
+                            val out = File(cacheDir, stamp("slideshow", ".mp4"))
+                            var last = -1
+                            val r = runCatching {
+                                fun d(k: String, def: Double) = ((a[k] as Number?) ?: def).toDouble()
+                                val info = SlideshowExporter(
+                                    slides = (a["slides"] as List<*>).map { it as String }, outPath = out.absolutePath,
+                                    outW = (a["width"] as Number).toInt(), outH = (a["height"] as Number).toInt(),
+                                    secondsPerSlide = d("secondsPerSlide", 3.0), transition = (a["transition"] as String?) ?: "crossfade",
+                                    transitionMs = ((a["transitionMs"] as Number?) ?: 500).toInt(),
+                                    progress = { p -> val pc = (p * 100).toInt(); if (pc != last) { last = pc; runOnUiThread { mediaChannel.invokeMethod("exportProgress", p) } } },
+                                    cancelled = { exportCancel },
+                                    bitrate = ((a["bitrate"] as Number?) ?: 0).toInt(),
+                                    bgAudio = MediaSources.present(a["bgAudio"] as String?), bgVolume = d("bgVolume", 0.6),
+                                    fadeInSec = d("fadeIn", 0.0), fadeOutSec = d("fadeOut", 0.0),
+                                ).run()
+                                val name = (a["name"] as String?)?.takeIf { it.isNotBlank() } ?: ("chameleon_carousel_" + System.currentTimeMillis() + ".mp4")
+                                val saved = saveVideo(out, name)
+                                info + mapOf("saved" to saved, "bytes" to out.length(), "cachePath" to out.absolutePath)
+                            }
+                            runOnUiThread {
+                                exportBusy = false
+                                r.fold({ result.success(it) }, { e ->
+                                    out.delete()
+                                    if (e is VideoExporter.Cancelled) result.error("cancelled", "Export cancelled", null) else result.error("export", e.message ?: e.toString(), null)
+                                })
+                            }
+                        }
+                    }
+                }
                 "pickJson" -> {
                     if (pendingJson != null) { result.error("busy", "picker already open", null) } else {
                         pendingJson = result
@@ -668,6 +710,43 @@ class MainActivity : FlutterActivity() {
             val out = File(cacheDir, stamp("poster", ".png"))  // v2.1.7: lossless poster frame (was JPEG 90)
             FileOutputStream(out).use { frame.compress(Bitmap.CompressFormat.PNG, 100, it) }
             return out.absolutePath
+        } finally { mmr.release() }
+    }
+
+    /** v2.2.0: the exported PNG re-encoded natively as JPEG into Pictures/Chameleon (image/jpeg). */
+    private fun saveJpeg(path: String, name: String, quality: Int, background: Int): String {
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, name)
+            put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+            if (Build.VERSION.SDK_INT >= 29) {
+                put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Chameleon")
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+        }
+        val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: throw IllegalStateException("MediaStore refused the file")
+        try {
+            contentResolver.openOutputStream(uri)!!.use { out -> StillEncoder.pngToJpeg(path, out, quality, background) }
+        } catch (e: Exception) {
+            runCatching { contentResolver.delete(uri, null, null) }
+            throw e
+        }
+        if (Build.VERSION.SDK_INT >= 29) {
+            values.clear(); values.put(MediaStore.Images.Media.IS_PENDING, 0)
+            contentResolver.update(uri, values, null, null)
+        }
+        savedUris["Pictures/Chameleon/" + name] = uri to "image/jpeg"
+        return "Pictures/Chameleon/" + name
+    }
+
+    /** v2.2.0: duration / size / poster of a video already in app storage (a downloaded tweet video), like importVideo. */
+    private fun probeVideo(path: String): Map<String, Any> {
+        val mmr = MediaMetadataRetriever()
+        try {
+            MediaSources.attach(mmr, path, "video")
+            val dur = (mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L) / 1000.0
+            val w = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+            val h = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+            return mapOf("path" to path, "duration" to dur, "width" to w, "height" to h, "contentType" to "video/mp4", "poster" to posterFrame(path, 0.0))
         } finally { mmr.release() }
     }
 
