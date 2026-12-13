@@ -37,9 +37,23 @@ import 'wave2d_widgets.dart';
 import '../wave2b.dart';
 import 'theme.dart';
 
+/// Pixel size the live editor preview is rendered at: the stage's on-screen size x devicePixelRatio (1 canvas pixel per device pixel), but never below
+/// 1080 px wide (supersampled, so captions and photos stay razor-sharp even on low-DPI screens) and never above 1440 x 2560 so editing stays fast.
+Size previewRenderSize(double stageW, double stageH, double dpr) {
+  if (stageW <= 0 || stageH <= 0) return const Size(16, 16);
+  var w = (stageW * dpr).clamp(1080.0, FfiSession.maxPreviewW.toDouble());
+  var h = w * stageH / stageW;
+  if (h > FfiSession.maxPreviewH) {
+    h = FfiSession.maxPreviewH.toDouble();
+    w = h * stageW / stageH;
+  }
+  return Size(w.roundToDouble(), h.roundToDouble());
+}
+
 /// Port of the web editor (src/routes/edit/+page.svelte): top bar, padded live preview with
 /// zero-lag GPU caption drag + pinch, video play dock with trim filmstrip, headline bar, four tool cards.
 /// Rendering runs off the UI thread in the C++ core; video plays through a native Texture.
+
 class EditorScreen extends StatefulWidget {
   const EditorScreen({super.key, required this.state});
   final AppState state;
@@ -703,8 +717,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
       final scale = math.min(c.maxWidth / fw, c.maxHeight / fh).clamp(0.01, 100.0);
       final dw = fw * scale, dh = fh * scale;
       final dpr = MediaQuery.devicePixelRatioOf(context);
-      final cap = math.min(1.0, 720 / math.max(dw * dpr, dh * dpr));
-      final want = Size((dw * dpr * cap).roundToDouble(), (dh * dpr * cap).roundToDouble());
+      final want = previewRenderSize(dw, dh, dpr);
       if ((want.width - _previewPx.width).abs() > 8 || (want.height - _previewPx.height).abs() > 8) {
         _previewPx = want;
         WidgetsBinding.instance.addPostFrameCallback((_) => _requestPreview());

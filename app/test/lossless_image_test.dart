@@ -3,7 +3,9 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:chameleon_studio/src/engine/engine.dart';
 import 'package:chameleon_studio/src/post_importer.dart';
+import 'package:chameleon_studio/src/ui/editor_screen.dart' show previewRenderSize;
 import 'package:chameleon_studio/src/x_blog.dart';
 import 'package:chameleon_studio/src/x_quote.dart';
 import 'package:flutter/material.dart';
@@ -29,6 +31,25 @@ Uint8List _fakeJpeg(int n) {
 }
 
 void main() {
+  group('live editor preview resolution', () {
+    test('renders at stage px x devicePixelRatio, at least 1080 wide, never above 1440 x 2560', () {
+      // AQUOS R7-like: 9:16 stage ~360 x 640 dp at dpr 3.5 -> 1260 x 2240 (not the old 720 cap)
+      final a = previewRenderSize(360, 640, 3.5);
+      expect(a.width, 1260);
+      expect(a.height, 2240);
+      // low-DPI screens are supersampled up to 1080 wide
+      final b = previewRenderSize(300, 533, 1.0);
+      expect(b.width, 1080);
+      expect((b.height / b.width - 533 / 300).abs(), lessThan(0.01));
+      // huge stages are capped and keep their aspect
+      final c = previewRenderSize(500, 1000, 4.0);
+      expect(c.width, lessThanOrEqualTo(FfiSession.maxPreviewW));
+      expect(c.height, lessThanOrEqualTo(FfiSession.maxPreviewH));
+      expect((c.height / c.width - 2).abs(), lessThan(0.01));
+      expect(FfiSession.maxPreviewW, greaterThanOrEqualTo(1440));
+    });
+  });
+
   group('upgradeXMediaUrl', () {
     test('plain, extension and query forms become name=orig with the format kept', () {
       expect(upgradeXMediaUrl('https://pbs.twimg.com/media/ABC.jpg'), 'https://pbs.twimg.com/media/ABC?format=jpg&name=orig');

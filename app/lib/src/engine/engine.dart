@@ -240,7 +240,9 @@ CaptionLayers? _renderLayersInIsolate(int renderer, int doc, int maxW, int maxH)
 
 class FfiSession implements EditorSession {
   FfiSession(this.e, this.h) : _renderer = e.b.rendererNew(2);
-  static const maxPreviewBytes = 720 * 1280 * 4;
+  /// v2.1.7: the live editor preview renders up to 1440 x 2560 (was 720 x 1280, which looked soft next to the sharp export).
+  static const maxPreviewW = 1440, maxPreviewH = 2560;
+  static const maxPreviewBytes = maxPreviewW * maxPreviewH * 4;
   final FfiEngine e;
   final Pointer<Void> h;
   final Pointer<Void> _renderer;
@@ -307,7 +309,7 @@ class FfiSession implements EditorSession {
       jsonDecode(e.take(e.b.snapCaptionJson(h, x, y, w, hh))!) as Map<String, dynamic>;
 
   @override
-  void requestPreview(int maxW, int maxH) => e.b.previewRequest(_renderer, h, maxW.clamp(16, 720), maxH.clamp(16, 1280));
+  void requestPreview(int maxW, int maxH) => e.b.previewRequest(_renderer, h, maxW.clamp(16, maxPreviewW), maxH.clamp(16, maxPreviewH));
 
   @override
   PreviewFrame? renderNow(int maxW, int maxH) {
@@ -334,7 +336,7 @@ class FfiSession implements EditorSession {
 
   @override
   Future<CaptionLayers?> renderLayers(int maxW, int maxH) {
-    final r = _renderer.address, d = h.address, w = maxW.clamp(16, 720), hh = maxH.clamp(16, 1280);
+    final r = _renderer.address, d = h.address, w = maxW.clamp(16, maxPreviewW), hh = maxH.clamp(16, maxPreviewH);
     return Isolate.run(() => _renderLayersInIsolate(r, d, w, hh));
   }
 
