@@ -211,6 +211,18 @@ int _renderPngInIsolate(int renderer, int doc, String path) {
   }
 }
 
+int _renderStickersInIsolate(int renderer, int doc, String ids, String path) {
+  final l = openCoreLibrary();
+  final f = l.lookupFunction<Int32 Function(Pointer<Void>, Pointer<Void>, Pointer<Utf8>, Pointer<Utf8>), int Function(Pointer<Void>, Pointer<Void>, Pointer<Utf8>, Pointer<Utf8>)>('cc_render_stickers_png');
+  final a = ids.toNativeUtf8(), p = path.toNativeUtf8();
+  try {
+    return f(Pointer.fromAddress(renderer), Pointer.fromAddress(doc), a, p);
+  } finally {
+    malloc.free(a);
+    malloc.free(p);
+  }
+}
+
 CaptionLayers? _renderLayersInIsolate(int renderer, int doc, int maxW, int maxH) {
   final b = CoreBindings(openCoreLibrary());
   final stride = maxW * 4, bytes = stride * (maxH + 1);
@@ -338,6 +350,19 @@ class FfiSession implements EditorSession {
   Future<CaptionLayers?> renderLayers(int maxW, int maxH) {
     final r = _renderer.address, d = h.address, w = maxW.clamp(16, maxPreviewW), hh = maxH.clamp(16, maxPreviewH);
     return Isolate.run(() => _renderLayersInIsolate(r, d, w, hh));
+  }
+
+  /// v2.2.2: live-preview playhead (edit-timeline ms) for timed stickers; null shows every sticker.
+  void setPlayheadMs(int? ms) {
+    final f = openCoreLibrary().lookupFunction<Void Function(Pointer<Void>, Double), void Function(Pointer<Void>, double)>('cc_document_set_time_ms');
+    f(h, ms == null ? -1.0 : ms.toDouble());
+  }
+
+  /// v2.2.2: transparent full-frame PNG with only the stickers [ids] (a timed MP4 layer).
+  Future<String?> exportStickersPng(List<String> ids, String path) async {
+    final r = _renderer.address, d = h.address, j = jsonEncode(ids);
+    final rc = await Isolate.run(() => _renderStickersInIsolate(r, d, j, path));
+    return rc == 0 ? null : 'Sticker layer failed (code $rc)';
   }
 
   /// Every asset registered on this session's renderer (copied onto multi-ratio clones).

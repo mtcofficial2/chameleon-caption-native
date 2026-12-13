@@ -284,24 +284,45 @@ double outputMsWithFreezes(List<FreezeFrame> list, double timelineMs, double spe
 // ---------------------------------------------------------------- #10 Privacy boxes
 enum PrivacyStyle {
   blur('blur', 'Blur'),
-  pixelate('pixelate', 'Pixelate');
+  pixelate('pixelate', 'Pixelate'),
+  /// v2.2.2: opaque redaction bar in [PrivacyBox.color].
+  solid('solid', 'Solid');
 
   const PrivacyStyle(this.id, this.label);
   final String id, label;
-  static PrivacyStyle fromId(Object? id) => id == 'pixelate' ? pixelate : blur;
+  static PrivacyStyle fromId(Object? id) => id == 'pixelate' ? pixelate : id == 'solid' ? solid : blur;
 }
 
 const privacyMin = 0.05, privacyMax = 0.9, privacyStrengthDefault = 0.7, maxPrivacyBoxes = 8;
+const redactionDefaultColor = '#000000';
+/// Quick swatches for solid redaction bars.
+const redactionSwatches = ['#000000', '#3A3A3C', '#FFFFFF', '#D92D20', '#FFD60A'];
+
+/// "#RRGGBB" upper-cased, or [fallback] (hexColorOr in document.cpp).
+String normalizeHex(Object? v, [String fallback = redactionDefaultColor]) {
+  if (v is! String || !RegExp(r'^#[0-9a-fA-F]{6}$').hasMatch(v)) return fallback;
+  return v.toUpperCase();
+}
+
+const _keep = Object();
 
 class PrivacyBox {
-  const PrivacyBox({required this.id, this.style = PrivacyStyle.blur, this.x = 0.35, this.y = 0.3, this.w = 0.3, this.h = 0.2, this.strength = privacyStrengthDefault});
+  const PrivacyBox({required this.id, this.style = PrivacyStyle.blur, this.x = 0.35, this.y = 0.3, this.w = 0.3, this.h = 0.2, this.strength = privacyStrengthDefault, this.color = redactionDefaultColor, this.startMs, this.endMs});
   final String id;
   final PrivacyStyle style;
   final double x, y, w, h, strength;
+  /// v2.2.2 solid bar colour (#RRGGBB) and optional [startMs, endMs) window (edit-timeline ms).
+  final String color;
+  final int? startMs, endMs;
+
+  bool get timed => startMs != null || endMs != null;
+  bool isActiveAt(int ms) => (startMs == null || ms >= startMs!) && (endMs == null || ms < endMs!);
 
   /// Same clamping as readPrivacyBoxes in document.cpp: size 0.05..0.9, kept inside the frame, strength 0.2..1.
-  factory PrivacyBox.clamped({required String id, PrivacyStyle style = PrivacyStyle.blur, double x = 0.35, double y = 0.3, double w = 0.3, double h = 0.2, double strength = privacyStrengthDefault}) {
+  factory PrivacyBox.clamped({required String id, PrivacyStyle style = PrivacyStyle.blur, double x = 0.35, double y = 0.3, double w = 0.3, double h = 0.2, double strength = privacyStrengthDefault, String color = redactionDefaultColor, int? startMs, int? endMs}) {
     final cw = w.clamp(privacyMin, privacyMax), ch = h.clamp(privacyMin, privacyMax);
+    final a = startMs != null && startMs <= 0 ? null : startMs;
+    final b = endMs != null && endMs >= 0 && (a == null || endMs - a >= 100) ? endMs : null;
     return PrivacyBox(
       id: id,
       style: style,
@@ -310,10 +331,14 @@ class PrivacyBox {
       x: _r3(math.min(x.clamp(0.0, 1.0), 1 - cw)),
       y: _r3(math.min(y.clamp(0.0, 1.0), 1 - ch)),
       strength: _r3(strength.clamp(0.2, 1.0)),
+      color: normalizeHex(color),
+      startMs: a,
+      endMs: b,
     );
   }
   static PrivacyBox? fromJson(Object? m) {
     if (m is! Map) return null;
+    int? ms(Object? v) => v is num && v.isFinite && v >= 0 ? v.round() : null;
     return PrivacyBox.clamped(
       id: m['id'] is String ? m['id'] as String : 'pb',
       style: PrivacyStyle.fromId(m['style']),
@@ -322,14 +347,23 @@ class PrivacyBox {
       w: _d(m['w'], 0.3),
       h: _d(m['h'], 0.2),
       strength: _d(m['strength'], privacyStrengthDefault),
+      color: normalizeHex(m['color']),
+      startMs: ms(m['startMs']),
+      endMs: ms(m['endMs']),
     );
   }
-  Map<String, Object> toJson() => {'id': id, 'style': style.id, 'x': x, 'y': y, 'w': w, 'h': h, 'strength': strength};
-  PrivacyBox copyWith({PrivacyStyle? style, double? x, double? y, double? w, double? h, double? strength}) =>
-      PrivacyBox.clamped(id: id, style: style ?? this.style, x: x ?? this.x, y: y ?? this.y, w: w ?? this.w, h: h ?? this.h, strength: strength ?? this.strength);
+  Map<String, Object> toJson() => {
+        'id': id, 'style': style.id, 'x': x, 'y': y, 'w': w, 'h': h, 'strength': strength,
+        if (style == PrivacyStyle.solid) 'color': color,
+        if (startMs != null) 'startMs': startMs!,
+        if (endMs != null) 'endMs': endMs!,
+      };
+  PrivacyBox copyWith({PrivacyStyle? style, double? x, double? y, double? w, double? h, double? strength, String? color, Object? startMs = _keep, Object? endMs = _keep}) =>
+      PrivacyBox.clamped(id: id, style: style ?? this.style, x: x ?? this.x, y: y ?? this.y, w: w ?? this.w, h: h ?? this.h, strength: strength ?? this.strength, color: color ?? this.color,
+          startMs: identical(startMs, _keep) ? this.startMs : startMs as int?, endMs: identical(endMs, _keep) ? this.endMs : endMs as int?);
   PrivacyBox moved(double dx, double dy) => copyWith(x: x + dx, y: y + dy);
   /// Resize from the bottom-right handle (top-left stays put).
-  PrivacyBox resized(double dw, double dh) => PrivacyBox.clamped(id: id, style: style, x: x, y: y, w: math.min(w + dw, 1 - x), h: math.min(h + dh, 1 - y), strength: strength);
+  PrivacyBox resized(double dw, double dh) => PrivacyBox.clamped(id: id, style: style, x: x, y: y, w: math.min(w + dw, 1 - x), h: math.min(h + dh, 1 - y), strength: strength, color: color, startMs: startMs, endMs: endMs);
   /// Mosaic cell / blur radius in pixels for a frame [fw] x [fh] (privacyCellPx / privacyBlurRadiusPx in C++).
   int cellPx(double fw, double fh) => math.max(4, (strength * 0.06 * math.min(fw, fh)).round());
   int blurPx(double fw, double fh) => math.max(2, (strength * 0.04 * math.min(fw, fh)).round());

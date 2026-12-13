@@ -10,7 +10,7 @@
 #include "video/video.hpp"
 
 using namespace cc;
-struct cc_document { EditableDocument ed; mutable std::mutex m; explicit cc_document(Json d) : ed(std::move(d)) {} };
+struct cc_document { EditableDocument ed; mutable std::mutex m; double timeMs = -1; explicit cc_document(Json d) : ed(std::move(d)) {} };
 struct cc_renderer {
   Renderer r;
   // latest-wins preview worker
@@ -163,7 +163,7 @@ cc_status cc_render_preview_rgba(cc_renderer* r, const cc_document* d, uint32_t 
   return run([&] {
     if (!r || !d || !dst || !ow || !oh || maxW == 0 || maxH == 0) throw Error(1, "bad argument");
     Json doc; std::string today;
-    { std::lock_guard<std::mutex> l(d->m); doc = d->ed.json(); today = d->ed.today(); }
+    { std::lock_guard<std::mutex> l(d->m); doc = d->timeMs >= 0 ? timeFilteredDoc(d->ed.json(), d->timeMs) : d->ed.json(); today = d->ed.today(); }
     std::lock_guard<std::mutex> l(r->r.mutex());
     Layout L = computeLayout(doc, defaultShaper());
     float scale = std::min(maxW / L.frameW, maxH / std::max(1.f, L.frameH));
@@ -179,7 +179,7 @@ cc_status cc_render_layers_rgba(cc_renderer* r, const cc_document* d, uint32_t m
   return run([&] {
     if (!r || !d || !ow || !oh || maxW == 0 || maxH == 0) throw Error(1, "bad argument");
     Json doc; std::string today;
-    { std::lock_guard<std::mutex> l(d->m); doc = d->ed.json(); today = d->ed.today(); }
+    { std::lock_guard<std::mutex> l(d->m); doc = d->timeMs >= 0 ? timeFilteredDoc(d->ed.json(), d->timeMs) : d->ed.json(); today = d->ed.today(); }
     std::lock_guard<std::mutex> l(r->r.mutex());
     Layout L = computeLayout(doc, defaultShaper());
     float scale = std::min(maxW / L.frameW, maxH / std::max(1.f, L.frameH));
@@ -195,12 +195,22 @@ cc_status cc_render_layers_rgba(cc_renderer* r, const cc_document* d, uint32_t m
     *ow = lease->w; *oh = lease->h;
   });
 }
+void cc_document_set_time_ms(cc_document* d, double ms) { if (!d) return; std::lock_guard<std::mutex> l(d->m); d->timeMs = ms; }
+cc_status cc_render_stickers_png(cc_renderer* r, const cc_document* d, const char* ids_json, const char* out) {
+  return run([&] {
+    if (!r || !d || !out) throw Error(1, "null argument");
+    Json doc; { std::lock_guard<std::mutex> l(d->m); doc = d->ed.json(); }
+    Json ids = ids_json ? parse(ids_json) : Json();
+    std::lock_guard<std::mutex> l(r->r.mutex());
+    if (!r->r.renderStickersPng(doc, ids, out)) throw Error(3, "could not write PNG");
+  });
+}
 uint64_t cc_renderer_overlay_rasterizations(const cc_renderer* r) { return r->r.overlayRasterizations(); }
 cc_status cc_preview_request(cc_renderer* r, const cc_document* d, uint32_t mw, uint32_t mh) {
   return run([&] {
     if (!r || !d || !mw || !mh) throw Error(1, "bad argument");
     Json doc; std::string today;
-    { std::lock_guard<std::mutex> l(d->m); doc = d->ed.json(); today = d->ed.today(); }
+    { std::lock_guard<std::mutex> l(d->m); doc = d->timeMs >= 0 ? timeFilteredDoc(d->ed.json(), d->timeMs) : d->ed.json(); today = d->ed.today(); }
     { std::lock_guard<std::mutex> l(r->pm); r->reqDoc = std::move(doc); r->reqToday = today; r->reqW = mw; r->reqH = mh; r->pending = true;
       if (!r->worker.joinable()) r->worker = std::thread([r] { r->loop(); }); }
     r->pcv.notify_one();

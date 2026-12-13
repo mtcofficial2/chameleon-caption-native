@@ -95,6 +95,12 @@ CC_API cc_status cc_render_preview_rgba(cc_renderer* r, const cc_document* doc, 
 CC_API cc_status cc_render_layers_rgba(cc_renderer* r, const cc_document* doc, uint32_t max_w, uint32_t max_h,
                                        uint8_t* base, uint8_t* card, uint8_t* top, uint32_t dst_stride, uint32_t* out_w, uint32_t* out_h);
 CC_API uint64_t cc_renderer_overlay_rasterizations(const cc_renderer* r);
+/* v2.2.2: live-preview playhead (edit-timeline ms) for timed stickers; < 0 shows every sticker. Affects the preview
+ * and layer renders only, never cc_render_png. */
+CC_API void cc_document_set_time_ms(cc_document* doc, double ms);
+/* v2.2.2: renders only the stickers whose ids are in ids_json (a JSON array; NULL = all) on a transparent frame at the
+ * PNG export scale (a timed sticker layer for the MP4 exporters). */
+CC_API cc_status cc_render_stickers_png(cc_renderer* r, const cc_document* doc, const char* ids_json, const char* out_path);
 /* Non-blocking preview: request snapshots the document and returns immediately; a renderer-owned
    worker thread renders the latest request only (latest-wins, no backlog). cc_preview_copy copies
    the newest finished frame into dst if its sequence number is greater than last_seq and returns 1. */

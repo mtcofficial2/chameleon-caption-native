@@ -42,6 +42,8 @@ import 'post_import_sheet.dart' show postImageOutPath;
 import 'x_link_sheet.dart';
 import '../wave3a.dart';
 import 'wave3a_widgets.dart';
+import '../wave3c.dart';
+import 'wave3c_widgets.dart';
 
 /// Pixel size the live editor preview is rendered at: the stage's on-screen size x devicePixelRatio (1 canvas pixel per device pixel), but never below
 /// 1080 px wide (supersampled, so captions and photos stay razor-sharp even on low-DPI screens) and never above 1440 x 2560 so editing stays fast.
@@ -109,6 +111,9 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
   void initState() {
     EyedropperSource.current = _eyedropperImage;
     super.initState();
+    VideoClock.timelineMs = () { final ss = s; return ss == null ? 0 : _timelineMs(ss); };
+    VideoClock.durationMs = () { final ss = s; return ss == null ? 0 : timingDurationMs(ss.document, clip: (widget.state.engine.getPref('clip:${ss.document['id']}') as String?) ?? 'clip'); };
+    _pos.addListener(_syncTimedPreview);
     widget.state.xTweets.init().then((_) {
       if (mounted) setState(() {});
     });
@@ -280,6 +285,9 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
   @override
   void dispose() {
     if (EyedropperSource.current == _eyedropperImage) EyedropperSource.current = null;
+    VideoClock.timelineMs = null;
+    VideoClock.durationMs = null;
+    _pos.removeListener(_syncTimedPreview);
     widget.state.pendingShare.removeListener(_askShare);
     NativeVideo.musicClose().catchError((Object _) {});
     _ticker.dispose();
@@ -501,7 +509,106 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     });
   }
 
+  // v2.2.2 timed stickers: the C++ preview hides stickers outside their window at the playhead (re-rendered only when
+  // the visible set changes).
+  String _timedKey = '';
+  void _syncTimedPreview() {
+    final ss = s;
+    if (ss is! FfiSession) return;
+    final timed = ss.document['kind'] == 'video' && hasTimedStickers(ss.document);
+    if (!timed) {
+      if (_timedKey.isNotEmpty) {
+        _timedKey = '';
+        ss.setPlayheadMs(null);
+        _requestPreview();
+      }
+      return;
+    }
+    final ms = _timelineMs(ss);
+    ss.setPlayheadMs(ms);
+    final key = 'on:${activeTimedKey(ss.document, ms)}';
+    if (key != _timedKey) {
+      _timedKey = key;
+      _requestPreview();
+    }
+  }
+
+  /// v2.2.2: MP4 overlay PNG without the timed stickers (they become separate timed layers).
+  Future<String?> _untimedOverlayPng(EditorSession ss, String path) async {
+    if (!hasTimedStickers(ss.document) || ss is! FfiSession) return ss.exportPng(path);
+    final clone = Map<String, dynamic>.from(jsonDecode(ss.toJson()) as Map);
+    final file = clone.containsKey('document') ? (clone['document'] as Map).cast<String, dynamic>() : clone;
+    file['overlays'] = untimedStickers(ss.document);
+    final c = widget.state.engine.openDocument(jsonEncode(clone));
+    if (c is FfiSession) ss.assets.forEach(c.setAsset);
+    try {
+      return await c.exportPng(path);
+    } finally {
+      c.dispose();
+    }
+  }
+
+  /// v2.2.2: one transparent PNG per timed sticker + its window, for VideoExporter / PhotoVideoExporter.
+  Future<List<Map<String, Object?>>> _timedLayerArgs(EditorSession ss, String dir) async {
+    if (ss is! FfiSession) return const [];
+    final out = <Map<String, Object?>>[];
+    final stamp = DateTime.now().microsecondsSinceEpoch;
+    for (final (i, o) in timedStickers(ss.document).indexed) {
+      final p = '$dir/timed_${stamp}_$i.png';
+      if (await ss.exportStickersPng(['${o['id']}'], p) == null) out.add({'path': p, 'startMs': o['startMs'], 'endMs': o['endMs']});
+    }
+    return out;
+  }
+
+  Future<ExportOutcome> _extractAudio(EditorSession ss, AudioFormat format) async {
+    final clip = widget.state.engine.getPref('clip:${ss.document['id']}');
+    if (clip is! String) throw StateError('Choose a video first (Media).');
+    widget.state.saveCurrent();
+    final (start, end) = _trim(ss);
+    final p3 = await phase3ExportArgs(ss, clip, start, end);
+    p3.remove('layers');
+    final args = _checkedExportArgs({'src': clip, ...extractAudioArgs(p3, format, '${safeBaseName('${ss.document['name']}')}_${DateTime.now().millisecondsSinceEpoch}_audio')});
+    MediaService.wire();
+    final r = await MediaService.extractAudio(args);
+    final kb = ((r['bytes'] as num) / 1024).round();
+    return ExportOutcome(r['saved'] as String?, 'Saved ${format.id.toUpperCase()} audio · ${((r['durationMs'] as num) / 1000).toStringAsFixed(1)} s · ${kb >= 1024 ? '${(kb / 1024).toStringAsFixed(1)} MB' : '$kb KB'}');
+  }
+
+  Future<void> _showClipVolume(EditorSession ss) async {
+    final l = _segs(ss);
+    if (l.isEmpty) return;
+    await showProSheet<void>(context, heightFactor: 0.6, builder: (_) => SingleChildScrollView(
+      padding: const EdgeInsets.all(20),
+      child: ClipVolumePanel(segments: l, selected: _seg, onStart: ss.beginGroup, onEnd: ss.endGroup, onChanged: (n) => _setSegments(ss, n)),
+    ));
+  }
+
+  Future<void> _showRemoveSilences(EditorSession ss) async {
+    final base = _segs(ss);
+    if (base.isEmpty) {
+      _flash('Choose a video first.');
+      return;
+    }
+    await showProSheet<void>(context, heightFactor: 0.62, builder: (sheet) => SingleChildScrollView(
+      padding: const EdgeInsets.all(20),
+      child: SilencePanel(
+        segments: base,
+        analyze: (segs) => MediaService.analyzeLoudness([for (final g in segs) g.toJson()]),
+        onApply: (plan) {
+          ss.beginGroup();
+          _setSegments(ss, plan.segments);
+          ss.endGroup();
+          _seg = 0;
+          Navigator.pop(sheet);
+          _ensureSegmentLoaded(ss);
+          _flash('Jump-cuts applied · ${plan.summary().replaceFirst('Found ', '')} · Undo to restore');
+        },
+      ),
+    ));
+  }
+
   void _changed() {
+    _syncTimedPreview();
     _requestPreview();
     _save?.cancel();
     _save = Timer(const Duration(milliseconds: 700), widget.state.saveCurrent);
@@ -791,6 +898,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
         still: kind == DesignKind.video ? null : _still,
         slidesVideo: widget.state.carouselFor(ss.document['id'] as String) == null ? null : _exportSlidesVideo,
         projectMusic: (ss.document['video'] as Map?)?['bgAudioPath'] as String?,
+        extractAudio: kind == DesignKind.video ? (format) => _extractAudio(ss, format) : null,
       ));
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -945,7 +1053,10 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
                 ),
               if (kind == DesignKind.photoGraphic) Positioned.fill(child: WaveformOverlay(settings: waveformOf(ss.document), levels: levelsAt(null, waveformPreviewFps, 600))),
               // privacy boxes: live blur / mosaic over the clip (photos are blurred by the C++ renderer) + drag / resize
-              if (movable) Positioned.fill(child: PrivacyBoxesOverlay(session: ss, onChanged: _changed, isVideo: isVideo)),
+              if (movable && isVideo)
+                Positioned.fill(child: ValueListenableBuilder<double>(valueListenable: _pos, builder: (context, _, __) => PrivacyBoxesOverlay(session: ss, onChanged: _changed, isVideo: true, timelineMs: _timelineMs(ss))))
+              else if (movable)
+                Positioned.fill(child: PrivacyBoxesOverlay(session: ss, onChanged: _changed, isVideo: isVideo)),
               // platform safe-zone guides: editor only, never part of the C++ render or any export
               if (movable)
                 Positioned.fill(
@@ -1421,6 +1532,13 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
           const SizedBox(width: 6),
           ProPill(dense: true, icon: Icons.chevron_right_rounded, label: 'Move', on: false, onTap: _seg >= l.length - 1 ? null : () { _setSegments(ss, moveSegment(l, _seg, _seg + 1)); _seg++; setState(() {}); }),
         ],
+        if (multi) ...[
+          const SizedBox(width: 6),
+          ProPill(key: const ValueKey('clip-volume'), dense: true, icon: l[_seg.clamp(0, l.length - 1)].volume <= 0 ? Icons.volume_off_rounded : Icons.volume_up_rounded,
+              label: 'Clip volume · ${volumeLabel(l[_seg.clamp(0, l.length - 1)].volume)}', on: false, onTap: () => _showClipVolume(ss)),
+        ],
+        const SizedBox(width: 6),
+        ProPill(key: const ValueKey('remove-silences'), dense: true, icon: Icons.graphic_eq_rounded, label: 'Remove silences', on: false, onTap: () => _showRemoveSilences(ss)),
         const SizedBox(width: 6),
         ProPill(key: const ValueKey('freeze-frame'), dense: true, icon: Icons.pause_presentation_outlined, label: 'Freeze frame', on: false, onTap: () {
           final l = addFreezeAt(freezeFramesOf(_vid(ss)), _timelineMs(ss));
@@ -1644,11 +1762,15 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     final fw = (layout['frame']['width'] as num).toDouble(), fh = (layout['frame']['height'] as num).toDouble();
     final dir = await getTemporaryDirectory();
     final overlay = '${dir.path}/overlay_${DateTime.now().microsecondsSinceEpoch}.png';
-    final err = await ss.exportPng(overlay);
+    final err = await _untimedOverlayPng(ss, overlay);
     if (err != null) throw StateError(err);
+    final timedLayers = await _timedLayerArgs(ss, dir.path);
+    if (ss is FfiSession && timedLayers.isNotEmpty) ss.setPlayheadMs(1 << 40);  // animated card layers without the timed stickers
     final (start, end0) = _trim(ss);
     final end = math.min(end0, start + maxExportSeconds);
     final p3 = await phase3ExportArgs(ss, clip, start, end0);
+    _timedKey = '';
+    _syncTimedPreview();
     final plan = presetPlan(preset, fw, fh, (p3['outputSeconds'] as num).toDouble());
     final bg = doc['canvas']['background'] as Map<String, dynamic>;
     final sw = Stopwatch()..start();
@@ -1666,6 +1788,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
       'audio': true,
       'bitrate': plan.videoBps,
       ...p3,
+      if (timedLayers.isNotEmpty) 'timedLayers': timedLayers,
       if (name != null) 'name': name,
       'notify': notify,
       'title': '${doc['name']} · ${preset.label}',
@@ -1737,8 +1860,9 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     final fw = (layout['frame']['width'] as num).toDouble(), fh = (layout['frame']['height'] as num).toDouble();
     final dir = await getTemporaryDirectory();
     final overlay = '${dir.path}/overlay_bg_${DateTime.now().microsecondsSinceEpoch}.png';
-    final err = await c.exportPng(overlay);
+    final err = await _untimedOverlayPng(c, overlay);
     if (err != null) throw StateError(err);
+    final timedLayers = await _timedLayerArgs(c, dir.path);
     final v = doc['video'] as Map<String, dynamic>;
     final dur = ((v['sourceDuration'] as num?) ?? 0).toDouble();
     final start = ((v['trimStart'] as num?) ?? 0).toDouble();
@@ -1755,6 +1879,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
       'focusY': (bg['focus']?['y'] as num?)?.toDouble() ?? 0.5,
       ...bgXformExportArgs(doc),
       'trimStart': start, 'trimEnd': end, 'audio': true, 'bitrate': plan.videoBps, ...p3,
+      if (timedLayers.isNotEmpty) 'timedLayers': timedLayers,
       if (name != null) 'name': name, 'notify': true, 'title': '${doc['name']} · ${preset.label}',
     }));
     return r['saved'] as String?;
@@ -1874,6 +1999,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     final file = clone.containsKey('document') ? (clone['document'] as Map).cast<String, dynamic>() : clone;
     (file['canvas'] as Map)['background'] = {'type': 'transparent'};
     file.remove('privacyBoxes');
+    file['overlays'] = untimedStickers(ss.document);  // v2.2.2 timed stickers are separate layers
     file.remove('grade');
     final c = widget.state.engine.openDocument(jsonEncode(clone));
     if (ss is FfiSession) ss.assets.forEach(c.setAsset);
@@ -1903,6 +2029,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
       'fadeOut': 1.5,
       ...wave2cExportArgs(doc),
       ...wave2dReelArgs(doc),
+      'timedLayers': await _timedLayerArgs(ss, dir.path),
       'name': '${safeBaseName('${doc['name']}')}_${DateTime.now().millisecondsSinceEpoch}_reel.mp4',
     });
     final saved = r['saved'] as String?;

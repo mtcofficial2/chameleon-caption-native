@@ -7,6 +7,8 @@ import '../phase2.dart';
 import '../wave2c.dart';
 import '../wave3a.dart';
 import 'wave2c_widgets.dart';
+import 'wave3c_widgets.dart';
+import '../wave3c.dart';
 import 'pro_widgets.dart';
 import 'theme.dart';
 
@@ -19,7 +21,10 @@ class ExportOutcome {
 
 /// What the Export & Share sheet can ask the editor to do.
 class ExportActions {
-  const ExportActions({required this.single, required this.batch, this.cover, this.background, this.slides, this.slideCount = 0, this.clipMissing, this.relink, this.reel, this.pickMusic, this.still, this.slidesVideo, this.projectMusic});
+  const ExportActions({required this.single, required this.batch, this.cover, this.background, this.slides, this.slideCount = 0, this.clipMissing, this.relink, this.reel, this.pickMusic, this.still, this.slidesVideo, this.projectMusic, this.extractAudio});
+
+  /// v2.2.2: video projects -> audio only (M4A AAC or WAV PCM) into Music/Chameleon.
+  final Future<ExportOutcome> Function(AudioFormat format)? extractAudio;
 
   /// v2.2.0: still image format for PNG exports (Photo / Text Card / carousel slides). null = PNG only (video projects).
   final ValueNotifier<StillFormat>? still;
@@ -343,6 +348,8 @@ class _ExportSheetState extends State<_ExportSheet> {
                     : Text('Export 9:16, 4:5 and 1:1 in one tap', style: Pro.caption),
               ),
             if (widget.actions.still != null && (!_mp4 || widget.actions.slides != null)) _stillFormatSection(widget.actions.still!),
+            if (_isVideo && widget.actions.extractAudio != null)
+              ExtractAudioSection(busy: _busy, onExtract: (f) => _run(() async => [await widget.actions.extractAudio!(f)])),
             if (widget.actions.slides != null)
               ProSection(
                 label: 'Carousel',

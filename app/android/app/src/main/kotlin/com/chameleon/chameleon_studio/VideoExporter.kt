@@ -42,7 +42,15 @@ import kotlin.math.pow
 import kotlin.math.roundToLong
 
 /** One piece of the edit: [startUs, endUs] of a source clip. */
-data class Segment(val path: String, val startUs: Long, val endUs: Long)
+data class Segment(val path: String, val startUs: Long, val endUs: Long, val volume: Double = 1.0)
+/** v2.2.2 Wave 3C: a timed sticker layer (full-frame transparent PNG from the C++ core) visible in [startMs, endMs) of the edit timeline. */
+data class TimedLayer(val path: String, val startMs: Long?, val endMs: Long?) {
+    fun activeAt(ms: Long): Boolean = (startMs == null || ms >= startMs) && (endMs == null || ms < endMs)
+    companion object {
+        fun list(a: List<*>?): List<TimedLayer> = (a ?: emptyList<Any>()).mapNotNull { e -> (e as? Map<*, *>)?.let { m ->
+            (m["path"] as String?)?.takeIf { File(it).exists() }?.let { TimedLayer(it, (m["startMs"] as Number?)?.toLong(), (m["endMs"] as Number?)?.toLong()) } } }
+    }
+}
 data class Cue(val startMs: Long, val endMs: Long, val text: String, val words: List<Word> = emptyList())
 
 /**
@@ -103,7 +111,10 @@ class VideoExporter(
     private val bgRotation: Int = 0,
     private val bgFlipH: Boolean = false,
     private val bgFlipV: Boolean = false,
+    private val timedLayers: List<TimedLayer> = emptyList(),
 ) {
+    private val timedTex = IntArray(timedLayers.size)
+    private fun tlMs(tlUs: Long): Long = (tlUs / 1000.0 * speed).toLong()
     private var waveBars: FloatArray? = null
     private var waveTex = 0
     private var waveBmp: Bitmap? = null
@@ -138,7 +149,7 @@ class VideoExporter(
 
     private fun clipLabel(i: Int) = if (segments.size > 1) "video clip " + (i + 1) else "video clip"
 
-    private val passthrough: Boolean get() = segments.size == 1 && freezes.isEmpty() && speed == 1.0 && abs(clipVolume - 1.0) < 1e-6 && fadeInSec <= 0 && fadeOutSec <= 0 && bgAudio.isNullOrEmpty() && voiceover == null && !audioCleanup && waveform == null
+    private val passthrough: Boolean get() = segments.size == 1 && freezes.isEmpty() && speed == 1.0 && abs(clipVolume - 1.0) < 1e-6 && segments.all { abs(it.volume - 1.0) < 1e-6 } && fadeInSec <= 0 && fadeOutSec <= 0 && bgAudio.isNullOrEmpty() && voiceover == null && !audioCleanup && waveform == null
 
     private fun rotationOf(path: String): Int = runCatching {
         val m = MediaSources.openRetriever(path, "video clip")
@@ -447,6 +458,10 @@ class VideoExporter(
                 if (bmp != null) { overlayTex = upload(bmp); bmp.recycle() }
             }
         }
+        for ((i, tl) in timedLayers.withIndex()) {
+            val bmp = BitmapFactory.decodeFile(tl.path, BitmapFactory.Options().apply { inPremultiplied = true })
+            if (bmp != null) { timedTex[i] = upload(bmp); bmp.recycle() }
+        }
     }
 
     private fun fb(vararg v: Float): FloatBuffer = ByteBuffer.allocateDirect(v.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().apply { put(v); position(0) }
@@ -532,7 +547,7 @@ class VideoExporter(
             GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(program, "uSt"), 1, false, st, 0)
         }
         drawQuad(program, pos, uv)
-        if (p != null) { p.unbind(); p.compose(grade, boxes, dip, prevMix, false) }
+        if (p != null) { p.unbind(); p.compose(grade, PrivacyBoxParam.active(boxes, tlMs(tlUs)), dip, prevMix, false) }
         drawWaveform(outUs)
         drawOverlays(outUs, tlUs)
     }
@@ -541,7 +556,7 @@ class VideoExporter(
     private fun drawHeld(outUs: Long, tlUs: Long, dip: Float, prevMix: Float, callout: String) {
         val p = post ?: return
         GLES20.glViewport(0, 0, w, h)
-        p.compose(grade, boxes, dip, prevMix, false)
+        p.compose(grade, PrivacyBoxParam.active(boxes, tlMs(tlUs)), dip, prevMix, false)
         drawWaveform(outUs)
         drawOverlays(outUs, tlUs)
         if (callout.isNotBlank()) {
@@ -561,6 +576,7 @@ class VideoExporter(
             drawLayer(layerTex[1], alpha.toFloat(), dy.toFloat())
             drawLayer(layerTex[2], 1f)
         } else drawLayer(overlayTex, 1f)
+        if (timedLayers.isNotEmpty()) { val ms = tlMs(tlUs); for ((i, tl) in timedLayers.withIndex()) if (tl.activeAt(ms) && timedTex[i] != 0) drawLayer(timedTex[i], 1f) }
         updateSubtitle(tlUs)
         if (subVisible) drawLayer(subTex, 1f)
         drawLowerThirds(tlUs)
@@ -692,6 +708,8 @@ class AudioMixer(
     private val duckDb: Double = -12.0,
     private val cleanup: Boolean = false,
     private val waveform: Boolean = false,
+    /** v2.2.2 Extract audio: write the final mix as 16-bit PCM WAV here instead of encoding AAC. */
+    private val wavPath: String? = null,
     private val progress: (Double) -> Unit,
 ) {
     class Packet(val data: ByteArray, val ptsUs: Long, val flags: Int)
@@ -723,6 +741,7 @@ class AudioMixer(
             var written = 0L
             var clipWritten = 0L
             var nextFreeze = 0
+            var segGain = 1.0
             fun emit(n: Int, clipLive: Boolean) {
                 for (i in 0 until n * 2) voBuf[i] = 0f
                 if (voSrc != null && written + n > voStart) {
@@ -734,7 +753,7 @@ class AudioMixer(
                 for (f in 0 until n) {
                     val pos = written + f
                     val inVo = pos in voStart until voEnd
-                    val g = clipVolume * (if (inVo) vo!!.originalVolume else 1.0)
+                    val g = clipVolume * segGain * (if (inVo) vo!!.originalVolume else 1.0)
                     val vg = vo?.volume ?: 0.0
                     for (c in 0 until 2) {
                         val cl = if (clipLive) clipBuf[f * 2 + c] * g else 0.0
@@ -757,7 +776,8 @@ class AudioMixer(
                 for (seg in segments) {
                     val segFrames = ((seg.endUs - seg.startUs) / speed / 1e6 * RATE).roundToLong()
                     // clips without a decodable audio track (or muted, e.g. a photo Reel) contribute silence
-                    val src = if (clipVolume <= 0.0) null else runCatching { StretchedPcm(PcmSource.open(seg.path, seg.startUs, seg.endUs, 1.0, false, "clip audio"), speed) }
+                    segGain = seg.volume.coerceIn(0.0, 2.0)
+                    val src = if (clipVolume <= 0.0 || segGain <= 0.0) null else runCatching { StretchedPcm(PcmSource.open(seg.path, seg.startUs, seg.endUs, 1.0, false, "clip audio"), speed) }
                         .onFailure { e -> Log.i("ChameleonExport", "no clip audio for " + File(seg.path).name + ": " + e.message) }.getOrNull()
                     var done = 0L
                     try {
@@ -791,9 +811,8 @@ class AudioMixer(
             setInteger(MediaFormat.KEY_BIT_RATE, 160_000)
             setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384)
         }
-        val enc = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
-        enc.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-        enc.start()
+        val encOrNull = if (wavPath == null) MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC).also { it.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE); it.start() } else null
+        val wav = wavPath?.let { java.io.RandomAccessFile(it, "rw").apply { setLength(0); write(ByteArray(44)) } }
         val packets = ArrayList<Packet>()
         var outFormat: MediaFormat? = null
         val info = MediaCodec.BufferInfo()
@@ -820,6 +839,7 @@ class AudioMixer(
         var written = 0L
 
         fun drain(eos: Boolean) {
+            val enc = encOrNull ?: return
             var idle = 0  // v2.1.2: bounded EOS wait
             while (true) {
                 val ix = enc.dequeueOutputBuffer(info, if (eos) 10_000 else 0)
@@ -836,6 +856,8 @@ class AudioMixer(
             }
         }
         fun feed(data: ByteArray, len: Int, ptsUs: Long, eos: Boolean) {
+            if (wav != null) { if (len > 0) wav.write(data, 0, len); return }
+            val enc = encOrNull!!
             var off = 0
             while (off < len || (eos && off == len)) {
                 val ix = enc.dequeueInputBuffer(10_000)
@@ -895,11 +917,20 @@ class AudioMixer(
             drain(true)
         } finally {
             ch.close()
-            runCatching { enc.stop() }; enc.release(); bg?.release()
+            encOrNull?.let { e -> runCatching { e.stop() }; e.release() }; bg?.release()
+            if (wav != null) {
+                val dataLen = (wav.length() - 44).coerceAtLeast(0)
+                val hdr = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
+                hdr.put("RIFF".toByteArray()); hdr.putInt((36 + dataLen).toInt()); hdr.put("WAVE".toByteArray())
+                hdr.put("fmt ".toByteArray()); hdr.putInt(16); hdr.putShort(1); hdr.putShort(2); hdr.putInt(RATE); hdr.putInt(RATE * 4); hdr.putShort(4); hdr.putShort(16)
+                hdr.put("data".toByteArray()); hdr.putInt(dataLen.toInt())
+                wav.seek(0); wav.write(hdr.array()); wav.close()
+            }
             if (limiter != 0L) AudioDsp.free(limiter)
             if (ducker != 0L) AudioDsp.free(ducker)
             if (wave != 0L) AudioDsp.free(wave)
         }
+        if (wav != null) return Result(MediaFormat.createAudioFormat("audio/raw", RATE, 2), emptyList(), bars)
         val of = outFormat ?: return null
         return Result(of, packets, bars)
     }

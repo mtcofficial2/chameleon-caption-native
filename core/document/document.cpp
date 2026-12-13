@@ -1,3 +1,4 @@
+#include <cctype>
 #include "document/document.hpp"
 #include <algorithm>
 #include <cmath>
@@ -261,7 +262,9 @@ Json readSegments(const Json& row) {
     if (!path || !notBlank(*path) || !a || !b) continue;
     double st = std::round(*a), en = std::round(*b);
     if (en - st < kMinSegmentMs) continue;
-    out.push_back(Json{{"path", *path}, {"startMs", static_cast<int64_t>(st)}, {"endMs", static_cast<int64_t>(en)}});
+    Json seg{{"path", *path}, {"startMs", static_cast<int64_t>(st)}, {"endMs", static_cast<int64_t>(en)}};
+    if (auto vol = numberIn(at(s, "volume"), -1e9, 1e9)) seg["volume"] = num(std::round(std::clamp(*vol, 0.0, 2.0) * 100) / 100);  // v2.2.2 per-clip volume
+    out.push_back(seg);
   }
   return out;
 }
@@ -471,10 +474,15 @@ Json readPrivacyBoxes(const Json& row) {
     double w = cl(at(it, "w"), kPrivacyMin, kPrivacyMax, 0.3), h = cl(at(it, "h"), kPrivacyMin, kPrivacyMax, 0.2);
     double x = cl(at(it, "x"), 0, 1, 0.35), y = cl(at(it, "y"), 0, 1, 0.3);
     x = std::min(x, 1 - w); y = std::min(y, 1 - h);
-    out.push_back(Json{{"id", id && notBlank(*id) ? *id : "pb" + std::to_string(out.size() + 1)},
-                       {"style", at(it, "style") == "pixelate" ? "pixelate" : "blur"},
-                       {"x", r3(x)}, {"y", r3(y)}, {"w", r3(w)}, {"h", r3(h)},
-                       {"strength", r3(cl(at(it, "strength"), kPrivacyStrengthMin, kPrivacyStrengthMax, kPrivacyStrengthDefault))}});
+    const Json& st = at(it, "style");
+    std::string style = st == "pixelate" ? "pixelate" : st == "solid" ? "solid" : "blur";
+    Json o{{"id", id && notBlank(*id) ? *id : "pb" + std::to_string(out.size() + 1)},
+           {"style", style},
+           {"x", r3(x)}, {"y", r3(y)}, {"w", r3(w)}, {"h", r3(h)},
+           {"strength", r3(cl(at(it, "strength"), kPrivacyStrengthMin, kPrivacyStrengthMax, kPrivacyStrengthDefault))}};
+    if (style == "solid") o["color"] = hexColorOr(at(it, "color"), "#000000");  // v2.2.2 solid redaction bar
+    readTiming(it, o);
+    out.push_back(o);
   }
   return out;
 }
@@ -624,9 +632,46 @@ Json readOverlays(const Json& row) {
     o["x"] = num(clampNum(at(it, "x"), 0, 1, 0.5)); o["y"] = num(clampNum(at(it, "y"), 0, 1, 0.5));
     o["scale"] = num(clampNum(at(it, "scale"), 0.25, 3.0, 1)); o["rotation"] = num(clampNum(at(it, "rotation"), -180, 180, 0));
     o["opacity"] = num(clampNum(at(it, "opacity"), 0.1, 1.0, 1)); o["aspect"] = num(clampNum(at(it, "aspect"), 0.1, 10, 1));
+    readTiming(it, o);
     out.push_back(o);
   }
   return out;
+}
+
+void readTiming(const Json& in, Json& out) {
+  if (!in.is_object()) return;
+  auto a = numberIn(at(in, "startMs"), 0, 1e9), b = numberIn(at(in, "endMs"), 0, 1e9);
+  if (a) out["startMs"] = static_cast<int64_t>(std::llround(*a));
+  if (b && (!a || *b - *a >= 100)) out["endMs"] = static_cast<int64_t>(std::llround(*b));
+  if (a && !b && *a <= 0) out.erase("startMs");
+}
+
+bool hasTiming(const Json& item) { return item.is_object() && (item.contains("startMs") || item.contains("endMs")); }
+
+bool timingActiveAt(const Json& item, double ms) {
+  if (!item.is_object()) return true;
+  if (item.contains("startMs") && item["startMs"].is_number() && ms < item["startMs"].get<double>()) return false;
+  if (item.contains("endMs") && item["endMs"].is_number() && ms >= item["endMs"].get<double>()) return false;
+  return true;
+}
+
+Json timeFilteredDoc(const Json& doc, double ms) {
+  Json d = doc;
+  for (auto key : {"overlays", "privacyBoxes"}) {
+    if (!d.contains(key) || !d[key].is_array()) continue;
+    Json keep = Json::array();
+    for (auto& it : d[key]) if (timingActiveAt(it, ms)) keep.push_back(it);
+    d[key] = keep;
+  }
+  return d;
+}
+
+std::string hexColorOr(const Json& v, const std::string& fallback) {
+  if (!v.is_string()) return fallback;
+  std::string s = v.get<std::string>();
+  if (s.size() != 7 || s[0] != '#') return fallback;
+  for (size_t i = 1; i < 7; ++i) { if (!std::isxdigit(static_cast<unsigned char>(s[i]))) return fallback; s[i] = static_cast<char>(std::toupper(static_cast<unsigned char>(s[i]))); }
+  return s;
 }
 
 Json defaultBgTransform() { return Json{{"rotation", 0}, {"flipH", false}, {"flipV", false}}; }

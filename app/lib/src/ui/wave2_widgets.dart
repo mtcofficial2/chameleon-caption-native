@@ -5,6 +5,8 @@ import '../app_state.dart';
 import '../engine/engine.dart';
 import '../media.dart';
 import '../wave2.dart';
+import '../wave3c.dart';
+import 'wave3c_widgets.dart';
 import 'pro_widgets.dart';
 import 'theme.dart';
 
@@ -100,7 +102,7 @@ class _StickersSectionState extends State<StickersSection> {
             for (final (i, o) in list.indexed)
               ChoiceChip(
                 key: ValueKey('sticker-chip-$i'),
-                label: Text(o['kind'] == 'image' ? 'PNG ${i + 1}' : '${o['badgeType']}'.toUpperCase()),
+                label: Text((o['kind'] == 'image' ? 'PNG ${i + 1}' : '${o['badgeType']}'.toUpperCase()) + (TimeWindow.of(o).timed ? ' ⏱' : '')),
                 selected: identical(o, sel) || o['id'] == sel?['id'],
                 onSelected: (_) => setState(() => _selected = o['id'] as String),
               ),
@@ -123,6 +125,16 @@ class _StickersSectionState extends State<StickersSection> {
                 (v) => _write(StickerOps.update(StickerOps.of(s.document), sel['id'] as String, {'rotation': v.roundToDouble()}))),
             _slider('Opacity', (sel['opacity'] as num).toDouble(), 0.1, 1, (v) => '${(v * 100).round()}%',
                 (v) => _write(StickerOps.update(StickerOps.of(s.document), sel['id'] as String, {'opacity': (v * 100).round() / 100}))),
+            if (s.document['kind'] != 'caption-card')
+              TimingControls(
+                idPrefix: 'sticker-timing',
+                window: TimeWindow.of(sel),
+                durationMs: VideoClock.durationMs?.call() ?? timingDurationMs(s.document, clip: 'clip'),
+                playheadMs: s.document['kind'] == 'video' ? VideoClock.timelineMs : null,
+                onStart: s.beginGroup,
+                onEnd: s.endGroup,
+                onChanged: (w) => _write([for (final o in StickerOps.of(s.document)) o['id'] == sel['id'] ? w.applyTo(o) : o]),
+              ),
             Align(
               alignment: Alignment.centerLeft,
               child: OutlinedButton.icon(

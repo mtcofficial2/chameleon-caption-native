@@ -65,6 +65,14 @@ extern const char* const kBadgeTypes[6];
 bool isCardStyle(const std::string& s);
 constexpr size_t kMaxOverlays = 24;
 Json readOverlays(const Json& value);
+// v2.2.2 Wave 3C: optional timing window {startMs, endMs} (edit-timeline ms) on stickers and privacy boxes; absent = whole video.
+void readTiming(const Json& in, Json& out);
+bool timingActiveAt(const Json& item, double ms);
+bool hasTiming(const Json& item);
+// Copy of doc with the stickers / privacy boxes that are not visible at ms removed (live preview at the playhead).
+Json timeFilteredDoc(const Json& doc, double ms);
+// "#RRGGBB" (upper-cased) or fallback.
+std::string hexColorOr(const Json& v, const std::string& fallback);
 Json defaultCompareSettings();
 Json readCompareSettings(const Json& value);
 

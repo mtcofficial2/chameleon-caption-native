@@ -45,14 +45,23 @@ data class GradeParams(val brightness: Float = 0f, val contrast: Float = 1f, val
 }
 
 /** Normalized privacy box (x/y top-left), style blur|pixelate, strength 0.2..1. */
-data class PrivacyBoxParam(val pixelate: Boolean, val x: Float, val y: Float, val w: Float, val h: Float, val strength: Float) {
+data class PrivacyBoxParam(val mode: Int, val x: Float, val y: Float, val w: Float, val h: Float, val strength: Float,
+                           val color: Int = Color.BLACK, val startMs: Long? = null, val endMs: Long? = null) {
+    /** 0 blur, 1 pixelate, 2 solid redaction bar (v2.2.2). */
+    val pixelate: Boolean get() = mode == 1
+    val solid: Boolean get() = mode == 2
+    /** v2.2.2: visible at edit-timeline [ms] (no window = always). */
+    fun activeAt(ms: Long): Boolean = (startMs == null || ms >= startMs) && (endMs == null || ms < endMs)
     companion object {
+        fun active(list: List<PrivacyBoxParam>, ms: Long): List<PrivacyBoxParam> = if (list.all { it.startMs == null && it.endMs == null }) list else list.filter { it.activeAt(ms) }
         const val MAX_IN_SHADER = 8
         fun list(a: List<*>?): List<PrivacyBoxParam> = (a ?: emptyList<Any>()).mapNotNull { e ->
             (e as? Map<*, *>)?.let {
                 fun f(k: String, d: Float) = ((it[k] as Number?)?.toFloat() ?: d)
                 val w = f("w", 0.3f).coerceIn(0.05f, 0.9f); val h = f("h", 0.2f).coerceIn(0.05f, 0.9f)
-                PrivacyBoxParam(it["style"] == "pixelate", f("x", 0f).coerceIn(0f, 1f - w), f("y", 0f).coerceIn(0f, 1f - h), w, h, f("strength", 0.7f).coerceIn(0.2f, 1f))
+                val mode = when (it["style"]) { "pixelate" -> 1; "solid" -> 2; else -> 0 }
+                PrivacyBoxParam(mode, f("x", 0f).coerceIn(0f, 1f - w), f("y", 0f).coerceIn(0f, 1f - h), w, h, f("strength", 0.7f).coerceIn(0.2f, 1f),
+                    Wave2Graphics.parseColor(it["color"] as String?, Color.BLACK), (it["startMs"] as Number?)?.toLong(), (it["endMs"] as Number?)?.toLong())
             }
         }.take(MAX_IN_SHADER)
         /** Same pixel sizes as privacyBlurRadiusPx / privacyCellPx in document.cpp. */
@@ -158,14 +167,15 @@ class PostFx(private val w: Int, private val h: Int) {
         val n = min(boxes.size, PrivacyBoxParam.MAX_IN_SHADER)
         GLES20.glUniform1i(loc("uBoxN"), n)
         if (n > 0) {
-            val r = FloatArray(n * 4); val p = FloatArray(n * 2)
+            val r = FloatArray(n * 4); val p = FloatArray(n * 2); val cc = FloatArray(n * 3)
             for (i in 0 until n) {
                 val b = boxes[i]
                 r[i * 4] = b.x; r[i * 4 + 1] = b.y; r[i * 4 + 2] = b.w; r[i * 4 + 3] = b.h
-                p[i * 2] = if (b.pixelate) 1f else 0f
+                p[i * 2] = b.mode.toFloat()
+                cc[i * 3] = Color.red(b.color) / 255f; cc[i * 3 + 1] = Color.green(b.color) / 255f; cc[i * 3 + 2] = Color.blue(b.color) / 255f
                 p[i * 2 + 1] = (if (b.pixelate) PrivacyBoxParam.cellPx(b.strength, w, h) else PrivacyBoxParam.blurPx(b.strength, w, h)).toFloat()
             }
-            GLES20.glUniform4fv(loc("uBox"), n, r, 0); GLES20.glUniform2fv(loc("uBoxP"), n, p, 0)
+            GLES20.glUniform4fv(loc("uBox"), n, r, 0); GLES20.glUniform2fv(loc("uBoxP"), n, p, 0); GLES20.glUniform3fv(loc("uBoxC"), n, cc, 0)
         }
         GLES20.glUniform1f(loc("uScrim"), if (scrim) 1f else 0f)
         val g = grade ?: GradeParams()
@@ -184,14 +194,14 @@ class PostFx(private val w: Int, private val h: Int) {
         const val VS = "attribute vec2 aPos; attribute vec2 aUv; varying vec2 vUv; void main(){ gl_Position = vec4(aPos,0.0,1.0); vUv = aUv; }"
         const val FS = "#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\n" +
             "varying vec2 vUv; uniform sampler2D uSrc; uniform sampler2D uPrev; uniform float uPrevMix; uniform float uDip; uniform vec2 uTexel;" +
-            "uniform int uBoxN; uniform vec4 uBox[8]; uniform vec2 uBoxP[8]; uniform float uScrim;" +
+            "uniform int uBoxN; uniform vec4 uBox[8]; uniform vec2 uBoxP[8]; uniform vec3 uBoxC[8]; uniform float uScrim;" +
             "uniform float uGradeOn; uniform float uB; uniform float uC; uniform float uS; uniform float uW; uniform float uV;" +
             "vec3 src(vec2 p){ vec3 c = texture2D(uSrc, p).rgb; if (uPrevMix > 0.0) c = mix(c, texture2D(uPrev, p).rgb, uPrevMix); return c; }" +
             "vec3 srcF(vec2 f){ return src(vec2(f.x, 1.0 - f.y)); }" +
             "void main(){ vec2 f = vec2(vUv.x, 1.0 - vUv.y); vec3 c = src(vUv);" +
             " for (int i = 0; i < 8; i++) { if (i >= uBoxN) break; vec4 b = uBox[i];" +
             "  if (f.x >= b.x && f.x < b.x + b.z && f.y >= b.y && f.y < b.y + b.w) {" +
-            "   if (uBoxP[i].x > 0.5) { vec2 cell = uBoxP[i].y * uTexel; vec2 q = b.xy + (floor((f - b.xy) / cell) + 0.5) * cell; q = min(q, b.xy + b.zw - 0.5 * uTexel); c = srcF(q); }" +
+            "   if (uBoxP[i].x > 1.5) { c = uBoxC[i]; } else if (uBoxP[i].x > 0.5) { vec2 cell = uBoxP[i].y * uTexel; vec2 q = b.xy + (floor((f - b.xy) / cell) + 0.5) * cell; q = min(q, b.xy + b.zw - 0.5 * uTexel); c = srcF(q); }" +
             "   else { vec3 acc = src(vUv); float r = uBoxP[i].y; for (int k = 0; k < 24; k++) { float ring = float(k / 8); float a = float(k) * 0.7853982 + ring * 0.3926991;" +
             "     vec2 q = clamp(f + vec2(cos(a), sin(a)) * r * (ring + 1.0) / 3.0 * uTexel, b.xy, b.xy + b.zw); acc += srcF(q); } c = acc / 25.0; } } }" +
             " if (uScrim > 0.5) { float t = clamp((f.y - 0.45) / 0.55, 0.0, 1.0); c *= 1.0 - 0.55 * t; }" +
@@ -298,6 +308,8 @@ class PhotoVideoExporter(
     private val animation: String = "none",
     /** Wave 2 Phase D: animated soundwave bars driven by the music. */
     private val waveform: WaveformParams? = null,
+    /** v2.2.2 Wave 3C: timed sticker layers (full-frame PNGs) shown only inside their window (output ms). */
+    private val timedLayers: List<TimedLayer> = emptyList(),
 ) {
     private val w = outW and 1.inv()
     private val h = outH and 1.inv()
@@ -400,6 +412,7 @@ class PhotoVideoExporter(
             } else if (overlayPng != null && File(overlayPng).exists()) {
                 BitmapFactory.decodeFile(overlayPng)?.let { overlayTex = GlUtil.tex2d(it); it.recycle() }
             }
+            val timedTex = timedLayers.map { tl -> BitmapFactory.decodeFile(tl.path)?.let { b -> GlUtil.tex2d(b).also { b.recycle() } } ?: 0 }
             val imgProg = GlUtil.link(PostFx.VS, "precision mediump float; varying vec2 vUv; uniform sampler2D uTex; uniform float uAlpha; void main(){ gl_FragColor = texture2D(uTex, vUv) * uAlpha; }")
             fun layer(tex: Int, alpha: Float, dy: Float) {
                 if (tex == 0 || alpha <= 0f) return
@@ -431,7 +444,7 @@ class PhotoVideoExporter(
                 GLES20.glUniform1f(GLES20.glGetUniformLocation(imgProg, "uAlpha"), 1f)
                 GlUtil.drawQuad(imgProg, GlUtil.fb(l, b, r, b, l, t, r, t), GlUtil.fb(0f, 1f, 1f, 1f, 0f, 0f, 1f, 0f))
                 post.unbind()
-                post.compose(grade, boxes, 1f, 0f, scrim)
+                post.compose(grade, PrivacyBoxParam.active(boxes, tUs / 1000), 1f, 0f, scrim)
                 val wp = waveform
                 if (wp != null) {
                     val sh = WaveformGraphics.stripH(wp, h)
@@ -450,6 +463,7 @@ class PhotoVideoExporter(
                     val (a, sy) = VideoExporter.cardAnim(animation, tUs / 1e6)
                     layer(layerTex[0], 1f, 0f); layer(layerTex[1], a.toFloat(), sy.toFloat()); layer(layerTex[2], 1f, 0f)
                 } else layer(overlayTex, 1f, 0f)
+                for ((ti, tl) in timedLayers.withIndex()) if (tl.activeAt(tUs / 1000)) layer(timedTex[ti], 1f, 0f)
                 EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, tUs * 1000)
                 EGL14.eglSwapBuffers(eglDisplay, eglSurface)
                 drain(false)

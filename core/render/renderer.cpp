@@ -311,7 +311,13 @@ void applyPrivacyBoxes(Bitmap& out, const Json& boxes) {
     int bw = x1 - x0, bh = y1 - y0;
     if (bw < 2 || bh < 2) continue;
     double strength = bx.value("strength", kPrivacyStrengthDefault);
-    if (bx.value("style", std::string("blur")) == "pixelate") {
+    if (bx.value("style", std::string("blur")) == "solid") {
+      // v2.2.2: opaque redaction bar in the box colour
+      std::string hex = hexColorOr(bx.contains("color") ? bx["color"] : Json(), "#000000");
+      auto hv = [&](size_t i) { return static_cast<uint8_t>(std::stoi(hex.substr(i, 2), nullptr, 16)); };
+      uint8_t c[4] = {hv(1), hv(3), hv(5), 255};
+      for (int y = y0; y < y1; ++y) { uint8_t* p = out.row(y) + x0 * 4; for (int x = x0; x < x1; ++x, p += 4) for (int k = 0; k < 4; ++k) p[k] = c[k]; }
+    } else if (bx.value("style", std::string("blur")) == "pixelate") {
       int cell = privacyCellPx(strength, out.w, out.h);
       for (int cy = y0; cy < y1; cy += cell) for (int cx = x0; cx < x1; cx += cell) {
         int ex = std::min(cx + cell, x1), ey = std::min(cy + cell, y1);
@@ -1006,6 +1012,22 @@ bool Renderer::renderPng(const Json& doc, const std::string& today, const std::s
   Layout L = computeLayout(doc, defaultShaper());
   auto lease = pool_.acquire(std::max(1, static_cast<int>(std::lround(L.frameW * scale))), std::max(1, static_cast<int>(std::lround(L.frameH * scale))));
   renderFull(doc, today, scale, *lease);
+  return writePng(*lease, path);
+}
+
+bool Renderer::renderStickersPng(const Json& doc0, const Json& ids, const std::string& path) {
+  Json doc = doc0;
+  if (ids.is_array() && doc.contains("overlays") && doc["overlays"].is_array()) {
+    Json keep = Json::array();
+    for (auto& o : doc["overlays"]) for (auto& id : ids) if (o.contains("id") && o["id"] == id) { keep.push_back(o); break; }
+    doc["overlays"] = keep;
+  }
+  float scale = doc["export"]["pixelRatio"].get<float>();
+  if (doc["canvas"]["mode"] == "fixed") scale = losslessStillScale(doc);
+  Layout L = computeLayout(doc, defaultShaper());
+  auto lease = pool_.acquire(std::max(1, static_cast<int>(std::lround(L.frameW * scale))), std::max(1, static_cast<int>(std::lround(L.frameH * scale))));
+  std::fill(lease->px.begin(), lease->px.end(), 0);
+  drawStickers(*lease, doc, scale);
   return writePng(*lease, path);
 }
 }  // namespace cc

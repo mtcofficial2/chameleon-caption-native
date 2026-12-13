@@ -32,6 +32,8 @@ class Renderer {
   // Renders only the selected layers (kLayer* bits) into a fresh frame-sized transparent bitmap.
   void renderLayer(const Json& doc, const std::string& today, float scale, unsigned layers, Bitmap& out);
   bool renderPng(const Json& doc, const std::string& today, const std::string& path);
+  // v2.2.2: only the stickers whose ids are listed (all when ids is not an array), on a transparent frame at the PNG export scale.
+  bool renderStickersPng(const Json& doc, const Json& ids, const std::string& path);
   uint64_t overlayRasterizations() const { return rasterizations_; }
   BitmapPool& pool() { return pool_; }
   std::mutex& mutex() { return m_; }

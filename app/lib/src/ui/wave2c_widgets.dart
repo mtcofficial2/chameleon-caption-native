@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 
 import '../engine/engine.dart';
 import '../wave2c.dart';
+import '../wave3c.dart';
+import 'wave3c_widgets.dart';
 import 'pro_widgets.dart';
 import 'theme.dart';
 
@@ -224,6 +226,8 @@ class _VignettePainter extends CustomPainter {
   bool shouldRepaint(_VignettePainter old) => old.g.vignette != g.vignette;
 }
 
+Color _hexColor(String hex) => Color(0xFF000000 | int.parse(normalizeHex(hex).substring(1), radix: 16));
+
 // ---------------------------------------------------------------- Privacy boxes
 class PrivacySection extends StatelessWidget {
   const PrivacySection({super.key, required this.session, required this.onChanged});
@@ -237,6 +241,8 @@ class PrivacySection extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l = privacyBoxesOf(session.document);
+    final timeable = session.document['kind'] != 'caption-card';
+    final dur = timingDurationMs(session.document, clip: 'clip');
     return ProSection(
       label: 'Privacy blur',
       trailing: Text('${l.length}/$maxPrivacyBoxes', style: Pro.mono.copyWith(fontSize: 11)),
@@ -246,6 +252,7 @@ class PrivacySection extends StatelessWidget {
         Wrap(spacing: 8, runSpacing: 8, children: [
           OutlinedButton.icon(key: const ValueKey('add-blur-box'), onPressed: l.length >= maxPrivacyBoxes ? null : () => _save(addPrivacyBox(l, PrivacyStyle.blur)), icon: const Icon(Icons.blur_on, size: 18), label: const Text('+ Add Blur Box')),
           OutlinedButton.icon(key: const ValueKey('add-pixelate-box'), onPressed: l.length >= maxPrivacyBoxes ? null : () => _save(addPrivacyBox(l, PrivacyStyle.pixelate)), icon: const Icon(Icons.grid_on, size: 18), label: const Text('+ Add Pixelate Box')),
+          OutlinedButton.icon(key: const ValueKey('add-solid-box'), onPressed: l.length >= maxPrivacyBoxes ? null : () => _save(addPrivacyBox(l, PrivacyStyle.solid)), icon: const Icon(Icons.rectangle, size: 18), label: const Text('+ Add Solid Bar')),
         ]),
         for (var i = 0; i < l.length; i++)
           Padding(
@@ -261,6 +268,31 @@ class PrivacySection extends StatelessWidget {
                 const Spacer(),
                 IconButton(key: ValueKey('delete-box-$i'), tooltip: 'Delete', onPressed: () => _save(removePrivacyBox(l, l[i].id)), icon: const Icon(Icons.delete_outline_rounded, size: 20)),
               ]),
+              if (l[i].style == PrivacyStyle.solid)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Wrap(spacing: 8, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
+                    Text('Bar colour', style: Pro.caption),
+                    for (final c in redactionSwatches)
+                      GestureDetector(
+                        key: ValueKey('redaction-color-$i-$c'),
+                        onTap: () => _save(replacePrivacyBox(l, l[i].copyWith(color: c))),
+                        child: Container(width: 28, height: 28, decoration: BoxDecoration(color: _hexColor(c), shape: BoxShape.circle,
+                            border: Border.all(color: l[i].color == c ? Pro.accent : Pro.text3, width: l[i].color == c ? 3 : 1))),
+                      ),
+                    SizedBox(
+                      width: 96,
+                      child: TextFormField(
+                        key: ValueKey('redaction-hex-$i-${l[i].color}'),
+                        initialValue: l[i].color,
+                        maxLength: 7,
+                        decoration: const InputDecoration(isDense: true, counterText: '', labelText: 'Hex'),
+                        onFieldSubmitted: (t) { final h = normalizeHex(t.trim().startsWith('#') ? t.trim() : '#${t.trim()}', ''); if (h.isNotEmpty) _save(replacePrivacyBox(l, l[i].copyWith(color: h))); },
+                      ),
+                    ),
+                  ]),
+                ),
+              if (l[i].style != PrivacyStyle.solid)
               ProSlider(
                 label: 'Strength',
                 value: l[i].strength,
@@ -271,6 +303,16 @@ class PrivacySection extends StatelessWidget {
                 onEnd: session.endGroup,
                 onChanged: (x) => _save(replacePrivacyBox(l, l[i].copyWith(strength: (x * 100).round() / 100))),
               ),
+              if (timeable)
+                TimingControls(
+                  idPrefix: 'box-timing-$i',
+                  window: TimeWindow(l[i].startMs, l[i].endMs),
+                  durationMs: VideoClock.durationMs?.call() ?? dur,
+                  playheadMs: session.document['kind'] == 'video' ? VideoClock.timelineMs : null,
+                  onStart: session.beginGroup,
+                  onEnd: session.endGroup,
+                  onChanged: (w) => _save(replacePrivacyBox(l, l[i].copyWith(startMs: w.normalized().startMs, endMs: w.normalized().endMs))),
+                ),
             ]),
           ),
       ]),
@@ -281,10 +323,12 @@ class PrivacySection extends StatelessWidget {
 /// On-canvas privacy boxes: for video a live frosted blur / mosaic over the playing clip (photos are blurred by the C++
 /// renderer underneath), plus drag-to-move and a corner handle to resize. Outlines are editor-only.
 class PrivacyBoxesOverlay extends StatefulWidget {
-  const PrivacyBoxesOverlay({super.key, required this.session, required this.onChanged, required this.isVideo});
+  const PrivacyBoxesOverlay({super.key, required this.session, required this.onChanged, required this.isVideo, this.timelineMs});
   final EditorSession session;
   final VoidCallback onChanged;
   final bool isVideo;
+  /// v2.2.2: playhead (edit-timeline ms); a timed box outside its window shows only a dim dashed-style outline.
+  final int? timelineMs;
   @override
   State<PrivacyBoxesOverlay> createState() => _PrivacyBoxesOverlayState();
 }
@@ -323,7 +367,9 @@ class _PrivacyBoxesOverlayState extends State<PrivacyBoxesOverlay> {
               onPanUpdate: (d) => _edit(boxes, b.id, (x) => x.moved(d.delta.dx / w, d.delta.dy / h)),
               onPanEnd: (_) => _commit(),
               child: Stack(fit: StackFit.expand, children: [
-                if (widget.isVideo)
+                if (widget.isVideo && b.style == PrivacyStyle.solid && (widget.timelineMs == null || b.isActiveAt(widget.timelineMs!)))
+                  ColoredBox(key: ValueKey('solid-bar-${b.id}'), color: _hexColor(b.color))
+                else if (widget.isVideo && (widget.timelineMs == null || b.isActiveAt(widget.timelineMs!)))
                   ClipRect(
                     child: BackdropFilter(
                       filter: ui.ImageFilter.blur(
@@ -334,7 +380,7 @@ class _PrivacyBoxesOverlayState extends State<PrivacyBoxesOverlay> {
                       child: b.style == PrivacyStyle.pixelate ? CustomPaint(painter: _MosaicGrid(b.cellPx(w, h).toDouble())) : const SizedBox.expand(),
                     ),
                   ),
-                IgnorePointer(child: DecoratedBox(decoration: BoxDecoration(border: Border.all(color: Colors.white.withValues(alpha: 0.8), width: 1)))),
+                IgnorePointer(child: DecoratedBox(decoration: BoxDecoration(border: Border.all(color: Colors.white.withValues(alpha: widget.timelineMs != null && !b.isActiveAt(widget.timelineMs!) ? 0.3 : 0.8), width: 1)))),
                 Positioned(
                   right: 0,
                   bottom: 0,

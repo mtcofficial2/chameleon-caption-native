@@ -92,23 +92,27 @@ double mixSample(double clip, double music, {double clipVolume = 1, double bgVol
 
 // ---------------------------------------------------------------- #7 Multi-clip segments
 class VideoSegment {
-  const VideoSegment(this.path, this.startMs, this.endMs);
+  const VideoSegment(this.path, this.startMs, this.endMs, {this.volume = 1.0});
   final String path;
   final int startMs, endMs;
+  /// v2.2.2 per-clip volume 0..2 (1 = unchanged; only written when it differs).
+  final double volume;
   int get lengthMs => endMs - startMs;
-  Map<String, Object> toJson() => {'path': path, 'startMs': startMs, 'endMs': endMs};
+  Map<String, Object> toJson() => {'path': path, 'startMs': startMs, 'endMs': endMs, if (volume != 1.0) 'volume': volume};
   static VideoSegment? fromJson(Object? m) {
     if (m is! Map || m['path'] is! String || m['startMs'] is! num || m['endMs'] is! num) return null;
-    return VideoSegment(m['path'] as String, (m['startMs'] as num).round(), (m['endMs'] as num).round());
+    final v = m['volume'];
+    return VideoSegment(m['path'] as String, (m['startMs'] as num).round(), (m['endMs'] as num).round(),
+        volume: v is num && v.isFinite ? (v.toDouble().clamp(0.0, 2.0) * 100).round() / 100 : 1.0);
   }
 
-  VideoSegment copyWith({int? startMs, int? endMs}) => VideoSegment(path, startMs ?? this.startMs, endMs ?? this.endMs);
+  VideoSegment copyWith({int? startMs, int? endMs, double? volume}) => VideoSegment(path, startMs ?? this.startMs, endMs ?? this.endMs, volume: volume ?? this.volume);
   @override
-  bool operator ==(Object other) => other is VideoSegment && other.path == path && other.startMs == startMs && other.endMs == endMs;
+  bool operator ==(Object other) => other is VideoSegment && other.path == path && other.startMs == startMs && other.endMs == endMs && other.volume == volume;
   @override
-  int get hashCode => Object.hash(path, startMs, endMs);
+  int get hashCode => Object.hash(path, startMs, endMs, volume);
   @override
-  String toString() => 'Seg(${path.split('/').last} $startMs-$endMs)';
+  String toString() => 'Seg(${path.split('/').last} $startMs-$endMs${volume == 1.0 ? '' : ' v$volume'})';
 }
 
 const int minSegmentMs = 300;

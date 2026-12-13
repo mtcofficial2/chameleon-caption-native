@@ -17,6 +17,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.media.ExifInterface
+import android.media.MediaCodec
+import android.media.MediaMuxer
 import android.media.MediaMetadataRetriever
 import android.graphics.Color
 import android.net.Uri
@@ -309,7 +311,7 @@ class MainActivity : FlutterActivity() {
                             var last = -1
                             val r = runCatching {
                                 fun d(k: String, def: Double) = ((a[k] as Number?) ?: def).toDouble()
-                                val segs = (a["segments"] as List<*>?)?.mapNotNull { m -> (m as? Map<*, *>)?.let { Segment((it["path"] as String?) ?: "", ((it["startMs"] as Number).toLong()) * 1000, ((it["endMs"] as Number).toLong()) * 1000) } }
+                                val segs = (a["segments"] as List<*>?)?.mapNotNull { m -> (m as? Map<*, *>)?.let { Segment((it["path"] as String?) ?: "", ((it["startMs"] as Number).toLong()) * 1000, ((it["endMs"] as Number).toLong()) * 1000, ((it["volume"] as Number?) ?: 1.0).toDouble().coerceIn(0.0, 2.0)) } }
                                     ?.takeIf { it.isNotEmpty() }
                                     ?: listOf(Segment((a["src"] as String?) ?: "", (d("trimStart", 0.0) * 1_000_000).toLong(), (d("trimEnd", 0.0) * 1_000_000).toLong()))
                                 val cues = (a["subtitles"] as List<*>?)?.mapNotNull { m -> (m as? Map<*, *>)?.let {
@@ -350,6 +352,7 @@ class MainActivity : FlutterActivity() {
                                     audioCleanup = a["audioCleanup"] == true,
                                     waveform = WaveformParams.of(a["waveform"] as Map<*, *>?),
                                     bgRotation = ((a["bgRotation"] as Number?) ?: 0).toInt(), bgFlipH = a["bgFlipH"] == true, bgFlipV = a["bgFlipV"] == true,
+                                    timedLayers = TimedLayer.list(a["timedLayers"] as List<*>?),
                                     freezes = (a["freezeFrames"] as List<*>?)?.mapNotNull { f -> (f as? Map<*, *>)?.let { Freeze(((it["atMs"] as Number?) ?: 0).toLong(), ((it["durationMs"] as Number?) ?: 2500).toLong().coerceIn(1000, 5000), (it["callout"] as String?) ?: "") } } ?: emptyList(),
                                 ).run()
                                 val name = (a["name"] as String?)?.takeIf { it.isNotBlank() } ?: ("chameleon_" + System.currentTimeMillis() + ".mp4")
@@ -389,6 +392,7 @@ class MainActivity : FlutterActivity() {
                                     layers = (a["layers"] as List<*>?)?.map { it as String }, layerW = ((a["layerW"] as Number?) ?: 0).toInt(), layerH = ((a["layerH"] as Number?) ?: 0).toInt(),
                                     animation = (a["animation"] as String?) ?: "none",
                                     waveform = WaveformParams.of(a["waveform"] as Map<*, *>?),
+                                    timedLayers = TimedLayer.list(a["timedLayers"] as List<*>?),
                                 ).run()
                                 val name = (a["name"] as String?)?.takeIf { it.isNotBlank() } ?: ("chameleon_reel_" + System.currentTimeMillis() + ".mp4")
                                 val saved = saveVideo(out, name)
@@ -400,6 +404,61 @@ class MainActivity : FlutterActivity() {
                                     out.delete()
                                     if (e is VideoExporter.Cancelled) result.error("cancelled", "Export cancelled", null) else result.error("export", e.message ?: e.toString(), null)
                                 })
+                            }
+                        }
+                    }
+                }
+                "analyzeLoudness" -> {
+                    // v2.2.2 Wave 3C: per-segment RMS dBFS envelope for auto silence removal
+                    val a = call.arguments as Map<*, *>
+                    exportIo.execute {
+                        val r = runCatching {
+                            val win = ((a["windowMs"] as Number?) ?: 20).toInt()
+                            (a["segments"] as List<*>).map { m -> val g = m as Map<*, *>
+                                SilenceDetector.levels((g["path"] as String?) ?: "", (g["startMs"] as Number).toLong(), (g["endMs"] as Number).toLong(), win).toList() }
+                        }
+                        runOnUiThread { r.fold({ result.success(mapOf("levels" to it)) }, { e -> result.error("analyze", e.message ?: e.toString(), null) }) }
+                    }
+                }
+                "extractAudio" -> {
+                    if (exportBusy) { result.error("busy", "an export is already running", null) } else {
+                        exportBusy = true; exportCancel = false
+                        val a = call.arguments as Map<*, *>
+                        exportIo.execute {
+                            val wavFmt = a["format"] == "wav"
+                            val out = File(cacheDir, stamp("audio", if (wavFmt) ".wav" else ".m4a"))
+                            val r = runCatching {
+                                fun d(k: String, def: Double) = ((a[k] as Number?) ?: def).toDouble()
+                                val segs = (a["segments"] as List<*>?)?.mapNotNull { m -> (m as? Map<*, *>)?.let { Segment((it["path"] as String?) ?: "", ((it["startMs"] as Number).toLong()) * 1000, ((it["endMs"] as Number).toLong()) * 1000, ((it["volume"] as Number?) ?: 1.0).toDouble().coerceIn(0.0, 2.0)) } }
+                                    ?.takeIf { it.isNotEmpty() } ?: throw IllegalStateException("Choose a video first")
+                                for (sg in segs) MediaSources.requireReadable(sg.path, "video clip")
+                                val speed = d("speed", 1.0)
+                                val freezes = (a["freezeFrames"] as List<*>?)?.mapNotNull { f -> (f as? Map<*, *>)?.let { ((((it["atMs"] as Number?) ?: 0).toDouble() * 1000.0 / speed).toLong()) to (((it["durationMs"] as Number?) ?: 2500).toLong().coerceIn(1000, 5000) * 1000) } } ?: emptyList()
+                                val vo = (a["voiceover"] as Map<*, *>?)?.let { v -> MediaSources.present(v["path"] as String?)?.takeIf { File(it).isFile && File(it).length() > 0 }?.let { path ->
+                                    VoiceoverParams(path, ((v["startOutMs"] as Number?) ?: 0).toLong() * 1000, ((v["durationMs"] as Number?) ?: 0).toLong() * 1000,
+                                        ((v["volume"] as Number?) ?: 1.0).toDouble().coerceIn(0.0, 2.0), ((v["originalVolume"] as Number?) ?: 1.0).toDouble().coerceIn(0.0, 1.0)) } }
+                                val mix = AudioMixer(segs, speed, d("clipVolume", 1.0), d("fadeIn", 0.0), d("fadeOut", 0.0), MediaSources.present(a["bgAudio"] as String?), d("bgVolume", 0.25), { exportCancel },
+                                    freezes, voiceover = vo, autoDuck = a["autoDuck"] == true, duckDb = d("duckDb", -12.0).coerceIn(-24.0, 0.0), cleanup = a["audioCleanup"] == true,
+                                    wavPath = if (wavFmt) out.absolutePath else null) { p -> runOnUiThread { mediaChannel.invokeMethod("exportProgress", p) } }.run()
+                                    ?: throw IllegalStateException("This clip has no audio to extract")
+                                if (!wavFmt) {
+                                    val mux = MediaMuxer(out.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+                                    try {
+                                        val t = mux.addTrack(mix.format); mux.start()
+                                        val info = MediaCodec.BufferInfo()
+                                        for (pk in mix.packets) { info.set(0, pk.data.size, pk.ptsUs, pk.flags); mux.writeSampleData(t, java.nio.ByteBuffer.wrap(pk.data), info) }
+                                        mux.stop()
+                                    } finally { mux.release() }
+                                }
+                                val base = (a["name"] as String?)?.takeIf { it.isNotBlank() } ?: ("chameleon_audio_" + System.currentTimeMillis())
+                                val saved = saveAudio(out, base + if (wavFmt) ".wav" else ".m4a", if (wavFmt) "audio/wav" else "audio/mp4")
+                                val durMs = (segs.sumOf { (it.endUs - it.startUs) / speed } / 1000 + freezes.sumOf { it.second } / 1000).toLong()
+                                mapOf("saved" to saved, "bytes" to out.length(), "durationMs" to durMs, "format" to (if (wavFmt) "wav" else "m4a"))
+                            }
+                            runOnUiThread {
+                                exportBusy = false
+                                out.delete()
+                                r.fold({ result.success(it) }, { e -> if (e is VideoExporter.Cancelled) result.error("cancelled", "Export cancelled", null) else result.error("export", e.message ?: e.toString(), null) })
                             }
                         }
                     }
@@ -522,6 +581,23 @@ class MainActivity : FlutterActivity() {
         if (Build.VERSION.SDK_INT >= 29) { values.clear(); values.put(MediaStore.Video.Media.IS_PENDING, 0); contentResolver.update(uri, values, null, null) }
         savedUris["Movies/Chameleon/" + name] = uri to "video/mp4"
         return "Movies/Chameleon/" + name
+    }
+
+    /** v2.2.2 Extract audio: M4A / WAV into Music/Chameleon, registered for one-tap share. */
+    private fun saveAudio(file: File, name: String, mime: String): String {
+        val values = ContentValues().apply {
+            put(MediaStore.Audio.Media.DISPLAY_NAME, name)
+            put(MediaStore.Audio.Media.MIME_TYPE, mime)
+            if (Build.VERSION.SDK_INT >= 29) {
+                put(MediaStore.Audio.Media.RELATIVE_PATH, Environment.DIRECTORY_MUSIC + "/Chameleon")
+                put(MediaStore.Audio.Media.IS_PENDING, 1)
+            }
+        }
+        val uri = contentResolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values) ?: throw IllegalStateException("MediaStore refused the audio")
+        contentResolver.openOutputStream(uri)!!.use { out -> file.inputStream().use { it.copyTo(out) } }
+        if (Build.VERSION.SDK_INT >= 29) { values.clear(); values.put(MediaStore.Audio.Media.IS_PENDING, 0); contentResolver.update(uri, values, null, null) }
+        savedUris["Music/Chameleon/" + name] = uri to mime
+        return "Music/Chameleon/" + name
     }
 
     /** Text export (.srt subtitles) into Download/Chameleon, registered for one-tap share. */

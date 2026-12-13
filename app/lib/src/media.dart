@@ -68,6 +68,13 @@ class MediaService {
   static Future<Map<String, dynamic>> exportPhotoVideo(Map<String, Object?> args) async => ((await _ch.invokeMethod<Map>('exportPhotoVideo', args)) ?? const {}).cast<String, dynamic>();
   static Future<String?> coverFrame(Map<String, Object?> args) => _ch.invokeMethod<String>('coverFrame', args);
 
+  /// v2.2.2 Extract audio (M4A / WAV) of a video edit into Music/Chameleon.
+  static Future<Map<String, dynamic>> extractAudio(Map<String, Object?> args) async => (await _ch.invokeMethod<Map>('extractAudio', args))!.cast<String, dynamic>();
+  /// v2.2.2 RMS dBFS envelope (20 ms windows) of each segment, for auto silence removal.
+  static Future<List<List<double>>> analyzeLoudness(List<Map<String, Object>> segments, {int windowMs = 20}) async {
+    final r = (await _ch.invokeMethod<Map>('analyzeLoudness', {'segments': segments, 'windowMs': windowMs}))!;
+    return [for (final l in (r['levels'] as List)) [for (final x in l as List) (x as num).toDouble()]];
+  }
   static Future<Map<String, dynamic>> exportVideo(Map<String, Object?> args) async {
     _wire();
     exportProgress.value = 0;
