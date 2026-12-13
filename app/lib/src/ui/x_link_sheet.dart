@@ -27,6 +27,7 @@ class _XLinkScreenState extends State<XLinkScreen> {
   final _name = TextEditingController();
   final _handle = TextEditingController();
   final _text = TextEditingController();
+  final _counts = {for (final k in XCountField.values) k: TextEditingController()};
   XPost? _post;
   ui.Image? _avatar;
   bool _dark = true, _busy = false;
@@ -58,6 +59,10 @@ class _XLinkScreenState extends State<XLinkScreen> {
         _name.text = p.name;
         _handle.text = p.handle;
         _text.text = p.text;
+        for (final f in XCountField.values) {
+          final v = f.read(p);
+          _counts[f]!.text = v == null ? '' : '$v';
+        }
       });
     } on Object catch (e) {
       if (mounted) setState(() => _error = '$e');
@@ -69,7 +74,19 @@ class _XLinkScreenState extends State<XLinkScreen> {
   XPost? get _edited {
     final p = _post;
     if (p == null) return null;
-    return XPost(id: p.id, name: _name.text.trim().isEmpty ? p.name : _name.text.trim(), handle: _handle.text.trim().replaceAll('@', ''), text: _text.text, avatarUrl: p.avatarUrl, verified: p.verified, createdAt: p.createdAt);
+    return XPost(id: p.id, name: _name.text.trim().isEmpty ? p.name : _name.text.trim(), handle: _handle.text.trim().replaceAll('@', ''), text: _text.text, avatarUrl: p.avatarUrl, verified: p.verified, createdAt: p.createdAt,
+        views: _countOf(XCountField.views), retweets: _countOf(XCountField.reposts), likes: _countOf(XCountField.likes), replies: _countOf(XCountField.replies),
+        bookmarks: _countOf(XCountField.bookmarks), quotes: _countOf(XCountField.quotes), shares: _countOf(XCountField.shares));
+  }
+
+  int? _countOf(XCountField f) => parseXCount(_counts[f]!.text);
+
+  @override
+  void dispose() {
+    for (final c in [_url, _name, _handle, _text, ..._counts.values]) {
+      c.dispose();
+    }
+    super.dispose();
   }
 
   Future<void> _insert() async {
@@ -144,6 +161,8 @@ class _XLinkScreenState extends State<XLinkScreen> {
           ),
           const SizedBox(height: 10),
           TweetStylePanel(style: _style, onChanged: (st) => setState(() => _style = st)),
+          const SizedBox(height: 8),
+          TweetMetricsPanel(style: _style, onChanged: (st) => setState(() => _style = st), counts: _counts, onCountsChanged: () => setState(() {})),
           const SizedBox(height: 14),
           ClipRRect(
             borderRadius: Pro.r12,
@@ -242,3 +261,94 @@ class TweetStylePanel extends StatelessWidget {
     ]);
   }
 }
+
+/// Which count a numeric field edits.
+enum XCountField {
+  views('Views'),
+  reposts('Reposts'),
+  likes('Likes'),
+  replies('Replies'),
+  bookmarks('Bookmarks'),
+  quotes('Quotes'),
+  shares('Shares');
+
+  const XCountField(this.label);
+  final String label;
+
+  int? read(XPost p) => switch (this) { views => p.views, reposts => p.retweets, likes => p.likes, replies => p.replies, bookmarks => p.bookmarks, quotes => p.quotes, shares => p.shares };
+}
+
+/// Parses a typed count ("1234", "1,234"). Empty / invalid = null (no count).
+int? parseXCount(String text) {
+  final digits = text.replaceAll(RegExp(r'[^0-9]'), '');
+  if (digits.isEmpty || digits.length > 12) return null;
+  return int.parse(digits);
+}
+
+/// v2.1.3 engagement stats: master toggle, per-stat chips and a compact "Edit counts" area.
+class TweetMetricsPanel extends StatelessWidget {
+  const TweetMetricsPanel({super.key, required this.style, required this.onChanged, required this.counts, required this.onCountsChanged});
+  final TweetStyle style;
+  final ValueChanged<TweetStyle> onChanged;
+  final Map<XCountField, TextEditingController> counts;
+  final VoidCallback onCountsChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final st = style;
+    final chips = <(XCountField, bool, TweetStyle Function(bool))>[
+      (XCountField.views, st.showViews, (b) => st.copyWith(showViews: b)),
+      (XCountField.reposts, st.showReposts, (b) => st.copyWith(showReposts: b)),
+      (XCountField.likes, st.showLikes, (b) => st.copyWith(showLikes: b)),
+      (XCountField.replies, st.showReplies, (b) => st.copyWith(showReplies: b)),
+      (XCountField.bookmarks, st.showBookmarks, (b) => st.copyWith(showBookmarks: b)),
+      (XCountField.quotes, st.showQuotes, (b) => st.copyWith(showQuotes: b)),
+    ];
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      SwitchListTile(
+        key: const ValueKey('tw-metrics'),
+        dense: true,
+        contentPadding: EdgeInsets.zero,
+        title: const Text('Show traffic & counts', style: Pro.body),
+        value: st.showMetrics,
+        onChanged: (v) => onChanged(st.copyWith(showMetrics: v)),
+      ),
+      if (st.showMetrics) ...[
+        const Text('Engagement stats', style: Pro.caption),
+        const SizedBox(height: 6),
+        Wrap(spacing: 6, runSpacing: 6, children: [
+          for (final (f, on, apply) in chips) FilterChip(key: ValueKey('tw-metric-${f.name}'), label: Text(f.label), selected: on, onSelected: (b) => onChanged(apply(b))),
+          FilterChip(key: const ValueKey('tw-metric-share'), label: const Text('Share icon'), selected: st.showShareIcon, onSelected: (b) => onChanged(st.copyWith(showShareIcon: b))),
+        ]),
+        Theme(
+          data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+          child: ExpansionTile(
+            key: const ValueKey('tw-edit-counts'),
+            tilePadding: EdgeInsets.zero,
+            childrenPadding: const EdgeInsets.only(bottom: 8),
+            title: const Text('Edit counts', style: Pro.body),
+            children: [
+              Wrap(spacing: 10, runSpacing: 10, children: [
+                for (final f in XCountField.values)
+                  SizedBox(
+                    width: 130,
+                    child: TextField(
+                      key: ValueKey('tw-count-${f.name}'),
+                      controller: counts[f],
+                      keyboardType: TextInputType.number,
+                      inputFormatters: [FilteringTextInputFormatter.digitsOnly, LengthLimitingTextInputFormatter(12)],
+                      decoration: InputDecoration(labelText: f.label, isDense: true, helperText: f == XCountField.shares ? 'manual' : null),
+                      onChanged: (_) => onCountsChanged(),
+                    ),
+                  ),
+              ]),
+              const SizedBox(height: 6),
+              const Text('Leave a count empty to hide it. X does not publish a Shares count, so type one if you want it shown.', style: Pro.caption),
+            ],
+          ),
+        ),
+      ],
+    ]);
+  }
+}
+
