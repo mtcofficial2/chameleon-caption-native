@@ -549,10 +549,47 @@ class _XLinkScreenState extends State<XLinkScreen> {
     HapticFeedback.selectionClick();
   }
 
+  /// v2.2.4: a NEW project from a tweet with a video / GIF pulls the best-quality MP4 automatically and becomes a video project with the
+  /// tweet card as its headliner (headline cleared, publisher bands kept). If the download fails it falls back to today's photo / card flow.
+  Future<XLinkResult?> _autoVideo(XPost p) async {
+    final url = p.videoUrl;
+    if (url == null) return null;
+    try {
+      final out = await (widget.videoOutPath ?? tweetVideoOutPath)();
+      final path = await (widget.downloadVideo ?? (u, o) => downloadXVideo(u, o))(url, out);
+      if (path == null) return null;
+      final info = await (widget.probeVideo ?? MediaService.probeVideo)(path);
+      if (info == null || info['poster'] is! String) return null;
+      await _mediaLoad;
+      final card = await XQuoteCardPainter(p, dark: _dark, avatar: _avatar, style: _style, media: _mediaImages, quotedAvatar: _qAvatar, quotedMedia: _qMedia).toPng();
+      final cardPath = await widget.outPath();
+      await File(cardPath).writeAsBytes(card.png, flush: true);
+      return XLinkResult(
+        mode: XCardMode.tweetBox,
+        video: {...info, 'path': path},
+        quote: (path: cardPath, width: card.width, height: card.height),
+        title: '',
+        credit: xCreditJson(p, url: _url.text.trim().isEmpty ? null : _url.text.trim()),
+        clearHeadline: true,
+        post: p,
+        tweet: _snapshot(p, XCardMode.tweetBox, localVideoPath: path),
+      );
+    } on Object {
+      return null;
+    }
+  }
+
   Future<void> _insert() async {
     final p = _edited;
     if (p == null) return;
     if (_touched || _prefsLoaded) _savePrefs();
+    if (!_edit && widget.allowVideo && p.videoUrl != null) {
+      final auto = await _autoVideo(p);
+      if (auto != null) {
+        if (mounted) Navigator.pop(context, auto);
+        return;
+      }
+    }
     setState(() => _busy = true);
     try {
       if (_mode == XCardMode.photoCard) {
