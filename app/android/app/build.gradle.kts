@@ -29,10 +29,7 @@ android {
 
     defaultConfig {
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
-        // Distinct from the Capacitor app (app.chameleon.caption) and from earlier native releases
-        // (com.chameleon.chameleon_studio) so this build installs side by side. The Kotlin/JNI
-        // namespace stays com.chameleon.chameleon_studio.
-        applicationId = "com.chameleon.chameleon_studio.native"
+        applicationId = "com.chameleon.chameleon_studio"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion

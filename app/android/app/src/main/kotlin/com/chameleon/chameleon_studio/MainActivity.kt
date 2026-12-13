@@ -33,7 +33,7 @@ import java.io.FileOutputStream
 import java.util.concurrent.Executors
 
 /** Native media access: system photo picker (no storage permission on Android 13+), video picker,
- *  poster frames, and saving PNG exports into Pictures/Chameleon Native via MediaStore. */
+ *  poster frames, and saving PNG exports into Pictures/Chameleon via MediaStore. */
 class MainActivity : FlutterActivity() {
     private var pending: MethodChannel.Result? = null
     private var pendingJson: MethodChannel.Result? = null
@@ -574,44 +574,44 @@ class MainActivity : FlutterActivity() {
             put(MediaStore.Video.Media.DISPLAY_NAME, name)
             put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
             if (Build.VERSION.SDK_INT >= 29) {
-                put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/Chameleon Native")
+                put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/Chameleon")
                 put(MediaStore.Video.Media.IS_PENDING, 1)
             }
         }
         val uri = contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: throw IllegalStateException("MediaStore refused the video")
         contentResolver.openOutputStream(uri)!!.use { out -> file.inputStream().use { it.copyTo(out) } }
         if (Build.VERSION.SDK_INT >= 29) { values.clear(); values.put(MediaStore.Video.Media.IS_PENDING, 0); contentResolver.update(uri, values, null, null) }
-        savedUris["Movies/Chameleon Native/" + name] = uri to "video/mp4"
-        return "Movies/Chameleon Native/" + name
+        savedUris["Movies/Chameleon/" + name] = uri to "video/mp4"
+        return "Movies/Chameleon/" + name
     }
 
-    /** v2.2.2 Extract audio: M4A / WAV into Music/Chameleon Native, registered for one-tap share. */
+    /** v2.2.2 Extract audio: M4A / WAV into Music/Chameleon, registered for one-tap share. */
     private fun saveAudio(file: File, name: String, mime: String): String {
         val values = ContentValues().apply {
             put(MediaStore.Audio.Media.DISPLAY_NAME, name)
             put(MediaStore.Audio.Media.MIME_TYPE, mime)
             if (Build.VERSION.SDK_INT >= 29) {
-                put(MediaStore.Audio.Media.RELATIVE_PATH, Environment.DIRECTORY_MUSIC + "/Chameleon Native")
+                put(MediaStore.Audio.Media.RELATIVE_PATH, Environment.DIRECTORY_MUSIC + "/Chameleon")
                 put(MediaStore.Audio.Media.IS_PENDING, 1)
             }
         }
         val uri = contentResolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values) ?: throw IllegalStateException("MediaStore refused the audio")
         contentResolver.openOutputStream(uri)!!.use { out -> file.inputStream().use { it.copyTo(out) } }
         if (Build.VERSION.SDK_INT >= 29) { values.clear(); values.put(MediaStore.Audio.Media.IS_PENDING, 0); contentResolver.update(uri, values, null, null) }
-        savedUris["Music/Chameleon Native/" + name] = uri to mime
-        return "Music/Chameleon Native/" + name
+        savedUris["Music/Chameleon/" + name] = uri to mime
+        return "Music/Chameleon/" + name
     }
 
-    /** Text export (.srt subtitles) into Download/Chameleon Native, registered for one-tap share. */
+    /** Text export (.srt subtitles) into Download/Chameleon, registered for one-tap share. */
     private fun saveText(text: String, name: String, mime: String): String {
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, name)
             put(MediaStore.MediaColumns.MIME_TYPE, mime)
-            if (Build.VERSION.SDK_INT >= 29) put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Chameleon Native")
+            if (Build.VERSION.SDK_INT >= 29) put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Chameleon")
         }
         val uri = contentResolver.insert(if (Build.VERSION.SDK_INT >= 29) MediaStore.Downloads.EXTERNAL_CONTENT_URI else MediaStore.Files.getContentUri("external"), values) ?: throw IllegalStateException("MediaStore refused the file")
         contentResolver.openOutputStream(uri)!!.use { it.write(text.toByteArray(Charsets.UTF_8)) }
-        val key = "Download/Chameleon Native/" + name
+        val key = "Download/Chameleon/" + name
         savedUris[key] = uri to "text/plain"
         return key
     }
@@ -635,11 +635,11 @@ class MainActivity : FlutterActivity() {
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, name)
             put(MediaStore.MediaColumns.MIME_TYPE, "application/json")
-            if (Build.VERSION.SDK_INT >= 29) put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Chameleon Native")
+            if (Build.VERSION.SDK_INT >= 29) put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Chameleon")
         }
         val uri = contentResolver.insert(if (Build.VERSION.SDK_INT >= 29) MediaStore.Downloads.EXTERNAL_CONTENT_URI else MediaStore.Files.getContentUri("external"), values) ?: throw IllegalStateException("MediaStore refused the file")
         contentResolver.openOutputStream(uri)!!.use { it.write(json.toByteArray()) }
-        return "Download/Chameleon Native/" + name
+        return "Download/Chameleon/" + name
     }
 
     private fun stamp(prefix: String, ext: String) = prefix + "_" + System.currentTimeMillis() + ext
@@ -805,13 +805,13 @@ class MainActivity : FlutterActivity() {
         } finally { mmr.release() }
     }
 
-    /** v2.2.0: the exported PNG re-encoded natively as JPEG into Pictures/Chameleon Native (image/jpeg). */
+    /** v2.2.0: the exported PNG re-encoded natively as JPEG into Pictures/Chameleon (image/jpeg). */
     private fun saveJpeg(path: String, name: String, quality: Int, background: Int): String {
         val values = ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, name)
             put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
             if (Build.VERSION.SDK_INT >= 29) {
-                put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Chameleon Native")
+                put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Chameleon")
                 put(MediaStore.Images.Media.IS_PENDING, 1)
             }
         }
@@ -826,8 +826,8 @@ class MainActivity : FlutterActivity() {
             values.clear(); values.put(MediaStore.Images.Media.IS_PENDING, 0)
             contentResolver.update(uri, values, null, null)
         }
-        savedUris["Pictures/Chameleon Native/" + name] = uri to "image/jpeg"
-        return "Pictures/Chameleon Native/" + name
+        savedUris["Pictures/Chameleon/" + name] = uri to "image/jpeg"
+        return "Pictures/Chameleon/" + name
     }
 
     /** v2.2.0: duration / size / poster of a video already in app storage (a downloaded tweet video), like importVideo. */
@@ -847,7 +847,7 @@ class MainActivity : FlutterActivity() {
             put(MediaStore.Images.Media.DISPLAY_NAME, name)
             put(MediaStore.Images.Media.MIME_TYPE, "image/png")
             if (Build.VERSION.SDK_INT >= 29) {
-                put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Chameleon Native")
+                put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Chameleon")
                 put(MediaStore.Images.Media.IS_PENDING, 1)
             }
         }
@@ -857,13 +857,13 @@ class MainActivity : FlutterActivity() {
             values.clear(); values.put(MediaStore.Images.Media.IS_PENDING, 0)
             contentResolver.update(uri, values, null, null)
         }
-        savedUris["Pictures/Chameleon Native/" + name] = uri to "image/png"
-        return "Pictures/Chameleon Native/" + name
+        savedUris["Pictures/Chameleon/" + name] = uri to "image/png"
+        return "Pictures/Chameleon/" + name
     }
 
     companion object {
         private const val REQ_PICK = 4107; private const val REQ_JSON = 4108; private const val REQ_FONT = 4110; private const val REQ_NOTIF = 4109; private const val REQ_MIC = 4111
-        private const val EXPORT_CHANNEL = "chameleon_native_exports"
+        private const val EXPORT_CHANNEL = "chameleon_exports"
         private const val NOTIF_PROGRESS = 7101; private const val NOTIF_DONE = 7200
         private const val EXTRA_OPEN_SAVED = "chameleon_open_saved"
     }

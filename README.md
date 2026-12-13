@@ -2,7 +2,7 @@
 
 A 100% native rebuild of caption-maker. **No HTML, CSS, JavaScript, WebView, Electron, Capacitor or Flutter web target.** Every edit, layout, text render, thumbnail and PNG/MP4 export runs **on the phone** inside the C++20 core; there is no server-side media processing.
 
-**v2.2.5** installs beside the Capacitor app (`app.chameleon.caption`) and beside earlier native releases. Android application id `com.chameleon.chameleon_studio.native`, iOS bundle id `com.chameleon.chameleonStudio.native`, launcher name **Chameleon Native**. Sign-in still returns through `chameleon://auth/callback` (no Supabase redirect change). Pasting or sharing an X/Twitter link that contains a video or GIF downloads the best MP4 and opens a video project whose headline is the post text. A photo-only post opens a photo project. The publisher bar sits flush on the headline box; the source/credit row is no longer drawn (old files still open). The classic blue footer band stays.
+**v2.2.5** keeps the v2.2.4 application id (`com.chameleon.chameleon_studio`, iOS `com.chameleon.chameleonStudio`, launcher **Chameleon Studio**) so it updates that install in place. That id already differs from the Capacitor app `app.chameleon.caption`. Sign-in stays `chameleon://auth/callback`. Pasting or sharing an X/Twitter video or GIF downloads the best MP4 and opens a video project whose headline is the post text. A photo-only post opens a photo project. The publisher bar sits flush on the headline box. The source/credit row is no longer drawn (old files still open). The classic blue footer band stays.
 
 ## Layout
 ~~~
