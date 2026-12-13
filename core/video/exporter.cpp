@@ -74,8 +74,13 @@ class FfSource : public FrameSource {
     float s = cover_ ? std::max(W_ / float(frame_->width), H_ / float(frame_->height)) : std::min(W_ / float(frame_->width), H_ / float(frame_->height));
     int dw = std::max(2, int(frame_->width * s)), dh = std::max(2, int(frame_->height * s));
     sws_ = sws_getCachedContext(sws_, frame_->width, frame_->height, AVPixelFormat(frame_->format), dw, dh, AV_PIX_FMT_RGBA, SWS_BILINEAR, nullptr, nullptr, nullptr);
-    tmp_.resize(size_t(dw) * dh * 4);
-    uint8_t* dst[4] = {tmp_.data(), nullptr, nullptr, nullptr}; int ls[4] = {dw * 4, 0, 0, 0};
+    // swscale's x86 SIMD paths (e.g. the AVX2/AVX-512 yuv2rgb converters in FFmpeg 6.x) write whole
+    // 16/32-pixel vectors, so the last row may be stored past dw*4 bytes. A tightly packed dw*dh*4
+    // buffer then overruns into the heap ("malloc(): corrupted top size" on CI). Give every row a
+    // 64-byte-aligned stride and keep extra padding after the last row, as av_image_alloc would.
+    stride_ = (dw * 4 + 63) & ~63;
+    tmp_.assign(size_t(stride_) * dh + kSwsPad, 0);
+    uint8_t* dst[4] = {tmp_.data(), nullptr, nullptr, nullptr}; int ls[4] = {stride_, 0, 0, 0};
     sws_scale(sws_, frame_->data, frame_->linesize, 0, frame_->height, dst, ls);
     int ox = (W_ - dw) / 2, oy = (H_ - dh) / 2;
     for (int y = 0; y < H_; ++y) {
@@ -83,12 +88,13 @@ class FfSource : public FrameSource {
       for (int x = 0; x < W_; ++x) {
         int sx = x - ox;
         if (sx < 0 || sy < 0 || sx >= dw || sy >= dh) { row[x*4] = 16; row[x*4+1] = 18; row[x*4+2] = 22; row[x*4+3] = 255; continue; }
-        std::memcpy(row + x * 4, tmp_.data() + (size_t(sy) * dw + sx) * 4, 4);
+        std::memcpy(row + x * 4, tmp_.data() + size_t(sy) * stride_ + size_t(sx) * 4, 4);
       }
     }
   }
   AVFormatContext* fmt_ = nullptr; AVCodecContext* ctx_ = nullptr; AVPacket* pkt_ = nullptr; AVFrame* frame_ = nullptr; SwsContext* sws_ = nullptr;
-  int vi_ = -1, W_ = 0, H_ = 0; bool cover_ = true, eof_ = false; double dur_ = 0; std::vector<uint8_t> tmp_;
+  static constexpr size_t kSwsPad = 256;
+  int vi_ = -1, W_ = 0, H_ = 0, stride_ = 0; bool cover_ = true, eof_ = false; double dur_ = 0; std::vector<uint8_t> tmp_;
 };
 
 // H.264 encode: h264_mediacodec (Android) / h264_videotoolbox (Apple) first, then software.
@@ -122,15 +128,20 @@ class FfSink : public FrameSink {
     if (!(fmt_->oformat->flags & AVFMT_NOFILE) && avio_open(&fmt_->pb, path.c_str(), AVIO_FLAG_WRITE) < 0) return false;
     if (avformat_write_header(fmt_, nullptr) < 0) return false;
     frame_ = av_frame_alloc(); frame_->format = ctx_->pix_fmt; frame_->width = W; frame_->height = H;
-    av_frame_get_buffer(frame_, 0);
+    if (av_frame_get_buffer(frame_, 0) < 0) return false;
     pkt_ = av_packet_alloc();
     sws_ = sws_getContext(W, H, AV_PIX_FMT_RGBA, W, H, ctx_->pix_fmt, SWS_BILINEAR, nullptr, nullptr, nullptr);
     return true;
   }
   ~FfSink() override { sws_freeContext(sws_); av_frame_free(&frame_); av_packet_free(&pkt_); avcodec_free_context(&ctx_); if (fmt_) { if (fmt_->pb) avio_closep(&fmt_->pb); avformat_free_context(fmt_); } }
   bool write(const Bitmap& rgba, double pts) override {
-    av_frame_make_writable(frame_);
-    const uint8_t* src[4] = {rgba.px.data(), nullptr, nullptr, nullptr}; int ls[4] = {rgba.w * 4, 0, 0, 0};
+    if (av_frame_make_writable(frame_) < 0) return false;
+    // Same SIMD rule on the input side: stage rows into an aligned, padded buffer so swscale's
+    // vector loads never run off the end of the caller's tightly packed bitmap.
+    const int rowBytes = rgba.w * 4, stride = (rowBytes + 63) & ~63;
+    if (stage_.size() < size_t(stride) * H_ + 256) stage_.assign(size_t(stride) * H_ + 256, 0);
+    for (int y = 0; y < H_ && y < rgba.h; ++y) std::memcpy(stage_.data() + size_t(y) * stride, rgba.px.data() + size_t(y) * rowBytes, size_t(rowBytes));
+    const uint8_t* src[4] = {stage_.data(), nullptr, nullptr, nullptr}; int ls[4] = {stride, 0, 0, 0};
     sws_scale(sws_, src, ls, 0, H_, frame_->data, frame_->linesize);
     int64_t p = std::llround(pts * ctx_->time_base.den / ctx_->time_base.num);
     if (p <= last_) p = last_ + 1;
@@ -150,7 +161,7 @@ class FfSink : public FrameSink {
     return true;
   }
   AVFormatContext* fmt_ = nullptr; AVCodecContext* ctx_ = nullptr; AVStream* st_ = nullptr; AVFrame* frame_ = nullptr; AVPacket* pkt_ = nullptr; SwsContext* sws_ = nullptr;
-  int W_ = 0, H_ = 0; int64_t last_ = -1;
+  int W_ = 0, H_ = 0; int64_t last_ = -1; std::vector<uint8_t> stage_;
 };
 }  // namespace
 

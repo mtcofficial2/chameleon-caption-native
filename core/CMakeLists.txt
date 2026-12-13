@@ -12,6 +12,10 @@ set(CC_SOURCES
   storage/store.cpp
   ffi/capi.cpp)
 add_library(chameleon_objects OBJECT ${CC_SOURCES})
+# Subtitle cue chunking for on-device whisper.cpp transcription (shared with the Android JNI library).
+add_library(cc_subtitle STATIC subtitle/cue_chunker.cpp)
+target_include_directories(cc_subtitle PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${TP}/nlohmann)
+target_compile_features(cc_subtitle PUBLIC cxx_std_20)
 target_include_directories(chameleon_objects PUBLIC ${PROJECT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR} ${TP}/nlohmann ${TP}/stb)
 target_compile_definitions(chameleon_objects PUBLIC CHAMELEON_CORE_BUILD)
 target_link_libraries(chameleon_objects PUBLIC cc_sqlite Threads::Threads)

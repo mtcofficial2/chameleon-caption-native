@@ -6,7 +6,7 @@ jobs:
     strategy:
       matrix:
         config:
-          - { name: release, flags: "-DCMAKE_BUILD_TYPE=Release -DCHAMELEON_WITH_FFMPEG=ON -DCHAMELEON_WITH_FREETYPE=ON" }
+          - { name: release, flags: "-DCMAKE_BUILD_TYPE=Release -DCHAMELEON_WITH_FFMPEG=ON -DCHAMELEON_WITH_FREETYPE=ON -DCHAMELEON_WITH_WHISPER=ON" }
           - { name: asan-ubsan, flags: "-DCMAKE_BUILD_TYPE=Debug -DCHAMELEON_WITH_FFMPEG=ON -DCHAMELEON_SANITIZERS=address,undefined" }
     name: core (${{ matrix.config.name }})
     steps:

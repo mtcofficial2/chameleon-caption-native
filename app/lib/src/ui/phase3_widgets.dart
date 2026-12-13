@@ -164,34 +164,61 @@ List<Widget> speedAndAudioSections(BuildContext context, EditorSession s, VoidCa
 }
 
 // ---------------------------------------------------------------- Subtitles sheet (#6)
-/// Live speech events from SpeechPlugin.kt.
-class SpeechService {
-  static const _ch = MethodChannel('chameleon/speech');
-  static void Function(String method, Object? arg)? listener;
-  static bool _wired = false;
-  static void wire() {
-    if (_wired) return;
-    _wired = true;
-    _ch.setMethodCallHandler((call) async {
-      listener?.call(call.method, call.arguments);
-      return null;
-    });
-  }
+/// On-device whisper.cpp transcription (WhisperPlugin.kt): audio decoded straight from the clip file.
+class WhisperService {
+  static const _ch = MethodChannel('chameleon/whisper');
+  static const _events = EventChannel('chameleon/whisper/progress');
+  static Stream<WhisperProgress> progress() => _events.receiveBroadcastStream().map(WhisperProgress.fromEvent);
 
-  static Future<bool> available() async => (await _ch.invokeMethod<bool>('available')) ?? false;
-  static Future<void> start() {
-    wire();
-    return _ch.invokeMethod('start');
+  /// {status: done|cancelled, cues: JSON}. Throws PlatformException with a readable message on errors.
+  static Future<Map<String, dynamic>> transcribe(List<VideoSegment> segments, {String model = 'tiny', String language = 'auto'}) async =>
+      (await _ch.invokeMethod<Map>('transcribe', {
+        'segments': [for (final g in segments) g.toJson()],
+        'model': model,
+        'language': language,
+      }))?.cast<String, dynamic>() ??
+      const {'status': 'cancelled'};
+  static Future<void> cancel() => _ch.invokeMethod('cancel');
+  static Future<Set<String>> downloadedModels() async {
+    final l = await _ch.invokeMethod<List>('models') ?? const [];
+    return {for (final m in l) if (m is Map && m['downloaded'] == true) '${m['id']}'};
   }
-
-  static Future<void> stop() => _ch.invokeMethod('stop');
 }
 
-/// Hooks the editor gives the subtitles sheet: timeline position and clip playback for listening.
+/// Inline stage / percentage / Cancel card shown while Auto-caption runs.
+class WhisperProgressCard extends StatelessWidget {
+  const WhisperProgressCard({super.key, required this.progress, required this.onCancel});
+  final WhisperProgress progress;
+  final VoidCallback onCancel;
+  @override
+  Widget build(BuildContext context) {
+    final indeterminate = progress.stage == WhisperStage.loadingModel || (progress.stage == WhisperStage.transcribing && progress.progress <= 0);
+    return Container(
+      key: const ValueKey('whisper-progress'),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(color: Pro.accent.withAlpha(20), borderRadius: BorderRadius.circular(12), border: Border.all(color: Pro.accent.withAlpha(90))),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: [
+        Row(children: [
+          Expanded(child: Text(progress.stage.label, style: Pro.body.copyWith(fontWeight: FontWeight.w600))),
+          if (!indeterminate) Text('${progress.percent}%', style: Pro.mono),
+          const SizedBox(width: 8),
+          TextButton(key: const ValueKey('whisper-cancel'), onPressed: onCancel, child: const Text('Cancel')),
+        ]),
+        const SizedBox(height: 6),
+        ClipRRect(borderRadius: BorderRadius.circular(4), child: LinearProgressIndicator(minHeight: 6, value: indeterminate ? null : progress.progress)),
+        if (progress.message.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 6), child: Text(progress.message, style: Pro.caption)),
+      ]),
+    );
+  }
+}
+
+/// Hooks the editor gives the subtitles sheet: timeline position, playback and the edit's clip segments.
 class SubtitleHooks {
-  const SubtitleHooks({required this.timelineMs, required this.play, required this.pause});
+  const SubtitleHooks({required this.timelineMs, required this.play, required this.pause, this.segments = _noSegments});
   final int Function() timelineMs;
   final Future<void> Function() play, pause;
+  final List<VideoSegment> Function() segments;
+  static List<VideoSegment> _noSegments() => const [];
 }
 
 Future<void> showSubtitlesSheet(BuildContext context, EditorSession s, VoidCallback changed, SubtitleHooks hooks) =>
@@ -208,11 +235,13 @@ class SubtitlesSheet extends StatefulWidget {
 
 class _SubtitlesSheetState extends State<SubtitlesSheet> {
   EditorSession get s => widget.session;
-  bool _listening = false;
-  int? _phraseStart;
-  String _partial = '';
+  WhisperProgress? _prog;
+  StreamSubscription<WhisperProgress>? _sub;
+  String _model = 'tiny';
+  String _lang = 'auto';
   int _nonce = 0;
 
+  bool get _busy => _prog != null;
   List<SubtitleCue> get cues => cuesOf(_video(s));
   void _save(List<SubtitleCue> l, {bool enable = false}) {
     s.beginGroup();
@@ -225,54 +254,48 @@ class _SubtitlesSheetState extends State<SubtitlesSheet> {
 
   @override
   void dispose() {
-    if (_listening) {
-      SpeechService.stop();
-      widget.hooks.pause();
-    }
-    SpeechService.listener = null;
+    if (_busy) WhisperService.cancel();
+    _sub?.cancel();
     super.dispose();
   }
 
-  Future<void> _toggleListen() async {
-    if (_listening) {
-      await SpeechService.stop();
-      await widget.hooks.pause();
-      setState(() => _listening = false);
+  Future<void> _cancel() async {
+    await WhisperService.cancel();
+  }
+
+  Future<void> _autoCaption() async {
+    if (_busy) return;
+    final segs = widget.hooks.segments();
+    if (segs.isEmpty) {
+      proToast(context, 'Add a video clip first.');
       return;
     }
+    await widget.hooks.pause();
+    setState(() => _prog = const WhisperProgress(WhisperStage.extractingAudio, 0, 'Starting…'));
+    _sub = WhisperService.progress().listen((p) {
+      if (mounted && p.busy) setState(() => _prog = p);
+    }, onError: (_) {});
     try {
-      if (!await MediaService.requestMic()) {
-        if (mounted) proToast(context, 'Allow the microphone, then tap Auto-caption again.');
+      final r = await WhisperService.transcribe(segs, model: _model, language: _lang);
+      if (!mounted) return;
+      if (r['status'] != 'done') {
+        proToast(context, 'Auto-caption cancelled');
         return;
       }
-      if (!await SpeechService.available()) {
-        if (mounted) proToast(context, 'Speech recognition is not available on this phone.');
-        return;
+      final l = parseWhisperCues(r['cues'] as String?);
+      if (l.isNotEmpty) {
+        _nonce++;
+        _save(l, enable: true);
       }
-      SpeechService.listener = (m, a) {
-        if (!mounted) return;
-        final now = widget.hooks.timelineMs();
-        if (m == 'speechBegin') _phraseStart = now;
-        if (m == 'speechPartial') {
-          _phraseStart ??= now;
-          setState(() => _partial = '${a ?? ''}');
-        }
-        if (m == 'speechResult') {
-          final start = _phraseStart ?? (now - 2000).clamp(0, now);
-          _phraseStart = null;
-          _partial = '';
-          var l = cues;
-          for (final c in cuesFromPhrase('${a ?? ''}', start, now)) {
-            l = [...l, c]..sort((x, y) => x.startMs.compareTo(y.startMs));
-          }
-          _save(l, enable: true);
-        }
-      };
-      await SpeechService.start();
-      await widget.hooks.play();
-      setState(() => _listening = true);
+      proToast(context, autoCaptionSummary(l.length));
+    } on PlatformException catch (e) {
+      if (mounted) proToast(context, e.message ?? 'Auto-caption failed.');
     } on Object catch (e) {
-      if (mounted) proToast(context, 'Could not start speech capture: $e');
+      if (mounted) proToast(context, 'Auto-caption failed: $e');
+    } finally {
+      await _sub?.cancel();
+      _sub = null;
+      if (mounted) setState(() => _prog = null);
     }
   }
 
@@ -305,9 +328,9 @@ class _SubtitlesSheetState extends State<SubtitlesSheet> {
           ProSection(first: true, label: 'Create', child: Wrap(spacing: 8, runSpacing: 8, children: [
             FilledButton.icon(
               key: const ValueKey('auto-caption'),
-              onPressed: _toggleListen,
-              icon: Icon(_listening ? Icons.stop_rounded : Icons.mic_none_rounded, size: 18),
-              label: Text(_listening ? 'Stop listening' : 'Auto-caption (listen)'),
+              onPressed: _busy ? null : _autoCaption,
+              icon: const Icon(Icons.auto_awesome_rounded, size: 18),
+              label: const Text('Auto-caption (on-device)'),
             ),
             OutlinedButton.icon(key: const ValueKey('import-srt'), onPressed: _importSrt, icon: const Icon(Icons.subtitles_outlined, size: 18), label: const Text('Import .srt')),
             OutlinedButton.icon(
@@ -319,9 +342,27 @@ class _SubtitlesSheetState extends State<SubtitlesSheet> {
               icon: const Icon(Icons.add_rounded, size: 18),
               label: const Text('Add cue at playhead'),
             ),
-            if (_listening || _partial.isNotEmpty)
-              Text(_partial.isEmpty ? 'Listening… play the clip aloud or speak.' : '“$_partial”', style: Pro.caption.copyWith(color: Pro.accent)),
-            const Text('Auto-caption plays your clip and transcribes what the phone hears (on-device where supported). Edit any cue below.', style: Pro.caption),
+            Wrap(spacing: 8, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
+              const Text('Model', style: Pro.caption),
+              for (final m in whisperModels)
+                ProPill(key: ValueKey('whisper-model-${m.id}'), label: m.title, on: _model == m.id, onTap: _busy ? null : () => setState(() => _model = m.id)),
+            ]),
+            Wrap(spacing: 8, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
+              const Text('Language', style: Pro.caption),
+              for (final (code, name) in whisperLanguages.take(2))
+                ProPill(key: ValueKey('whisper-lang-$code'), label: name, on: _lang == code, onTap: _busy ? null : () => setState(() => _lang = code)),
+              DropdownButton<String>(
+                key: const ValueKey('whisper-lang-more'),
+                value: whisperLanguages.skip(2).any((x) => x.$1 == _lang) ? _lang : null,
+                hint: const Text('More', style: Pro.caption),
+                isDense: true,
+                underline: const SizedBox.shrink(),
+                items: [for (final (code, name) in whisperLanguages.skip(2)) DropdownMenuItem(value: code, child: Text(name))],
+                onChanged: _busy ? null : (v) => setState(() => _lang = v ?? 'auto'),
+              ),
+            ]),
+            if (_prog != null) WhisperProgressCard(progress: _prog!, onCancel: _cancel),
+            const Text('Auto-caption reads the clip\'s own audio and transcribes it on this phone with whisper.cpp — no microphone, no playback, nothing uploaded. The model downloads once. Edit any cue below.', style: Pro.caption),
           ])),
           ProSection(label: 'Style', child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             Wrap(spacing: 8, children: [

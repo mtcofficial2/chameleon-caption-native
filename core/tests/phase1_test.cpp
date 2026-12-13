@@ -79,7 +79,8 @@ TEST_F(Phase1, PhotoPostQuoteFitsInsideCard) {
   EXPECT_NEAR(h.quoteY, h.h - h.quoteY - h.quoteH, 0.5);
   EXPECT_LE(L.cardY + L.cardH, L.frameH);
   Json withText = doc(Kind::PhotoGraphic, "Minister responds", {{"quoteAssetId", "ast_q"}, {"quoteAspect", 3.0}, {"quoteScale", 0.8}});
-  const auto& h2 = head(computeLayout(withText, defaultShaper()));
+  const Layout L2 = computeLayout(withText, defaultShaper());  // keep the Layout alive: head() returns a reference into it
+  const auto& h2 = head(L2);
   EXPECT_FALSE(h2.lines.empty());
   EXPECT_GT(h2.quoteY, h2.padTop + h2.lineHeight * h2.lines.size());
   Renderer r(2);
@@ -116,11 +117,13 @@ TEST_F(Phase1, TagPillSitsAboveHeadlineInsideCard) {
   EXPECT_GT(p[0], 200); EXPECT_LT(p[1], 110);                // Breaking Red, in the card layer (drags with the card)
   // pill + quote-only: pill above the screenshot
   Json pq = doc(Kind::PhotoGraphic, "", {{"quoteAssetId", "ast_q"}, {"quoteAspect", 3.0}, {"tagPillEnabled", true}, {"tagPillText", "LIVE"}});
-  const auto& h3 = head(computeLayout(pq, defaultShaper()));
+  const Layout L3 = computeLayout(pq, defaultShaper());
+  const auto& h3 = head(L3);
   EXPECT_LE(h3.pillY + h3.pillH, h3.quoteY);
   // centred headline centres the pill
   Json centred = on; for (auto& bl : centred["blocks"]) if (bl["role"] == "headline") bl["align"] = "center";
-  const auto& hc = head(computeLayout(validateDesign(centred).doc, defaultShaper()));
+  const Layout Lc = computeLayout(validateDesign(centred).doc, defaultShaper());
+  const auto& hc = head(Lc);
   EXPECT_NEAR(hc.pillX + hc.pillW / 2, hc.w / 2, 1.0);
 }
 

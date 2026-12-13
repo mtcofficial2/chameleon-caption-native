@@ -579,6 +579,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
       timelineMs: () => _timelineMs(ss),
       play: () async { if (!_playing) await _togglePlay(); },
       pause: () async { if (_playing) await _togglePlay(); },
+      segments: () => _segs(ss),
     ));
     _changed();
   }

@@ -154,7 +154,7 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         flutterEngine.plugins.add(ChameleonTexturePlugin())
         flutterEngine.plugins.add(VideoPlayerPlugin())
-        flutterEngine.plugins.add(SpeechPlugin())
+        flutterEngine.plugins.add(WhisperPlugin())  // on-device whisper.cpp Auto-caption (no microphone)
         val mediaChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "chameleon/media")
         mediaChannelRef = mediaChannel
         mediaChannel.setMethodCallHandler { call, result ->
@@ -170,12 +170,6 @@ class MainActivity : FlutterActivity() {
                         startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply { addCategory(Intent.CATEGORY_OPENABLE); type = "*/*"
                             putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/x-subrip", "text/plain", "text/*", "application/octet-stream")) }, REQ_JSON)
                     }
-                }
-                "requestMic" -> {
-                    if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                        requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), REQ_MIC)
-                        result.success(false)
-                    } else result.success(true)
                 }
                 "share" -> {
                     val key = call.argument<String>("saved") ?: ""
@@ -484,7 +478,7 @@ class MainActivity : FlutterActivity() {
     }
 
     companion object {
-        private const val REQ_PICK = 4107; private const val REQ_JSON = 4108; private const val REQ_NOTIF = 4109; private const val REQ_MIC = 4110
+        private const val REQ_PICK = 4107; private const val REQ_JSON = 4108; private const val REQ_NOTIF = 4109
         private const val EXPORT_CHANNEL = "chameleon_exports"
         private const val NOTIF_PROGRESS = 7101; private const val NOTIF_DONE = 7200
         private const val EXTRA_OPEN_SAVED = "chameleon_open_saved"

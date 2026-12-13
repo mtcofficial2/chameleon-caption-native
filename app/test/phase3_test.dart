@@ -112,7 +112,7 @@ void main() {
       expect(c[2].text, 'Second line\nwraps');
       expect(parseSrt(toSrt(c)), c);
     });
-    test('cue lookup at timestamp, add at playhead, speech phrases', () {
+    test('cue lookup at timestamp, add at playhead', () {
       final c = parseSrt(srt);
       expect(cueAt(c, 1200)?.text, 'Hello Kampala');
       expect(cueAt(c, 2700), isNull);
@@ -120,11 +120,65 @@ void main() {
       final added = addCueAt(c, 2500);
       expect(added.length, 4);
       expect(added.firstWhere((x) => x.startMs == 2500).endMs, 3000); // trimmed to the next cue
-      final p = cuesFromPhrase('one two three four five six seven eight nine', 0, 9000);
-      expect(p.length, 2);
-      expect(p.first.text.split(' ').length, 7);
-      expect(p.last.endMs, 9000);
     });
+  });
+
+  group('On-device Auto-caption (whisper.cpp)', () {
+    test('parses native cue JSON: sorted, trimmed, junk dropped', () {
+      const json = '[{"startMs":2400,"endMs":3900,"text":" second cue "},{"startMs":0,"endMs":2400,"text":"Hello Kampala\\nevening news"},'
+          '{"startMs":5000,"endMs":5000,"text":"zero"},{"startMs":6000,"endMs":7000,"text":"   "},{"bad":1},"x"]';
+      final c = parseWhisperCues(json);
+      expect(c, const [SubtitleCue(0, 2400, 'Hello Kampala\nevening news'), SubtitleCue(2400, 3900, 'second cue')]);
+      expect(parseWhisperCues('[]'), isEmpty);
+      expect(parseWhisperCues(''), isEmpty);
+      expect(parseWhisperCues(null), isEmpty);
+      expect(parseWhisperCues('not json'), isEmpty);
+      expect(parseWhisperCues('{"startMs":1}'), isEmpty);
+      // round-trips through the project's .srt export
+      expect(parseSrt(toSrt(c)), c);
+    });
+    test('progress events map stages, clamp progress and tell busy from finished', () {
+      final p = WhisperProgress.fromEvent({'stage': 'downloading_model', 'progress': 0.426, 'message': 'Downloading speech model… 13 of 31 MB'});
+      expect(p.stage, WhisperStage.downloadingModel);
+      expect(p.percent, 43);
+      expect(p.busy, isTrue);
+      expect(p.stage.label, 'Downloading model');
+      for (final st in ['extracting_audio', 'loading_model', 'transcribing']) {
+        expect(WhisperProgress.fromEvent({'stage': st, 'progress': 2}).busy, isTrue);
+      }
+      expect(WhisperProgress.fromEvent({'stage': 'transcribing', 'progress': 2}).progress, 1.0);
+      expect(WhisperProgress.fromEvent({'stage': 'transcribing', 'progress': -1}).progress, 0.0);
+      for (final st in ['done', 'cancelled', 'error']) {
+        expect(WhisperProgress.fromEvent({'stage': st}).busy, isFalse);
+      }
+      expect(WhisperProgress.fromEvent('garbage').stage, WhisperStage.idle);
+      expect(WhisperProgress.fromEvent({'stage': 'nope'}).stage, WhisperStage.idle);
+    });
+    test('models, languages and summary text', () {
+      expect(whisperModels.map((m) => m.title), ['Fast (31 MB)', 'Accurate (57 MB)']);
+      expect(whisperModels.first.id, 'tiny');
+      expect(whisperLanguages.first, ('auto', 'Auto'));
+      expect(whisperLanguages[1], ('en', 'English'));
+      expect(autoCaptionSummary(0), 'No speech detected in this clip.');
+      expect(autoCaptionSummary(1), 'Generated 1 subtitle cue');
+      expect(autoCaptionSummary(12), 'Generated 12 subtitle cues');
+    });
+  });
+
+  testWidgets('Auto-caption progress card shows stage, percent and cancels', (tester) async {
+    var cancelled = 0;
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: WhisperProgressCard(
+      progress: const WhisperProgress(WhisperStage.transcribing, 0.5, 'Transcribing on this phone…'),
+      onCancel: () => cancelled++,
+    ))));
+    expect(find.text('Transcribing'), findsOneWidget);
+    expect(find.text('50%'), findsOneWidget);
+    expect(find.text('Transcribing on this phone…'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('whisper-cancel')));
+    expect(cancelled, 1);
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: WhisperProgressCard(progress: const WhisperProgress(WhisperStage.loadingModel), onCancel: () {}))));
+    expect(find.text('Loading model'), findsOneWidget);
+    expect(find.textContaining('%'), findsNothing); // indeterminate while the model loads
   });
 
   testWidgets('Share to Chameleon dialog offers both choices', (tester) async {

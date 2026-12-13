@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:math' as math;
 
 /// Phase 3 pure logic (mirrored by VideoExporter.kt): card entrance easing, playback speed math,
@@ -245,17 +246,79 @@ List<SubtitleCue> addCueAt(List<SubtitleCue> cues, int ms, {String text = '', in
   return [...cues, SubtitleCue(ms, end, text)]..sort((a, b) => a.startMs.compareTo(b.startMs));
 }
 
-/// Speech-to-text helper: turns a recognized phrase spanning [startMs, endMs] into cues of at most [maxWords] words.
-List<SubtitleCue> cuesFromPhrase(String text, int startMs, int endMs, {int maxWords = 7}) {
-  final words = text.trim().split(RegExp(r'\s+')).where((w) => w.isNotEmpty).toList();
-  if (words.isEmpty || endMs <= startMs) return const [];
-  final out = <SubtitleCue>[];
-  final span = endMs - startMs;
-  for (var i = 0; i < words.length; i += maxWords) {
-    final j = math.min(words.length, i + maxWords);
-    final a = startMs + (span * i / words.length).round();
-    final b = startMs + (span * j / words.length).round();
-    out.add(SubtitleCue(a, math.max(b, a + 300), words.sublist(i, j).join(' ')));
+// ---------------------------------------------------------------- On-device Auto-caption (whisper.cpp)
+/// Speech models WhisperPlugin.kt downloads once into app storage (multilingual, quantized).
+class WhisperModel {
+  const WhisperModel(this.id, this.label, this.sizeMb);
+  final String id, label;
+  final int sizeMb;
+  String get title => '$label ($sizeMb MB)';
+}
+
+const whisperModels = [WhisperModel('tiny', 'Fast', 31), WhisperModel('base', 'Accurate', 57)];
+
+/// Language codes passed to whisper.cpp; 'auto' detects the spoken language.
+const whisperLanguages = <(String, String)>[
+  ('auto', 'Auto'), ('en', 'English'), ('sw', 'Swahili'), ('fr', 'French'), ('ar', 'Arabic'),
+  ('es', 'Spanish'), ('pt', 'Portuguese'), ('de', 'German'), ('hi', 'Hindi'), ('zh', 'Chinese'),
+];
+
+enum WhisperStage {
+  idle('idle', ''),
+  downloadingModel('downloading_model', 'Downloading model'),
+  extractingAudio('extracting_audio', 'Reading audio'),
+  loadingModel('loading_model', 'Loading model'),
+  transcribing('transcribing', 'Transcribing'),
+  done('done', 'Done'),
+  cancelled('cancelled', 'Cancelled'),
+  error('error', 'Error');
+
+  const WhisperStage(this.wire, this.label);
+  final String wire, label;
+  static WhisperStage fromWire(Object? s) => values.firstWhere((x) => x.wire == s, orElse: () => idle);
+}
+
+/// One progress event from the native transcriber ({stage, progress 0..1, message}).
+class WhisperProgress {
+  const WhisperProgress(this.stage, [this.progress = 0, this.message = '']);
+  final WhisperStage stage;
+  final double progress;
+  final String message;
+  static WhisperProgress fromEvent(Object? e) {
+    if (e is! Map) return const WhisperProgress(WhisperStage.idle);
+    final p = e['progress'];
+    final v = p is num && p.isFinite ? p.toDouble().clamp(0.0, 1.0) : 0.0;
+    return WhisperProgress(WhisperStage.fromWire(e['stage']), v, '${e['message'] ?? ''}');
   }
+
+  bool get busy => const {WhisperStage.downloadingModel, WhisperStage.extractingAudio, WhisperStage.loadingModel, WhisperStage.transcribing}.contains(stage);
+  int get percent => (progress * 100).round();
+  @override
+  bool operator ==(Object other) => other is WhisperProgress && other.stage == stage && other.progress == progress && other.message == message;
+  @override
+  int get hashCode => Object.hash(stage, progress, message);
+}
+
+/// Parses the JSON cue array from whisper_jni.cpp: tolerant of junk, sorted, trimmed, no empty or zero-length cues.
+List<SubtitleCue> parseWhisperCues(String? src) {
+  if (src == null || src.trim().isEmpty) return const [];
+  Object? data;
+  try {
+    data = jsonDecode(src);
+  } on FormatException {
+    return const [];
+  }
+  if (data is! List) return const [];
+  final out = <SubtitleCue>[];
+  for (final m in data) {
+    final c = SubtitleCue.fromJson(m);
+    if (c == null) continue;
+    final t = c.text.trim();
+    if (t.isEmpty || c.endMs <= c.startMs || c.startMs < 0) continue;
+    out.add(SubtitleCue(c.startMs, c.endMs, t));
+  }
+  out.sort((x, y) => x.startMs.compareTo(y.startMs));
   return out;
 }
+
+String autoCaptionSummary(int n) => n == 0 ? 'No speech detected in this clip.' : 'Generated $n subtitle cue${n == 1 ? '' : 's'}';
