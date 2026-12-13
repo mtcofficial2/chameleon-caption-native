@@ -74,6 +74,16 @@ class MainActivity : FlutterActivity() {
             return
         }
         if (i.action != Intent.ACTION_SEND) return
+        if ((i.type ?: "").startsWith("text/")) {  // v2.1: a shared link / "Post Title https://..." from any browser, blog or social app
+            val text = listOfNotNull(i.getStringExtra(Intent.EXTRA_SUBJECT), i.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString(),
+                i.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()).map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString(" ")
+            if (text.isEmpty()) return
+            i.action = Intent.ACTION_MAIN
+            val payload = mapOf<String, Any>("type" to "link", "text" to text.take(4000))
+            pendingShared = payload
+            mediaChannelRef?.invokeMethod("sharedMedia", payload)
+            return
+        }
         @Suppress("DEPRECATION")
         val uri = (if (Build.VERSION.SDK_INT >= 33) i.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java) else i.getParcelableExtra(Intent.EXTRA_STREAM) as? Uri)
             ?: i.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri ?: return

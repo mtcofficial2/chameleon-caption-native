@@ -519,6 +519,35 @@ Json readWaveform(const Json& row) {
   return o;
 }
 
+// ---------- v2.1 source credit ----------
+const char* const kCreditPrefixes[4] = {"Source", "Credit", "Via", "From"};
+Json defaultCredit() { return Json{{"text", ""}, {"url", ""}, {"show", true}, {"prefix", "Source"}}; }
+Json readCredit(const Json& row) {
+  Json o = defaultCredit();
+  if (!row.is_object()) return o;
+  if (auto t = text(at(row, "text"), kMaxCreditText)) {
+    std::string s = *t;
+    for (auto& ch : s) if (ch == '\n' || ch == '\r' || ch == '\t') ch = ' ';
+    o["text"] = s;
+  }
+  if (auto u = text(at(row, "url"), kMaxCreditUrl)) {
+    std::string lower = *u;
+    for (auto& ch : lower) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    if (lower.rfind("http://", 0) == 0 || lower.rfind("https://", 0) == 0) o["url"] = *u;
+  }
+  if (at(row, "show").is_boolean()) o["show"] = at(row, "show").get<bool>();
+  for (auto p : kCreditPrefixes) if (at(row, "prefix") == p) o["prefix"] = p;
+  return o;
+}
+std::string creditLine(const Json& doc) {
+  if (!doc.is_object() || !doc.contains("credit") || !doc["credit"].is_object()) return "";
+  const Json& c = doc["credit"];
+  if (c.contains("show") && c["show"] == false) return "";
+  std::string t = c.contains("text") && c["text"].is_string() ? c["text"].get<std::string>() : "";
+  size_t a = t.find_first_not_of(" \t\r\n"), e = t.find_last_not_of(" \t\r\n");
+  return a == std::string::npos ? "" : t.substr(a, e - a + 1);
+}
+
 Json defaultMotion() { return Json{{"style", "zoomIn"}, {"durationSec", 8}}; }
 
 Json readMotion(const Json& row) {
@@ -737,6 +766,7 @@ ValidationResult validateDesign(const Json& value) {
   if (kind != "caption-card" && has(value, "privacyBoxes") && at(value, "privacyBoxes").is_array()) doc["privacyBoxes"] = readPrivacyBoxes(at(value, "privacyBoxes"));
   if (kind == "photo-graphic" && has(value, "motion") && at(value, "motion").is_object()) doc["motion"] = readMotion(at(value, "motion"));
   if (kind != "caption-card" && has(value, "waveform") && at(value, "waveform").is_object()) doc["waveform"] = readWaveform(at(value, "waveform"));
+  if (has(value, "credit") && at(value, "credit").is_object()) doc["credit"] = readCredit(at(value, "credit"));
   return {true, doc, ""};
 }
 

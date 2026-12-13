@@ -112,6 +112,17 @@ constexpr double kWaveformYMin = 0.1, kWaveformYMax = 0.9, kWaveformYDefault = 0
 Json defaultWaveform();
 Json readWaveform(const Json& value);
 
+// v2.1 Universal Blog & Post import: optional top-level "credit" {text, url, show, prefix} (any kind).
+// text: the formatted credit line ("Source: Daily Monitor", <=160 code points, single line); url: the original post
+// (http/https only, else ""); show: draw it on the card (default true); prefix: Source|Credit|Via|From (the user's chip).
+// Only written when the design carries a "credit" object, so older files serialize unchanged.
+constexpr size_t kMaxCreditText = 160, kMaxCreditUrl = 2048;
+extern const char* const kCreditPrefixes[4];
+Json defaultCredit();
+Json readCredit(const Json& value);
+// The credit line drawn on the card ("" when there is none, it is blank or show == false).
+std::string creditLine(const Json& doc);
+
 Json createDocument(Kind kind, const std::string& today);
 int heightForAspect(const std::string& aspect, double width = 1080);
 

@@ -31,6 +31,7 @@ struct Layout {
 struct SnapResult { double x, y; std::vector<std::string> guides; };
 
 Layout computeLayout(const Json& doc, TextShaper& shaper);
+std::vector<LineBox> creditLines(TextShaper& s, const std::string& text, const std::string& family, int weight, float size, float tracking, float maxW);
 Json layoutToJson(const Layout& l);
 Json layoutToJsonFor(const Json& doc, const Layout& l, TextShaper& shaper);  // + "style" and "stickers"
 std::vector<LineBox> wrapText(TextShaper& s, const std::string& text, const std::string& family, int weight, float size, float tracking, float maxW,

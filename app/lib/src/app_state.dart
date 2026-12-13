@@ -25,6 +25,8 @@ class AppState extends ChangeNotifier {
   final pendingShare = ValueNotifier<Map<String, dynamic>?>(null);
   /// Media to load into the next opened editor (Share to Chameleon), consumed by EditorScreen.
   Map<String, dynamic>? sharedForEditor;
+  /// v2.1: a shared blog / post link waiting for the Import from Link / Blog sheet (opened by AppShell).
+  final pendingLink = ValueNotifier<String?>(null);
 
   /// chameleon://auth/callback deep links (cold start and while running) finish magic-link / Google sign-in.
   Future<void> listenForAuth() async {
@@ -94,6 +96,32 @@ class AppState extends ChangeNotifier {
     _remember(s);
     tab = AppTab.studio;
     notifyListeners();
+  }
+
+  /// v2.1: writes an imported post title + source credit (and optionally its featured image) into [ss] as one undo step.
+  void applyPostImport(EditorSession ss, {required String title, required Map<String, Object> credit, String? imagePath}) {
+    ss.beginGroup();
+    final i = (ss.document['blocks'] as List).indexWhere((b) => b['role'] == 'headline');
+    if (i >= 0 && title.trim().isNotEmpty) ss.set('/blocks/$i/text', title.trim());
+    ss.set('/credit', credit);
+    if (imagePath != null && ss.document['kind'] == 'photo-graphic') {
+      final id = 'ast_post_${DateTime.now().millisecondsSinceEpoch}';
+      final png = imagePath.toLowerCase().endsWith('.png');
+      engine.registerAsset(id, png ? 'image/png' : 'image/jpeg', imagePath);
+      engine.setPref('asset:$id', imagePath);
+      ss.setAsset(id, imagePath);
+      ss.set('/canvas/background/assetId', id);
+    }
+    ss.endGroup();
+    saveCurrent();
+    notifyListeners();
+  }
+
+  /// v2.1: a new Photo card from an imported post (opens the gallery picker only when there is no featured image).
+  void startFromPostImport({required String title, required Map<String, Object> credit, String? imagePath}) {
+    startDesign(DesignKind.photoGraphic);
+    pendingPick = imagePath == null;
+    applyPostImport(session!, title: title, credit: credit, imagePath: imagePath);
   }
 
   void startFromTemplate(String templateJson, DesignKind kind) {
@@ -303,6 +331,9 @@ class AppState extends ChangeNotifier {
       case ShareRoute.askImage:
         pendingShare.value = m;
         notifyListeners();
+      case ShareRoute.link:
+        pendingLink.value = null;
+        pendingLink.value = '${m['text']}';
       case ShareRoute.ignore:
         break;
     }

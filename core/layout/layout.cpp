@@ -126,6 +126,25 @@ std::vector<StickerBox> stickerBoxes(const Json& doc, float W, float H, TextShap
 
 static float num(const Json& j, const char* k, float fb) { return j.is_object() && j.contains(k) && j[k].is_number() ? j[k].get<float>() : fb; }
 
+// v2.1 credit row: at most 2 lines; the second is ellipsized ("…") so long site / author names never overflow.
+std::vector<LineBox> creditLines(TextShaper& s, const std::string& text, const std::string& family, int weight, float size, float tracking, float maxW) {
+  auto lines = wrapText(s, text, family, weight, size, tracking, maxW);
+  if (lines.size() <= 2) return lines;
+  std::string rest;
+  for (size_t i = 1; i < lines.size(); ++i) { if (!rest.empty()) rest += " "; rest += lines[i].text; }
+  const std::string ell = "\xE2\x80\xA6";
+  auto width = [&](const std::string& t) { return s.shape(t, family, weight, size, tracking).width; };
+  while (!rest.empty() && width(rest + ell) > maxW) {
+    size_t i = rest.size() - 1;
+    while (i > 0 && (static_cast<unsigned char>(rest[i]) & 0xC0) == 0x80) --i;
+    rest.erase(i);
+    while (!rest.empty() && rest.back() == ' ') rest.pop_back();
+  }
+  lines.resize(2);
+  lines[1].text = rest + ell; lines[1].width = width(lines[1].text); lines[1].hl.clear();
+  return lines;
+}
+
 Layout computeLayout(const Json& doc, TextShaper& shaper) {
   Layout L;
   const Json& canvas = doc["canvas"];
@@ -169,6 +188,7 @@ Layout computeLayout(const Json& doc, TextShaper& shaper) {
   float outsideH = 0;
   L.quote = quote;
   const std::string style = cardStyle(doc);
+  const std::string credit = creditLine(doc);  // v2.1 source credit row (inside the card, right under the headline)
   auto build = [&](float t) -> float {
   float y = 0;
   outsideH = 0;
@@ -251,7 +271,26 @@ Layout computeLayout(const Json& doc, TextShaper& shaper) {
       }
     }
     bl.lines = std::move(lines);
-    if (bl.insideCard) { bl.y = y; y += bl.h; L.blocks.push_back(std::move(bl)); }
+    BlockLayout cr;
+    const bool withCredit = role == "headline" && !credit.empty();
+    if (withCredit) {  // small bold single/double line, same fill + inset as the headline, ellipsized so it never spills
+      if (!q) { float tighten = std::round(size * 0.22f); bl.h -= tighten; }
+      cr.id = "credit"; cr.role = "credit"; cr.align = style == "pullQuote" ? "center" : bl.align; cr.color = bl.color; cr.fill = bl.fill;
+      cr.family = "figtree"; cr.weight = 700; cr.tracking = 0.02f; cr.insideCard = true;
+      cr.w = bl.w; cr.padX = bl.padX;
+      float cs = std::round(std::clamp(size * 0.36f, 12.f * sizeK, 30.f * sizeK));
+      cs = std::max(cs, 11.f);
+      cr.fontSize = cs; cr.lineHeight = std::round(cs * 1.28f);
+      cr.lines = creditLines(shaper, credit, cr.family, cr.weight, cs, cr.tracking, avail);
+      cr.padTop = q ? std::round(cs * 0.2f) : 0;
+      float padBot = std::round(cs * 0.95f) + (style == "pullQuote" ? std::round(insetU * sizeK * 0.9f) : 0.f);
+      cr.h = cr.padTop + cr.lineHeight * static_cast<float>(cr.lines.size()) + padBot;
+      if (q) { bl.h -= std::round(bl.padX * 0.5f); }
+    }
+    if (bl.insideCard) {
+      bl.y = y; y += bl.h; L.blocks.push_back(std::move(bl));
+      if (withCredit) { cr.y = y; y += cr.h; L.blocks.push_back(std::move(cr)); }
+    }
     else { outsideH += bl.h; outside.push_back(std::move(bl)); }
   }
   return y;

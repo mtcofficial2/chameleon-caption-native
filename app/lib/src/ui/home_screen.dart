@@ -14,6 +14,7 @@ import '../sync/account_service.dart';
 import 'pro_widgets.dart';
 import 'wave2_widgets.dart';
 import 'theme.dart';
+import 'post_import_sheet.dart';
 
 /// Screen 1: Projects home. Search, Projects/Templates switch, quick starts, 2-column gallery of saved
 /// projects rendered by the C++ core, aspect + duration pills, cloud sync status, + New and Account.
@@ -148,14 +149,42 @@ class _HomeScreenState extends State<HomeScreen> {
     return _cache[id];
   }
 
+  Future<void> _fromLink() async {
+    final r = await showPostImportSheet(context);
+    if (r == null || !mounted) return;
+    state.startFromPostImport(title: r.title, credit: r.creditJsonValue, imagePath: r.imagePath);
+  }
+
   Future<void> _newSheet() => showProSheet(
         context,
-        heightFactor: 0.5,
+        heightFactor: 0.62,
         builder: (c) => Column(mainAxisSize: MainAxisSize.min, children: [
           const ProSheetHeader(title: 'New project'),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
             child: Column(children: [
+              Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: ProCard(
+                  key: const ValueKey('new-from-link'),
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+                  onTap: () {
+                    Navigator.pop(c);
+                    _fromLink();
+                  },
+                  child: const Row(children: [
+                    Icon(Icons.link_rounded, color: Pro.text2, size: 22),
+                    SizedBox(width: 14),
+                    Expanded(
+                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Text('From Link / Blog', style: Pro.bodyStrong),
+                        Text('Any blog, news or social post · title + source credit', style: Pro.caption),
+                      ]),
+                    ),
+                    Icon(Icons.chevron_right_rounded, color: Pro.text3),
+                  ]),
+                ),
+              ),
               for (final k in [DesignKind.captionCard, DesignKind.video, DesignKind.photoGraphic])
                 Padding(
                   padding: const EdgeInsets.only(bottom: 10),
@@ -320,13 +349,23 @@ class _HomeScreenState extends State<HomeScreen> {
       Positioned(
         right: 20,
         bottom: 20,
-        child: FilledButton.icon(
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          FilledButton.tonalIcon(
+            key: const ValueKey('from-link'),
+            style: FilledButton.styleFrom(minimumSize: const Size(0, 46), padding: const EdgeInsets.symmetric(horizontal: 16), elevation: 4, shadowColor: Colors.black),
+            onPressed: _fromLink,
+            icon: const Icon(Icons.link_rounded, size: 20),
+            label: const Text('From Link / Blog'),
+          ),
+          const SizedBox(width: 10),
+          FilledButton.icon(
           key: const ValueKey('new-project'),
           style: FilledButton.styleFrom(minimumSize: const Size(0, 46), padding: const EdgeInsets.symmetric(horizontal: 18), elevation: 4, shadowColor: Colors.black),
           onPressed: _newSheet,
           icon: const Icon(Icons.add_rounded, size: 20),
           label: const Text('New'),
         ),
+        ]),
       ),
     ]),
     );

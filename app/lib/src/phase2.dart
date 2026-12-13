@@ -121,11 +121,12 @@ bool matchesTag(List<String> tags, String filter) => filter == 'All' || tags.any
 List<String> hashtags(String caption) => [for (final m in RegExp(r'#[\p{L}\p{N}_]+', unicode: true).allMatches(caption)) m.group(0)!];
 
 // ---------------------------------------------------------------- #16 Share to Chameleon
-enum ShareRoute { videoPost, photoPost, askImage, ignore }
+enum ShareRoute { videoPost, photoPost, askImage, link, ignore }
 
 /// Where an incoming ACTION_SEND goes: videos open a Video post; images ask "New Photo Post" vs
 /// "Use as Quote Screenshot" when a project is open to receive the quote, otherwise a Photo post.
 ShareRoute routeShared(Map<String, dynamic>? shared, {required bool hasOpenProject}) {
+  if (shared != null && shared['type'] == 'link') return '${shared['text'] ?? ''}'.trim().isEmpty ? ShareRoute.ignore : ShareRoute.link;
   if (shared == null || shared['path'] is! String || (shared['path'] as String).isEmpty) return ShareRoute.ignore;
   final type = '${shared['type'] ?? ''}';
   if (type == 'video') return ShareRoute.videoPost;

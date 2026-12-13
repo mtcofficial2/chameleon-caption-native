@@ -17,6 +17,7 @@ Json makeTemplate(const Json& doc, const std::string& name) {
   if (d.contains("card") && d["card"].is_object()) { d["card"]["quoteAssetId"] = nullptr; d["card"]["quoteAspect"] = nullptr; }
   d.erase("overlays"); d.erase("compare"); d.erase("privacyBoxes");  // stickers, privacy boxes and the before/after photos are content
   d.erase("meta");  // tags and the post caption belong to the project, not the look
+  if (d.contains("credit") && d["credit"].is_object()) { d["credit"]["text"] = ""; d["credit"]["url"] = ""; }  // keep show + prefix (the look)
   Json t;
   t["schemaVersion"] = 1; t["id"] = createId("tpl"); t["name"] = name.substr(0, 40); t["kind"] = d["kind"];
   t["document"] = d; t["createdAt"] = stamp; t["updatedAt"] = stamp;
@@ -38,6 +39,7 @@ Json projectFromTemplate(const Json& tmpl) {
   }
   if (doc.contains("card") && doc["card"].is_object()) { doc["card"]["quoteAssetId"] = nullptr; doc["card"]["quoteAspect"] = nullptr; }
   doc.erase("meta"); doc.erase("privacyBoxes");
+  if (doc.contains("credit") && doc["credit"].is_object()) { doc["credit"]["text"] = ""; doc["credit"]["url"] = ""; }
   return doc;
 }
 
@@ -69,6 +71,12 @@ Json applyTemplate(const Json& doc, const Json& tmpl) {
     }
     if (doc.contains("meta")) out["meta"] = doc["meta"]; else out.erase("meta");
     for (auto k : {"overlays", "compare", "privacyBoxes"}) { if (doc.contains(k)) out[k] = doc[k]; else out.erase(k); }  // keep the project's tags / post caption
+    // the project's source credit (text + url) is content; the template only carries the show / prefix preference
+    if (doc.contains("credit") && doc["credit"].is_object()) {
+      Json c = doc["credit"];
+      if (src.contains("credit") && src["credit"].is_object()) { c["show"] = src["credit"].value("show", true); c["prefix"] = src["credit"].value("prefix", std::string("Source")); }
+      out["credit"] = c;
+    } else if (out.contains("credit") && out["credit"].is_object()) { out["credit"]["text"] = ""; out["credit"]["url"] = ""; }
   } else {
     out = doc;
     for (auto& b : out["blocks"]) {
