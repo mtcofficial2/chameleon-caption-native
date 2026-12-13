@@ -73,6 +73,8 @@ TEST_F(Quote, DocumentKeepsQuoteFieldsAndRejectsBadOnes) {
 
 TEST_F(Quote, WideQuoteAloneFillsInnerCardWithBalancedPadding) {
   Json d = videoDoc("", true);
+  d["video"]["quoteFrameOnly"] = false;  // v2.2.3: the classic padded card (frame-only is the default now)
+  d = validateDesign(d).doc;
   Layout L = computeLayout(d, defaultShaper());
   const auto& h = headline(L);
   ASSERT_TRUE(h.hasQuote);

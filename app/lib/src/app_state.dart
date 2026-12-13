@@ -16,11 +16,20 @@ import 'ui/quote_edit.dart';
 import 'ui/x_link_sheet.dart' show XLinkResult;
 import 'x_blog.dart';
 import 'x_project_store.dart';
+import 'wave3d.dart';
 
 enum AppTab { home, studio, designs, account }
 
 class AppState extends ChangeNotifier {
-  AppState(this.engine, {XProjectStore? xTweets}) : xTweets = xTweets ?? XProjectStore();
+  AppState(this.engine, {XProjectStore? xTweets, TrashStore? trash, VersionHistoryStore? versions})
+      : xTweets = xTweets ?? XProjectStore(),
+        trash = trash ?? TrashStore(),
+        versions = versions ?? VersionHistoryStore();
+
+  /// v2.2.3: Recently Deleted (30-day recovery) and per-project version history, beside the projects in the app data folder.
+  final TrashStore trash;
+  final VersionHistoryStore versions;
+  late final PinPrefs pins = PinPrefs(engine);
   final ChameleonEngine engine;
 
   /// v2.1.10: per-project saved tweets (the **Edit Tweet** data), kept beside the projects in the app data folder.
@@ -41,6 +50,10 @@ class AppState extends ChangeNotifier {
   /// chameleon://auth/callback deep links (cold start and while running) finish magic-link / Google sign-in.
   Future<void> listenForAuth() async {
     unawaited(xTweets.init().then((_) => notifyListeners()));
+    unawaited(Future.wait([trash.init(), versions.init()]).then((_) {
+      trash.list(); // purges items older than 30 days
+      notifyListeners();
+    }));
     MediaService.wire();
     MediaService.authLinks.addListener(() {
       final l = MediaService.authLinks.value;
@@ -266,7 +279,10 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  void deleteDesign(String id) {
+  /// v2.2.3: Delete moves the project to Trash (restorable for 30 days) unless [permanent].
+  void deleteDesign(String id, {bool permanent = false}) {
+    if (!permanent) _trashProject(id);
+    pins.unpin('project', id);
     final s = session;
     if (s != null && s.document['id'] == id) {
       s.dispose();
@@ -282,6 +298,66 @@ class AppState extends ChangeNotifier {
       if (c.slides.length < 2) all.remove(c.id);
       _saveCarousels(all);
     }
+    notifyListeners();
+  }
+
+  void _trashProject(String id) {
+    try {
+      if (session != null && session!.document['id'] == id) saveCurrent();
+      final json = engine.loadDesign(id);
+      if (json == null) return;
+      final doc = Map<String, dynamic>.from(jsonDecode(json) as Map);
+      final prefs = <String, Object?>{};
+      for (final k in [...projectPrefKeys, 'stinger']) {
+        final v = engine.getPref('$k:$id');
+        if (v != null) prefs[k] = v;
+      }
+      final kind = DesignKind.fromId('${doc['kind']}');
+      trash.put(TrashItem(
+          kind: 'project', id: id, name: '${doc['name'] ?? 'Untitled'}', subtitle: kind.label, deletedAtMs: DateTime.now().millisecondsSinceEpoch, data: doc, prefs: prefs, tweet: xTweets.load(id)?.toJson()));
+    } on Object {
+      // a project that cannot be read is deleted as before
+    }
+  }
+
+  /// v2.2.3 Trash: puts [key]'s project / template back (same id, full JSON, prefs and saved tweet). Returns an error or null.
+  String? restoreFromTrash(String key) {
+    final it = trash.take(key);
+    if (it == null) return 'Already restored or purged';
+    final now = DateTime.now().toUtc().toIso8601String();
+    try {
+      if (it.kind == 'template') {
+        engine.saveTemplate(jsonEncode({...it.data, 'updatedAt': now}));
+      } else {
+        final probe = engine.openDocument(jsonEncode({...it.data, 'updatedAt': now}));
+        engine.saveDesign(probe.toJson());
+        probe.dispose();
+        for (final e in it.prefs.entries) {
+          engine.setPref('${e.key}:${it.id}', e.value);
+        }
+        final t = XTweetSnapshot.fromJson(it.tweet);
+        if (t != null) xTweets.save(it.id, t);
+      }
+    } on Object catch (e) {
+      trash.put(it);
+      return 'Could not restore: $e';
+    }
+    notifyListeners();
+    return null;
+  }
+
+  /// Deletes [key] from Trash for good (and the project's version history).
+  void deleteFromTrash(String key) {
+    final it = trash.take(key);
+    if (it != null && it.kind == 'project') versions.deleteAll(it.id);
+    notifyListeners();
+  }
+
+  void emptyTrash() {
+    for (final it in trash.list()) {
+      if (it.kind == 'project') versions.deleteAll(it.id);
+    }
+    trash.empty();
     notifyListeners();
   }
 
@@ -500,6 +576,10 @@ class AppState extends ChangeNotifier {
       engine.deleteTemplate('${t['id']}');
     }
     xTweets.clear();
+    trash.empty();
+    versions.clear();
+    engine.setPref('pins:project', null);
+    engine.setPref('pins:template', null);
     tab = AppTab.home;
     notifyListeners();
   }
@@ -548,7 +628,14 @@ class AppState extends ChangeNotifier {
     return c['id'] as String;
   }
 
-  void deleteTemplate(String id) {
+  void deleteTemplate(String id, {bool permanent = false}) {
+    if (!permanent) {
+      final t = _template(id);
+      if (t != null) {
+        trash.put(TrashItem(kind: 'template', id: id, name: '${t['name'] ?? 'Template'}', subtitle: 'Template', deletedAtMs: DateTime.now().millisecondsSinceEpoch, data: t));
+      }
+    }
+    pins.unpin('template', id);
     engine.deleteTemplate(id);
     account.recordDeletion('template', id);
     notifyListeners();

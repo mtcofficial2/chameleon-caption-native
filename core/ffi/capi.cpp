@@ -205,6 +205,15 @@ cc_status cc_render_stickers_png(cc_renderer* r, const cc_document* d, const cha
     if (!r->r.renderStickersPng(doc, ids, out)) throw Error(3, "could not write PNG");
   });
 }
+cc_status cc_render_stinger_png(const char* opts_json, const char* out) {
+  return run([&] {
+    if (!opts_json || !out) throw Error(1, "null argument");
+    Json o = parse(opts_json);
+    if (!o.is_object()) throw Error(1, "bad options");
+    Renderer r(2);
+    if (!r.renderStingerPng(o, out)) throw Error(3, "could not write PNG");
+  });
+}
 uint64_t cc_renderer_overlay_rasterizations(const cc_renderer* r) { return r->r.overlayRasterizations(); }
 cc_status cc_preview_request(cc_renderer* r, const cc_document* d, uint32_t mw, uint32_t mh) {
   return run([&] {

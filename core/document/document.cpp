@@ -340,6 +340,7 @@ Json readVideoSettings(const Json& row, const std::string& today) {
   o["quoteAspect"] = hasQuote ? num(*aspect) : Json(nullptr);
   o["quoteScale"] = at(row, "quoteScale").is_number() && at(row, "quoteScale").get<double>() >= kQuoteScaleMin && at(row, "quoteScale").get<double>() <= kQuoteScaleMax
       ? num(at(row, "quoteScale").get<double>()) : Json(1);
+  if (at(row, "quoteFrameOnly").is_boolean()) o["quoteFrameOnly"] = at(row, "quoteFrameOnly").get<bool>();  // v2.2.3: absent = frame only
   const Json& anim = at(row, "cardAnimation");
   o["cardAnimation"] = anim == "fadeIn" || anim == "slideUp" ? anim.get<std::string>() : std::string("none");
   o["playbackSpeed"] = num(snapPlaybackSpeed(at(row, "playbackSpeed")));
@@ -589,6 +590,7 @@ Json readCardSettings(const Json& row) {
   o["quoteAspect"] = hasQuote ? num(*aspect) : Json(nullptr);
   o["quoteScale"] = at(row, "quoteScale").is_number() && at(row, "quoteScale").get<double>() >= kQuoteScaleMin && at(row, "quoteScale").get<double>() <= kQuoteScaleMax
       ? num(at(row, "quoteScale").get<double>()) : Json(1);
+  if (at(row, "quoteFrameOnly").is_boolean()) o["quoteFrameOnly"] = at(row, "quoteFrameOnly").get<bool>();  // v2.2.3: absent = frame only
   o["tagPillEnabled"] = at(row, "tagPillEnabled").is_boolean() && at(row, "tagPillEnabled").get<bool>();
   auto pill = text(at(row, "tagPillText"), 24);
   o["tagPillText"] = pill ? *pill : std::string();

@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 
 import '../app_state.dart';
+import 'wave3d_widgets.dart';
 import '../engine/engine.dart';
 import '../media.dart';
 import '../universal_templates.dart';
@@ -86,13 +87,14 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
       for (final s in starters)
         if (templateMatches(tplByStarter[starterId(s.$1)] ?? {'id': starterId(s.$1), 'name': s.$1, 'kind': s.$3.id, 'document': {if (s.$4 != null) 'video': {'frame': s.$4}}}, _filter, query: _query)) s
     ];
-    final shownSaved = [for (final t in saved) if (templateMatches(t, _filter, query: _query)) t];
+    final shownSaved = sortedFor(state, 'template', [for (final t in saved) if (templateMatches(t, _filter, query: _query)) t]);
     return CustomScrollView(slivers: [
       SliverPadding(
         padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
         sliver: SliverList.list(children: [
           Row(children: [
             const Expanded(child: Text('Templates', style: Pro.title)),
+            SortMenuButton(state: state, kind: 'template'),
             ProIconButton(key: const ValueKey('import-design'), icon: Icons.file_download_outlined, tooltip: 'Import .chameleon.json', onTap: _import),
           ]),
           const SizedBox(height: 4),
@@ -155,6 +157,7 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
                 key: ValueKey('tpl-${t['id']}'),
                 name: '${t['name']}',
                 subtitle: templateFrame(t).isEmpty ? 'Saved look' : 'Saved look · ${templateFrame(t)}',
+                badge: state.pins.isPinned('template', '${t['id']}') ? 'PINNED' : null,
                 preview: _preview(t),
                 onTap: () => showTemplateStartSheet(context, state, t),
                 onMore: () => showTemplateActions(context, state, t),

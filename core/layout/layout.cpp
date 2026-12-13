@@ -33,6 +33,20 @@ const Json& quoteSettings(const Json& doc) {
   const char* key = doc.is_object() && doc.contains("kind") && doc["kind"] == "video" ? "video" : "card";
   return doc.is_object() && doc.contains(key) && doc[key].is_object() ? doc[key] : empty;
 }
+bool quoteFrameOnly(const Json& doc) {
+  const Json& qs = quoteSettings(doc);
+  if (!(qs.contains("quoteAssetId") && qs["quoteAssetId"].is_string() && !qs["quoteAssetId"].get<std::string>().empty())) return false;
+  if (!(qs.contains("quoteAspect") && qs["quoteAspect"].is_number() && qs["quoteAspect"].get<double>() > 0)) return false;
+  if (qs.contains("quoteFrameOnly") && qs["quoteFrameOnly"].is_boolean() && !qs["quoteFrameOnly"].get<bool>()) return false;
+  if (!doc.contains("blocks") || !doc["blocks"].is_array()) return false;
+  for (auto& b : doc["blocks"]) {
+    if (!b.is_object() || b.value("role", std::string()) != "headline") continue;
+    std::vector<uint8_t> hl;
+    std::string t = stripHighlights(b.value("text", std::string()), hl);
+    return t.find_first_not_of(" \t\r\n") == std::string::npos;
+  }
+  return false;
+}
 const Json& cardSettings(const Json& doc) {
   static const Json empty = Json::object();
   return doc.is_object() && doc.contains("card") && doc["card"].is_object() ? doc["card"] : empty;
@@ -187,6 +201,8 @@ Layout computeLayout(const Json& doc, TextShaper& shaper) {
   const float sizeK = fixed ? capScale : 1.f;
   float outsideH = 0;
   L.quote = quote;
+  const bool frameOnly = quote && quoteFrameOnly(doc);
+  L.frameOnly = frameOnly;
   const std::string style = cardStyle(doc);
   const std::string credit = creditLine(doc);  // v2.1 source credit row (inside the card, right under the headline)
   auto build = [&](float t) -> float {
@@ -197,6 +213,7 @@ Layout computeLayout(const Json& doc, TextShaper& shaper) {
     std::string role = b["role"];
     if (role == "footer" && !showFooter) continue;
     if (style == "magazine" && (role == "masthead" || role == "footer")) continue;  // drawn in the masthead bar / social strip
+    if (frameOnly && (role == "masthead" || role == "footer")) continue;  // v2.2.3: the tweet frame alone is the headliner
     BlockLayout bl;
     bl.id = b["id"]; bl.role = role; bl.align = b["align"]; bl.color = b["color"]; bl.fill = b["fill"];
     const Json& f = b["font"];
@@ -263,7 +280,16 @@ Layout computeLayout(const Json& doc, TextShaper& shaper) {
       bl.quoteW = qW; bl.quoteH = qH;
       bl.quoteX = bl.padX + std::round((avail - qW) / 2);
       bl.quoteRadius = std::round(L.frameW * 0.015f * sizeK);
-      if (lines.empty()) { bl.pillY = pad; bl.padTop = pad + pillBlock; bl.quoteY = pad + pillBlock; bl.h = pad + pillBlock + qH + pad; }
+      if (frameOnly) {  // v2.2.3: no padding, no fill: the frame spans the card width and IS the block
+        qW = std::round(bl.w * quoteScale * (0.72f + 0.28f * t)); qH = std::round(qW / quoteAspect);
+        if (frameHc > 0) { float maxH = std::round(frameHc * 0.42f * sizeK); if (qH > maxH) { qH = maxH; qW = std::round(qH * quoteAspect); } }
+        bl.quoteW = qW; bl.quoteH = qH;
+        bl.quoteX = std::round((bl.w - qW) / 2);
+        bl.fill = "transparent";
+        if (bl.hasPill) { bl.pillY = 0; bl.pillX = bl.align == "center" ? std::round((bl.w - bl.pillW) / 2) : bl.align == "right" ? bl.w - bl.pillW : 0.f; }
+        bl.padTop = pillBlock; bl.quoteY = pillBlock; bl.h = pillBlock + qH;
+      }
+      else if (lines.empty()) { bl.pillY = pad; bl.padTop = pad + pillBlock; bl.quoteY = pad + pillBlock; bl.h = pad + pillBlock + qH + pad; }
       else {
         float gap = std::round(std::max(size * 0.5f, pad * 0.6f));
         bl.quoteY = bl.padTop + bl.lineHeight * static_cast<float>(lines.size()) + gap;
@@ -272,7 +298,7 @@ Layout computeLayout(const Json& doc, TextShaper& shaper) {
     }
     bl.lines = std::move(lines);
     BlockLayout cr;
-    const bool withCredit = role == "headline" && !credit.empty();
+    const bool withCredit = role == "headline" && !credit.empty() && !frameOnly;
     if (withCredit) {  // small bold single/double line, same fill + inset as the headline, ellipsized so it never spills
       if (!q) { float tighten = std::round(size * 0.22f); bl.h -= tighten; }
       cr.id = "credit"; cr.role = "credit"; cr.align = style == "pullQuote" ? "center" : bl.align; cr.color = bl.color; cr.fill = bl.fill;
@@ -418,6 +444,7 @@ Json layoutToJson(const Layout& l) {
     for (auto& ln : b.lines) lines.push_back({{"text", ln.text}, {"width", ln.width}});
     Json bj = {{"id", b.id}, {"role", b.role}, {"x", b.x}, {"y", b.y}, {"width", b.w}, {"height", b.h}, {"fontSize", b.fontSize}, {"lineHeight", b.lineHeight}, {"lines", lines}};
     if (b.hasPill) bj["pill"] = {{"x", b.x + b.pillX}, {"y", b.y + b.pillY}, {"width", b.pillW}, {"height", b.pillH}, {"text", b.pillText}};
+    if (b.hasQuote && l.frameOnly) bj["frameOnly"] = true;
     if (b.hasQuote) bj["quote"] = {{"x", b.x + b.quoteX}, {"y", b.y + b.quoteY}, {"width", b.quoteW}, {"height", b.quoteH}, {"radius", b.quoteRadius}};
     bs.push_back(bj);
   }

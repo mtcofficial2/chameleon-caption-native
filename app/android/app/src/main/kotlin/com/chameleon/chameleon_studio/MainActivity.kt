@@ -353,6 +353,7 @@ class MainActivity : FlutterActivity() {
                                     waveform = WaveformParams.of(a["waveform"] as Map<*, *>?),
                                     bgRotation = ((a["bgRotation"] as Number?) ?: 0).toInt(), bgFlipH = a["bgFlipH"] == true, bgFlipV = a["bgFlipV"] == true,
                                     timedLayers = TimedLayer.list(a["timedLayers"] as List<*>?),
+                                    stinger = StingerParams.from(a),
                                     freezes = (a["freezeFrames"] as List<*>?)?.mapNotNull { f -> (f as? Map<*, *>)?.let { Freeze(((it["atMs"] as Number?) ?: 0).toLong(), ((it["durationMs"] as Number?) ?: 2500).toLong().coerceIn(1000, 5000), (it["callout"] as String?) ?: "") } } ?: emptyList(),
                                 ).run()
                                 val name = (a["name"] as String?)?.takeIf { it.isNotBlank() } ?: ("chameleon_" + System.currentTimeMillis() + ".mp4")
@@ -393,6 +394,7 @@ class MainActivity : FlutterActivity() {
                                     animation = (a["animation"] as String?) ?: "none",
                                     waveform = WaveformParams.of(a["waveform"] as Map<*, *>?),
                                     timedLayers = TimedLayer.list(a["timedLayers"] as List<*>?),
+                                    stinger = StingerParams.from(a),
                                 ).run()
                                 val name = (a["name"] as String?)?.takeIf { it.isNotBlank() } ?: ("chameleon_reel_" + System.currentTimeMillis() + ".mp4")
                                 val saved = saveVideo(out, name)

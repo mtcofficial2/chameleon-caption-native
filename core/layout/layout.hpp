@@ -24,6 +24,8 @@ struct BlockLayout {
 struct Layout {
   float frameW = 0, frameH = 0, cardX = 0, cardY = 0, cardW = 0, cardH = 0, radius = 0;
   bool quote = false;  // a quote screenshot sits inside the headline block
+  // v2.2.3: the quote / tweet frame is the whole headliner (no headline text): no card fill, padding, bands or shadow behind it.
+  bool frameOnly = false;
   // Where the card's top-left may go when dragged (frame units); the same clamp computeLayout applies.
   float minCardX = 0, maxCardX = 0, minCardY = 0, maxCardY = 0;
   std::vector<BlockLayout> blocks;
@@ -42,6 +44,9 @@ std::string stripHighlights(const std::string& text, std::vector<uint8_t>& flags
 // Same JSON object the quote screenshot is read from: "video" for video posts, else the optional "card".
 const Json& quoteSettings(const Json& doc);
 const Json& cardSettings(const Json& doc);
+// v2.2.3: true when the design's quote / tweet frame is the only thing in its headliner (quote attached, headline text empty,
+// "quoteFrameOnly" not switched off): the frame then floats on the photo / video with zero card fill or padding behind it.
+bool quoteFrameOnly(const Json& doc);
 SnapResult snapCaption(double x, double y, double cardW, double cardH, double frameW, double frameH, const std::string& frame);
 double headerBottom(double w, double h, const std::string& frame);
 // Multi-ratio export: a validated copy of a fixed-size design (photo graphic / video post) at another

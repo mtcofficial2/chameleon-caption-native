@@ -112,7 +112,11 @@ class VideoExporter(
     private val bgFlipH: Boolean = false,
     private val bgFlipV: Boolean = false,
     private val timedLayers: List<TimedLayer> = emptyList(),
+    /** v2.2.3 Wave 3D: branded intro / outro stinger cards (null = off). */
+    private val stinger: StingerParams? = null,
 ) {
+    private val introUs: Long = stinger?.introUs ?: 0L
+    private var stingerGl: StingerGl? = null
     private val timedTex = IntArray(timedLayers.size)
     private fun tlMs(tlUs: Long): Long = (tlUs / 1000.0 * speed).toLong()
     private var waveBars: FloatArray? = null
@@ -212,6 +216,7 @@ class VideoExporter(
         encoder.start()
         setupEgl(encSurface)
         setupGl()
+        stinger?.let { stingerGl = StingerGl(it, w, h).also { g -> g.setup() } }
 
         val glThread = HandlerThread("cc-export-frames").apply { start() }
         val st = SurfaceTexture(oesTex)
@@ -252,6 +257,17 @@ class VideoExporter(
         }
 
         try {
+            // v2.2.3: intro stinger frames first (the edit starts introUs later)
+            stingerGl?.let { g ->
+                val n = g.frames(true)
+                for (k in 0 until n) {
+                    if (cancelled()) throw Cancelled()
+                    g.draw(true, if (n > 1) k / (n - 1f) else 1f)
+                    EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, k * 1_000_000_000L / 30)
+                    EGL14.eglSwapBuffers(eglDisplay, eglSurface)
+                    drain(false)
+                }
+            }
             for ((segIndex, seg) in segments.withIndex()) {
                 if (cancelled()) throw Cancelled()
                 val segOutMs = (seg.endUs - seg.startUs) / speed / 1000.0
@@ -308,7 +324,7 @@ class VideoExporter(
                                 val prevMix = if (transition == "crossfade") Wave2c.crossfadePrev(msInto, tMs, first) else 0.0
                                 val tlUs = outUs - freezeShiftUs
                                 drawFrame(st16, srcW, srcH, rotation, outUs, tlUs, dip.toFloat(), prevMix.toFloat())
-                                EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, outUs * 1000)
+                                EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, (outUs + introUs) * 1000)
                                 EGL14.eglSwapBuffers(eglDisplay, eglSurface)
                                 lastOutUs = outUs
                                 frames++
@@ -321,7 +337,7 @@ class VideoExporter(
                                         if (cancelled()) throw Cancelled()
                                         val hUs = startUs + k * 1_000_000L / 30
                                         drawHeld(hUs, tlUs, dip.toFloat(), prevMix.toFloat(), fz.callout)
-                                        EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, hUs * 1000)
+                                        EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, (hUs + introUs) * 1000)
                                         EGL14.eglSwapBuffers(eglDisplay, eglSurface)
                                         lastOutUs = hUs; frames++
                                         drain(false)
@@ -342,6 +358,18 @@ class VideoExporter(
             // v2.1.2: a trim outside the clip (e.g. stale trim from a deleted clip) decoded nothing: fail clearly instead of
             // hanging on an encoder that never started / saving an empty MP4
             if (frames == 0) throw IllegalStateException("No video frames in the selected range. Re-link the video or reset the trim, then export.")
+            // v2.2.3: outro stinger frames after the last frame of the edit
+            stingerGl?.let { g ->
+                val n = g.frames(false)
+                val startUs = lastOutUs + introUs + 1_000_000L / 30
+                for (k in 0 until n) {
+                    if (cancelled()) throw Cancelled()
+                    g.draw(false, if (n > 1) k / (n - 1f) else 1f)
+                    EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, (startUs + k * 1_000_000L / 30) * 1000)
+                    EGL14.eglSwapBuffers(eglDisplay, eglSurface)
+                    drain(false)
+                }
+            }
             encoder.signalEndOfInputStream()
             drain(true)
             if (!muxStarted) throw IllegalStateException("The video encoder produced no output on this phone")
@@ -359,7 +387,7 @@ class VideoExporter(
                     val t = pe.sampleTime
                     if (t > seg.endUs) break
                     if (t >= seg.startUs) {
-                        ai.set(0, n, t - seg.startUs, if (pe.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
+                        ai.set(0, n, t - seg.startUs + introUs, if (pe.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
                         muxer.writeSampleData(muxAudio, buf, ai)
                     }
                     pe.advance()
@@ -368,7 +396,7 @@ class VideoExporter(
                 val ai = MediaCodec.BufferInfo()
                 for (p in packets) {
                     val b = ByteBuffer.wrap(p.data)
-                    ai.set(0, p.data.size, p.ptsUs, p.flags)
+                    ai.set(0, p.data.size, p.ptsUs + introUs, p.flags)
                     muxer.writeSampleData(muxAudio, b, ai)
                 }
             }
@@ -380,10 +408,11 @@ class VideoExporter(
             passEx?.release()
             decSurface.release(); st.release(); glThread.quitSafely()
             post?.release()
+            stingerGl?.release()
             releaseEgl(); encSurface.release()
         }
         Log.i("ChameleonExport", "frames=" + frames + " out=" + w + "x" + h + " segments=" + segments.size + " speed=" + speed + " audio=" + (muxAudio >= 0) + " passthrough=" + pass)
-        return mapOf("frames" to frames, "width" to w, "height" to h, "audio" to (muxAudio >= 0), "durationMs" to (totalOutUs / 1000))
+        return mapOf("frames" to frames, "width" to w, "height" to h, "audio" to (muxAudio >= 0), "durationMs" to ((totalOutUs + introUs + (stinger?.outroUs ?: 0L)) / 1000))
     }
 
     private fun setupEgl(surface: Surface) {

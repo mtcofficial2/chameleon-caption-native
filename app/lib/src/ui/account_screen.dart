@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../app_state.dart';
+import 'wave3d_widgets.dart';
 import '../media.dart';
 import '../sync/account_service.dart';
 import '../sync/sync_copy.dart';
@@ -301,6 +302,8 @@ class _AccountScreenState extends State<AccountScreen> with WidgetsBindingObserv
           _group([
             _row(Icons.save_alt_rounded, 'Backup to file', key: const ValueKey('backup'), onTap: _backup),
             _row(Icons.restore_rounded, 'Restore from backup', key: const ValueKey('restore'), onTap: _restore),
+            _row(Icons.restore_from_trash_outlined, 'Recently Deleted', key: const ValueKey('open-trash'), onTap: () => openTrash(context, widget.state)),
+            _row(Icons.storage_rounded, 'Storage manager', key: const ValueKey('open-storage'), onTap: () => openStorageManager(context, widget.state)),
             _row(Icons.delete_forever_outlined, 'Reset app data', key: const ValueKey('reset-data'), color: Pro.red, onTap: _reset),
           ]),
           const SizedBox(height: 24),

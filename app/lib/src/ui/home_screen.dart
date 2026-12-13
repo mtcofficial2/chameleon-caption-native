@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../app_state.dart';
+import 'wave3d_widgets.dart';
 import '../engine/engine.dart';
 import '../media.dart';
 import '../phase2.dart';
@@ -269,10 +270,9 @@ class _HomeScreenState extends State<HomeScreen> {
     final custom = state.engine.getPref('tags:custom');
     final filters = tagFilters([for (final p in all) _tagsOf(p)], custom: custom is List ? custom.whereType<String>() : const []);
     if (!filters.contains(_tag)) _tag = 'All';
-    final projects = all
+    final projects = sortedFor(state, 'project', all
         .where((p) => _q.isEmpty || '${p['name']}'.toLowerCase().contains(_q.toLowerCase()))
-        .where((p) => matchesTag(_tagsOf(p), _tag))
-        .toList();
+        .where((p) => matchesTag(_tagsOf(p), _tag)));
     return PopScope(
       canPop: !selecting,
       onPopInvokedWithResult: (didPop, _) {
@@ -351,6 +351,7 @@ class _HomeScreenState extends State<HomeScreen> {
             const SizedBox(height: 12),
             Row(children: [
               const Expanded(child: Text('RECENT', style: Pro.eyebrow)),
+              SortMenuButton(state: state, kind: 'project'),
               if (projects.isNotEmpty)
                 TextButton(
                   key: const ValueKey('select-projects'),
@@ -462,6 +463,7 @@ class _HomeScreenState extends State<HomeScreen> {
               if (m?.image != null) Padding(padding: const EdgeInsets.all(6), child: RawImage(image: m!.image, fit: BoxFit.contain, filterQuality: FilterQuality.medium))
               else Center(child: Icon(_kindIcon(kind), color: Pro.text3, size: 28)),
               if ((m?.aspect ?? '').isNotEmpty) Positioned(top: 8, left: 8, child: ProBadge(m!.aspect)),
+              if (!selecting) Positioned(top: 0, right: 0, child: PinButton(state: state, kind: 'project', id: '${p['id']}', size: 18)),
               if (kind == DesignKind.video && (m?.duration ?? 0) > 0) Positioned(bottom: 8, right: 8, child: ProBadge(clock(m!.duration), icon: Icons.play_arrow_rounded)),
               if (selecting)
                 Positioned(

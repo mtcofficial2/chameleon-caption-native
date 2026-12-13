@@ -872,7 +872,7 @@ void Renderer::drawOverlay(Bitmap& out, const Json& doc, const std::string& toda
   if (doc.contains("video") && (layers & kLayerChromeUnder)) drawChrome(*bmp, doc, today, sh, logo.get(), 0);
   if (layers & kLayerCard) {  // everything that moves with the caption: shadow, card fills, quote, text
     const Json& sh_ = doc["overlay"]["shadow"];
-    if (sh_.is_object() && (!styled || style == "pullQuote" || style == "minimal")) {
+    if (sh_.is_object() && !L.frameOnly && (!styled || style == "pullQuote" || style == "minimal")) {
       RGBA c = parseColor(sh_["color"]);
       float blur = sh_["blur"].get<float>() * scale;
       fillRoundRect(*bmp, L.cardX * scale, (L.cardY + sh_["offsetY"].get<float>()) * scale, L.cardW * scale, L.cardH * scale, L.radius * scale, c, std::max(0.75f, blur / 2));
@@ -901,7 +901,7 @@ void Renderer::drawOverlay(Bitmap& out, const Json& doc, const std::string& toda
         drawQuoteImage(*bmp, *img, (b.x + b.quoteX) * scale, (b.y + b.quoteY) * scale, b.quoteW * scale, b.quoteH * scale, b.quoteRadius * scale, hair, std::max(1.f, scale));
       }
     }
-    if (styled && style == "pullQuote") {  // thin accent rules + oversized quotation mark
+    if (styled && style == "pullQuote" && !L.frameOnly) {  // thin accent rules + oversized quotation mark
       float t = std::max(2.f, L.frameW * 0.004f) * scale, rw = L.cardW * 0.6f * scale, rx = (L.cardX + L.cardW * 0.2f) * scale;
       float inset = std::round(L.cardW * 0.035f) * scale;
       fillRect(*bmp, rx, L.cardY * scale + inset, rw, t, accent);
@@ -936,7 +936,7 @@ void Renderer::drawOverlay(Bitmap& out, const Json& doc, const std::string& toda
           float pad = b.fontSize * 0.45f;
           fillRoundRect(*bmp, (b.x + b.padX - pad) * scale, (b.y + b.padTop * 0.5f) * scale, (maxW + 2 * pad) * scale, (b.h - b.padTop * 0.5f - b.padTop * 0.3f) * scale, b.fontSize * 0.3f * scale, accent);
         }
-        if (style == "fullBleed" && b.role == "headline")
+        if (style == "fullBleed" && b.role == "headline" && !L.frameOnly)
           fillRect(*bmp, (b.x + b.padX * 0.35f) * scale, (b.y + b.padTop * 0.6f) * scale, std::max(6.f, L.frameW * 0.009f) * scale, (b.h - b.padTop * 0.9f) * scale, accent);
         if (style == "splitScreen" && b.role == "masthead") {
           fillRect(*bmp, (b.x + b.padX) * scale, (b.y + b.h - 1) * scale, (b.w - 2 * b.padX) * scale, std::max(1.f, 2 * scale), {1, 1, 1, 0.25f});
@@ -945,7 +945,7 @@ void Renderer::drawOverlay(Bitmap& out, const Json& doc, const std::string& toda
           drawRun(*bmp, sh, date, "figtree", 700, ds, 0.06f, (b.x + b.w - b.padX) * scale - dw, (b.y + b.padTop) * scale + sh.ascent(b.family, b.weight, b.fontSize * scale) * 0.92f, {1, 1, 1, 0.75f});
           b.align = "left";
         }
-        if (style == "magazine" && b.role == "headline") {
+        if (style == "magazine" && b.role == "headline" && !L.frameOnly) {
           BlockLayout shadow = b; shadow.color = "rgba(0,0,0,0.55)";
           float d = std::max(2.f, b.fontSize * 0.06f); shadow.x += d * 0.5f; shadow.y += d;
           drawText(*bmp, sh, shadow, scale);
@@ -1029,5 +1029,49 @@ bool Renderer::renderStickersPng(const Json& doc0, const Json& ids, const std::s
   std::fill(lease->px.begin(), lease->px.end(), 0);
   drawStickers(*lease, doc, scale);
   return writePng(*lease, path);
+}
+
+// v2.2.3 Wave 3D: branded intro / outro stinger card (full frame, opaque): dark-to-accent gradient, optional logo, brand title,
+// accent rule and a "Follow @handle" line. Opts: width, height, kind ("intro" | "outro"), title, subtitle, accent, logoPath.
+bool Renderer::renderStingerPng(const Json& o, const std::string& path) {
+  auto inum = [&](const char* k, int d) { return o.contains(k) && o[k].is_number() ? static_cast<int>(o[k].get<double>()) : d; };
+  int W = std::clamp(inum("width", 1080), 64, 4096), H = std::clamp(inum("height", 1920), 64, 4096);
+  W -= W % 2; H -= H % 2;
+  std::string title = o.value("title", std::string("Chameleon")), sub = o.value("subtitle", std::string());
+  RGBA accent = parseColor(o.value("accent", std::string("#0750ad")));
+  if (accent.a <= 0) accent = parseColor("#0750ad");
+  Bitmap b; b.resize(W, H);
+  RGBA top{11 / 255.f, 13 / 255.f, 18 / 255.f, 1};
+  for (int y = 0; y < H; ++y) {
+    float t = static_cast<float>(y) / std::max(1, H - 1) * 0.55f;
+    RGBA c{top.r + (accent.r - top.r) * t, top.g + (accent.g - top.g) * t, top.b + (accent.b - top.b) * t, 1};
+    fillRect(b, 0, static_cast<float>(y), static_cast<float>(W), 1, c);
+  }
+  TextShaper& sh = defaultShaper();
+  float cy = H * 0.46f;
+  std::string logo = o.value("logoPath", std::string());
+  if (!logo.empty()) {
+    setAsset("__stinger_logo", logo);
+    float box = std::round(std::min(W, H) * 0.24f);
+    if (auto img = loadAsset("__stinger_logo", static_cast<int>(box), static_cast<int>(box)); img && img->w > 0 && img->h > 0) {
+      float s = std::min(box / img->w, box / img->h), w = img->w * s, h = img->h * s;
+      blitResampled(b, *img, std::round((W - w) / 2), std::round(cy - box * 0.62f - h), s, s);
+      cy += box * 0.25f;
+    }
+    assetPaths_.erase("__stinger_logo");
+  }
+  float size = std::round(W * 0.085f), maxW = W * 0.86f;
+  while (size > 18 && sh.shape(title, "figtree", 800, size, 0.02f).width > maxW) size -= 2;
+  float tw = sh.shape(title, "figtree", 800, size, 0.02f).width;
+  drawRun(b, sh, title, "figtree", 800, size, 0.02f, std::round((W - tw) / 2), std::round(cy + size * 0.35f), {1, 1, 1, 1});
+  float ruleW = std::round(W * 0.18f), ruleH = std::max(4.f, std::round(W * 0.008f));
+  fillRoundRect(b, std::round((W - ruleW) / 2), std::round(cy + size * 0.85f), ruleW, ruleH, ruleH / 2, accent);
+  if (!sub.empty()) {
+    float ss = std::round(W * 0.045f);
+    while (ss > 14 && sh.shape(sub, "figtree", 700, ss, 0.02f).width > maxW) ss -= 2;
+    float sw = sh.shape(sub, "figtree", 700, ss, 0.02f).width;
+    drawRun(b, sh, sub, "figtree", 700, ss, 0.02f, std::round((W - sw) / 2), std::round(cy + size * 0.85f + ruleH + ss * 1.6f), {1, 1, 1, 0.86f});
+  }
+  return writePng(b, path);
 }
 }  // namespace cc

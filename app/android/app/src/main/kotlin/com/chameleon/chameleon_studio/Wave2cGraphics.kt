@@ -310,7 +310,10 @@ class PhotoVideoExporter(
     private val waveform: WaveformParams? = null,
     /** v2.2.2 Wave 3C: timed sticker layers (full-frame PNGs) shown only inside their window (output ms). */
     private val timedLayers: List<TimedLayer> = emptyList(),
+    /** v2.2.3 Wave 3D: branded intro / outro stinger cards (null = off). */
+    private val stinger: StingerParams? = null,
 ) {
+    private val introUs: Long = stinger?.introUs ?: 0L
     private val w = outW and 1.inv()
     private val h = outH and 1.inv()
     private var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
@@ -375,6 +378,7 @@ class PhotoVideoExporter(
             }
         }
         val post = PostFx(w, h)
+        val sg = stinger?.let { StingerGl(it, w, h) }
         var photoTex = 0; var overlayTex = 0
         val layerTex = IntArray(3)
         try {
@@ -424,6 +428,17 @@ class PhotoVideoExporter(
                 val o = dy * 2f
                 GlUtil.drawQuad(imgProg, GlUtil.fb(-1f, -1f - o, 1f, -1f - o, -1f, 1f - o, 1f, 1f - o), GlUtil.fb(0f, 1f, 1f, 1f, 0f, 0f, 1f, 0f))
             }
+            sg?.setup()
+            sg?.let { g ->  // v2.2.3: intro stinger before the photo motion
+                val n = g.frames(true)
+                for (k in 0 until n) {
+                    if (cancelled()) throw VideoExporter.Cancelled()
+                    g.draw(true, if (n > 1) k / (n - 1f) else 1f)
+                    EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, k * 1_000_000_000L / Wave2c.FPS)
+                    EGL14.eglSwapBuffers(eglDisplay, eglSurface)
+                    drain(false)
+                }
+            }
             for (i in 0 until frames) {
                 if (cancelled()) throw VideoExporter.Cancelled()
                 val tUs = i * 1_000_000L / Wave2c.FPS
@@ -464,16 +479,27 @@ class PhotoVideoExporter(
                     layer(layerTex[0], 1f, 0f); layer(layerTex[1], a.toFloat(), sy.toFloat()); layer(layerTex[2], 1f, 0f)
                 } else layer(overlayTex, 1f, 0f)
                 for ((ti, tl) in timedLayers.withIndex()) if (tl.activeAt(tUs / 1000)) layer(timedTex[ti], 1f, 0f)
-                EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, tUs * 1000)
+                EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, (tUs + introUs) * 1000)
                 EGL14.eglSwapBuffers(eglDisplay, eglSurface)
                 drain(false)
                 progress(base + (1 - base) * (i + 1.0) / frames * 0.97)
+            }
+            sg?.let { g ->  // v2.2.3: outro stinger after the last frame
+                val n = g.frames(false)
+                val startUs = introUs + frames * 1_000_000L / Wave2c.FPS
+                for (k in 0 until n) {
+                    if (cancelled()) throw VideoExporter.Cancelled()
+                    g.draw(false, if (n > 1) k / (n - 1f) else 1f)
+                    EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, (startUs + k * 1_000_000L / Wave2c.FPS) * 1000)
+                    EGL14.eglSwapBuffers(eglDisplay, eglSurface)
+                    drain(false)
+                }
             }
             encoder.signalEndOfInputStream()
             drain(true)
             if (muxAudio >= 0) {
                 val ai = MediaCodec.BufferInfo()
-                for (p in packets) { if (p.ptsUs > totalUs) break; ai.set(0, p.data.size, p.ptsUs, p.flags); muxer.writeSampleData(muxAudio, ByteBuffer.wrap(p.data), ai) }
+                for (p in packets) { if (p.ptsUs > totalUs) break; ai.set(0, p.data.size, p.ptsUs + introUs, p.flags); muxer.writeSampleData(muxAudio, ByteBuffer.wrap(p.data), ai) }
             }
             if (!started) throw IllegalStateException("The video encoder produced no frames on this phone")
             muxer.stop(); started = false  // v2.1.2: a failed stop() is a corrupt MP4: report it instead of saving it
@@ -482,9 +508,10 @@ class PhotoVideoExporter(
             runCatching { encoder.stop() }; encoder.release()
             runCatching { if (started) muxer.stop() }; muxer.release()
             post.release()
+            sg?.release()
             releaseEgl(); surface.release()
         }
-        return mapOf("frames" to frames, "width" to w, "height" to h, "audio" to (muxAudio >= 0), "durationMs" to (totalUs / 1000))
+        return mapOf("frames" to frames, "width" to w, "height" to h, "audio" to (muxAudio >= 0), "durationMs" to ((totalUs + introUs + (stinger?.outroUs ?: 0L)) / 1000))
     }
 
     private fun setupEgl(surface: Surface) {

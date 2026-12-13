@@ -18,6 +18,11 @@ Future<void> showTemplateActions(BuildContext context, AppState state, Map<Strin
         ListTile(key: const ValueKey('tpl-use-photo'), leading: const Icon(Icons.photo_outlined), title: const Text('Use with Photo'), onTap: () => Navigator.pop(c, 'use-photo')),
         ListTile(key: const ValueKey('tpl-use-video'), leading: const Icon(Icons.movie_creation_outlined), title: const Text('Use with Video'), onTap: () => Navigator.pop(c, 'use-video')),
         ListTile(key: const ValueKey('tpl-use-blank'), leading: const Icon(Icons.crop_portrait_rounded), title: const Text('Start blank (card only)'), onTap: () => Navigator.pop(c, 'use-blank')),
+        ListTile(
+            key: const ValueKey('tpl-pin'),
+            leading: Icon(state.pins.isPinned('template', '${tpl['id']}') ? Icons.push_pin : Icons.push_pin_outlined),
+            title: Text(state.pins.isPinned('template', '${tpl['id']}') ? 'Unpin' : 'Pin to top'),
+            onTap: () => Navigator.pop(c, 'pin')),
         ListTile(leading: const Icon(Icons.copy_all_outlined), title: const Text('Duplicate'), onTap: () => Navigator.pop(c, 'duplicate')),
         ListTile(leading: const Icon(Icons.edit_outlined), title: const Text('Rename'), onTap: () => Navigator.pop(c, 'rename')),
         ListTile(leading: const Icon(Icons.ios_share_rounded), title: const Text('Export .chameleon.json'), onTap: () => Navigator.pop(c, 'export')),
@@ -56,6 +61,10 @@ Future<void> showTemplateActions(BuildContext context, AppState state, Map<Strin
         ),
       );
       if (name != null && name.isNotEmpty) state.renameTemplate(id, name);
+    case 'pin':
+      state.pins.toggle('template', id);
+      state.refresh();
+      onChanged?.call();
     case 'duplicate':
       state.duplicateTemplate(id);
       HapticFeedback.selectionClick();

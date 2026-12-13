@@ -44,6 +44,8 @@ import '../wave3a.dart';
 import 'wave3a_widgets.dart';
 import '../wave3c.dart';
 import 'wave3c_widgets.dart';
+import '../wave3d.dart';
+import 'wave3d_widgets.dart';
 
 /// Pixel size the live editor preview is rendered at: the stage's on-screen size x devicePixelRatio (1 canvas pixel per device pixel), but never below
 /// 1080 px wide (supersampled, so captions and photos stay razor-sharp even on low-DPI screens) and never above 1440 x 2560 so editing stays fast.
@@ -706,6 +708,8 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
           itemBuilder: (_) => [
             if (_hasTweet(ss)) const PopupMenuItem(key: ValueKey('menu-edit-tweet'), value: 'edit-tweet', child: Text('Edit Tweet')),
             const PopupMenuItem(value: 'templates', child: Text('Templates')),
+            const PopupMenuItem(key: ValueKey('menu-versions'), value: 'versions', child: Text('Version history')),
+            if (ss.document['kind'] != 'caption-card') const PopupMenuItem(key: ValueKey('menu-stingers'), value: 'stingers', child: Text('Intro / outro stingers')),
             if (ss.document['kind'] != 'caption-card') const PopupMenuItem(key: ValueKey('menu-add-shape'), value: 'add-shape', child: Text('Add shape / arrow')),
             if (ss.document['kind'] != 'caption-card') const PopupMenuItem(key: ValueKey('menu-text-layers'), value: 'text-layers', child: Text('Edit text layers')),
             if (ss.document['kind'] == 'photo-graphic') const PopupMenuItem(key: ValueKey('menu-collage'), value: 'collage', child: Text('Photo collage (2-4 photos)')),
@@ -748,6 +752,15 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     }
     final f = _frame;
     return f == null ? null : SampleImage.of(f.clone());
+  }
+
+  /// v2.2.3: intro / outro stinger cards (rendered natively) for the MP4 exporters; empty when both are off.
+  Future<Map<String, Object?>> _stingerArgs(EditorSession ss, int w, int h, String dir) async {
+    final c = StingerConfig.of(widget.state.engine, '${ss.document['id']}');
+    if (!c.enabled) return const {};
+    final logoId = stingerBrand(ss.document, c).logoAssetId;
+    final logo = logoId == null ? null : (ss is FfiSession ? ss.assets[logoId] : null) ?? widget.state.engine.getPref('asset:$logoId');
+    return stingerExportArgs(c, ss.document, width: w, height: h, dir: dir, logoPath: logo is String ? logo : null);
   }
 
   bool _hasTweet(EditorSession ss) => widget.state.xTweets.has('${ss.document['id']}');
@@ -812,6 +825,10 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     switch (v) {
       case 'edit-tweet':
         await _editTweet(ss);
+      case 'versions':
+        await showVersionHistory(context, widget.state, ss);
+      case 'stingers':
+        await showStingerSheet(context, widget.state, ss);
       case 'add-shape':
         await showAnnotationsSheet(context, state: widget.state, session: ss, onChanged: _changed);
         _changed();
@@ -1789,6 +1806,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
       'bitrate': plan.videoBps,
       ...p3,
       if (timedLayers.isNotEmpty) 'timedLayers': timedLayers,
+      ...await _stingerArgs(ss, plan.width, plan.height, dir.path),
       if (name != null) 'name': name,
       'notify': notify,
       'title': '${doc['name']} · ${preset.label}',
@@ -2030,6 +2048,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
       ...wave2cExportArgs(doc),
       ...wave2dReelArgs(doc),
       'timedLayers': await _timedLayerArgs(ss, dir.path),
+      ...await _stingerArgs(ss, plan.width, plan.height, dir.path),
       'name': '${safeBaseName('${doc['name']}')}_${DateTime.now().millisecondsSinceEpoch}_reel.mp4',
     });
     final saved = r['saved'] as String?;
