@@ -68,6 +68,39 @@ Json readOverlays(const Json& value);
 Json defaultCompareSettings();
 Json readCompareSettings(const Json& value);
 
+// Wave 2 Phase C (all optional, backwards-compatible; older files serialize unchanged):
+// - top-level "grade" {preset none|crisp|cinematic|bw|warm, brightness -0.5..0.5, contrast 0.5..1.5, saturation 0..2,
+//   warmth -0.5..0.5, vignette 0..1} for photo + video posts. The sliders are authoritative (a preset chip sets them).
+// - top-level "privacyBoxes" [{id, style blur|pixelate, x, y (top-left, 0..1), w, h (0.05..0.9), strength 0.2..1}],
+//   always kept inside the frame, drawn on the media under the caption card.
+// - top-level "motion" {style zoomIn|zoomOut|panLeft|panRight|still, durationSec 5|8|10|15} (photo -> MP4 Ken Burns).
+// - video: blurBg + blurRadius 0..1 (blurred cover-fill behind a contained clip), transition none|crossfade|dipToBlack,
+//   transitionMs 200..800, freezeFrames [{id, atMs, durationMs 1000..5000, callout}] (sorted by atMs).
+extern const char* const kGradePresets[5];
+extern const char* const kMotionStyles[5];
+struct Grade { double brightness = 0, contrast = 1, saturation = 1, warmth = 0, vignette = 0; };
+constexpr double kGradeBrightnessMax = 0.5, kGradeContrastMin = 0.5, kGradeContrastMax = 1.5, kGradeSaturationMax = 2.0,
+                 kGradeWarmthMax = 0.5, kGradeWarmthShift = 0.2, kVignetteStrength = 0.85, kVignetteInner = 0.35, kVignetteOuter = 1.0;
+Json defaultGrade();
+Json gradePreset(const std::string& preset);  // the full grade object a preset chip writes (unknown id -> none)
+Json readGrade(const Json& value);
+Grade gradeOf(const Json& doc);  // doc["grade"], identity when absent
+bool gradeIsIdentity(const Grade& g);
+// Applies the grade to one straight-alpha RGB triple (0..1) at normalized frame position (u, v); shared math with
+// the Flutter colour matrix and the VideoExporter.kt fragment shader.
+void gradePixel(const Grade& g, float u, float v, float& r, float& gch, float& b);
+constexpr size_t kMaxPrivacyBoxes = 8, kMaxFreezeFrames = 20, kMaxCallout = 40;
+constexpr double kPrivacyMin = 0.05, kPrivacyMax = 0.9, kPrivacyStrengthMin = 0.2, kPrivacyStrengthMax = 1.0, kPrivacyStrengthDefault = 0.7;
+constexpr double kTransitionMsMin = 200, kTransitionMsMax = 800, kTransitionMsDefault = 400;
+constexpr double kFreezeMsMin = 1000, kFreezeMsMax = 5000, kFreezeMsDefault = 2500, kBlurRadiusDefault = 0.5;
+Json readPrivacyBoxes(const Json& value);
+Json readFreezeFrames(const Json& value);
+Json defaultMotion();
+Json readMotion(const Json& value);
+// Pixel sizes (frame of w x h) shared with the preview + shader: blur radius / mosaic cell for a strength.
+int privacyBlurRadiusPx(double strength, int w, int h);
+int privacyCellPx(double strength, int w, int h);
+
 Json createDocument(Kind kind, const std::string& today);
 int heightForAspect(const std::string& aspect, double width = 1080);
 

@@ -270,12 +270,52 @@ class MainActivity : FlutterActivity() {
                                     wordHighlight = (a["wordHighlight"] as String?) ?: "off",
                                     highlightColor = Wave2Graphics.parseColor(a["wordHighlightColor"] as String?, Color.rgb(255, 214, 10)),
                                     ticker = tk, lowerThirds = lts,
+                                    blurBg = a["blurBg"] == true, blurRadius = d("blurRadius", 0.5),
+                                    grade = GradeParams.of(a["grade"] as Map<*, *>?), boxes = PrivacyBoxParam.list(a["privacyBoxes"] as List<*>?),
+                                    transition = (a["transition"] as String?) ?: "none", transitionMs = ((a["transitionMs"] as Number?) ?: 400).toInt(),
+                                    freezes = (a["freezeFrames"] as List<*>?)?.mapNotNull { f -> (f as? Map<*, *>)?.let { Freeze(((it["atMs"] as Number?) ?: 0).toLong(), ((it["durationMs"] as Number?) ?: 2500).toLong().coerceIn(1000, 5000), (it["callout"] as String?) ?: "") } } ?: emptyList(),
                                 ).run()
                                 val name = (a["name"] as String?)?.takeIf { it.isNotBlank() } ?: ("chameleon_" + System.currentTimeMillis() + ".mp4")
                                 val saved = saveVideo(out, name)
                                 info + mapOf("saved" to saved, "bytes" to out.length(), "cachePath" to out.absolutePath)
                             }
                             if (notify) notifyDone(notifyTitle, r.getOrNull()?.get("saved") as String?, r.exceptionOrNull()?.let { if (it is VideoExporter.Cancelled) "Export cancelled" else (it.message ?: it.toString()) })
+                            runOnUiThread {
+                                exportBusy = false
+                                r.fold({ result.success(it) }, { e ->
+                                    out.delete()
+                                    if (e is VideoExporter.Cancelled) result.error("cancelled", "Export cancelled", null) else result.error("export", e.message ?: e.toString(), null)
+                                })
+                            }
+                        }
+                    }
+                }
+                "exportPhotoVideo" -> {
+                    if (exportBusy) { result.error("busy", "an export is already running", null) } else {
+                        exportBusy = true; exportCancel = false
+                        val a = call.arguments as Map<*, *>
+                        exportIo.execute {
+                            val out = File(cacheDir, stamp("reel", ".mp4"))
+                            var last = -1
+                            val r = runCatching {
+                                fun d(k: String, def: Double) = ((a[k] as Number?) ?: def).toDouble()
+                                val info = PhotoVideoExporter(
+                                    photo = a["photo"] as String, overlayPng = a["overlay"] as String?, outPath = out.absolutePath,
+                                    outW = (a["width"] as Number).toInt(), outH = (a["height"] as Number).toInt(),
+                                    fitCover = a["fit"] != "contain", focusX = d("focusX", 0.5).toFloat(), focusY = d("focusY", 0.5).toFloat(),
+                                    style = (a["style"] as String?) ?: "zoomIn", durationSec = d("durationSec", 8.0),
+                                    progress = { p -> val pc = (p * 100).toInt(); if (pc != last) { last = pc; runOnUiThread { mediaChannel.invokeMethod("exportProgress", p) } } },
+                                    cancelled = { exportCancel },
+                                    bitrate = ((a["bitrate"] as Number?) ?: 0).toInt(),
+                                    bgAudio = a["bgAudio"] as String?, bgVolume = d("bgVolume", 0.25), fadeOutSec = d("fadeOut", 0.0),
+                                    grade = GradeParams.of(a["grade"] as Map<*, *>?), boxes = PrivacyBoxParam.list(a["privacyBoxes"] as List<*>?), scrim = a["scrim"] == true,
+                                    layers = (a["layers"] as List<*>?)?.map { it as String }, layerW = ((a["layerW"] as Number?) ?: 0).toInt(), layerH = ((a["layerH"] as Number?) ?: 0).toInt(),
+                                    animation = (a["animation"] as String?) ?: "none",
+                                ).run()
+                                val name = (a["name"] as String?)?.takeIf { it.isNotBlank() } ?: ("chameleon_reel_" + System.currentTimeMillis() + ".mp4")
+                                val saved = saveVideo(out, name)
+                                info + mapOf("saved" to saved, "bytes" to out.length(), "cachePath" to out.absolutePath)
+                            }
                             runOnUiThread {
                                 exportBusy = false
                                 r.fold({ result.success(it) }, { e ->

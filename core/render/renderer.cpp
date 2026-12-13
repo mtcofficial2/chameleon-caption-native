@@ -14,10 +14,10 @@
 namespace cc {
 uint64_t overlayCacheKey(const Json& doc, const std::string& today, float scale) {
   Json k = doc;
-  k.erase("updatedAt"); k.erase("name"); k.erase("overlays"); k.erase("compare");  // stickers + before/after are drawn outside the cached overlay
+  k.erase("updatedAt"); k.erase("name"); k.erase("overlays"); k.erase("compare"); k.erase("grade"); k.erase("privacyBoxes"); k.erase("motion");  // stickers + before/after are drawn outside the cached overlay
   // trim, timing, audio, segments and subtitles never re-rasterize the overlay
   if (k.contains("video")) for (auto f : {"trimStart", "trimEnd", "sourceDuration", "cardAnimation", "playbackSpeed", "clipVolume", "audioFadeInSec", "audioFadeOutSec",
-                                          "bgAudioPath", "bgAudioName", "bgAudioVolume", "segments", "subtitlesEnabled", "subtitles", "subtitleStyle", "subtitleSize", "subtitleY"}) k["video"].erase(f);
+                                          "bgAudioPath", "bgAudioName", "bgAudioVolume", "segments", "subtitlesEnabled", "subtitles", "subtitleStyle", "subtitleSize", "subtitleY", "blurBg", "blurRadius", "transition", "transitionMs", "freezeFrames"}) k["video"].erase(f);
   if (k["canvas"]["background"]["type"] == "image") k["canvas"]["background"].erase("assetId");
   return fnv1a(k.dump() + "|" + std::to_string(registeredFontCount()) + "|" + resolvedDate(doc.value("video", Json()), today) + "|" + std::to_string(scale));
 }
@@ -291,7 +291,74 @@ void Renderer::drawStickers(Bitmap& out, const Json& doc, float scale) {
   }
 }
 
+void applyPrivacyBoxes(Bitmap& out, const Json& boxes) {
+  if (!boxes.is_array() || out.w <= 0 || out.h <= 0) return;
+  for (auto& bx : boxes) {
+    int x0 = std::clamp(static_cast<int>(std::lround(bx.value("x", 0.0) * out.w)), 0, out.w), y0 = std::clamp(static_cast<int>(std::lround(bx.value("y", 0.0) * out.h)), 0, out.h);
+    int x1 = std::clamp(static_cast<int>(std::lround((bx.value("x", 0.0) + bx.value("w", 0.0)) * out.w)), 0, out.w);
+    int y1 = std::clamp(static_cast<int>(std::lround((bx.value("y", 0.0) + bx.value("h", 0.0)) * out.h)), 0, out.h);
+    int bw = x1 - x0, bh = y1 - y0;
+    if (bw < 2 || bh < 2) continue;
+    double strength = bx.value("strength", kPrivacyStrengthDefault);
+    if (bx.value("style", std::string("blur")) == "pixelate") {
+      int cell = privacyCellPx(strength, out.w, out.h);
+      for (int cy = y0; cy < y1; cy += cell) for (int cx = x0; cx < x1; cx += cell) {
+        int ex = std::min(cx + cell, x1), ey = std::min(cy + cell, y1);
+        uint64_t s[4] = {0, 0, 0, 0}; uint64_t n = 0;
+        for (int y = cy; y < ey; ++y) { uint8_t* p = out.row(y) + cx * 4; for (int x = cx; x < ex; ++x, p += 4) { for (int c = 0; c < 4; ++c) s[c] += p[c]; ++n; } }
+        uint8_t avg[4]; for (int c = 0; c < 4; ++c) avg[c] = static_cast<uint8_t>((s[c] + n / 2) / n);
+        for (int y = cy; y < ey; ++y) { uint8_t* p = out.row(y) + cx * 4; for (int x = cx; x < ex; ++x, p += 4) for (int c = 0; c < 4; ++c) p[c] = avg[c]; }
+      }
+    } else {
+      // three separable box passes (~Gaussian), sampling clamped to the box so nothing outside is read or written
+      int r = std::max(1, privacyBlurRadiusPx(strength, out.w, out.h) / 2);
+      std::vector<float> buf(static_cast<size_t>(bw) * bh * 4), tmp(buf.size());
+      for (int y = 0; y < bh; ++y) { const uint8_t* p = out.row(y0 + y) + x0 * 4; for (int i = 0; i < bw * 4; ++i) buf[static_cast<size_t>(y) * bw * 4 + i] = p[i]; }
+      auto pass = [&](bool horiz) {
+        int len = horiz ? bw : bh, lines = horiz ? bh : bw;
+        for (int l = 0; l < lines; ++l) {
+          auto idx = [&](int i) { int c = std::clamp(i, 0, len - 1); return horiz ? (static_cast<size_t>(l) * bw + c) * 4 : (static_cast<size_t>(c) * bw + l) * 4; };
+          float acc[4] = {0, 0, 0, 0};
+          for (int i = -r; i <= r; ++i) { size_t k = idx(i); for (int c = 0; c < 4; ++c) acc[c] += buf[k + c]; }
+          float inv = 1.0f / (2 * r + 1);
+          for (int i = 0; i < len; ++i) {
+            size_t k = idx(i); for (int c = 0; c < 4; ++c) tmp[k + c] = acc[c] * inv;
+            size_t a = idx(i + r + 1), d = idx(i - r); for (int c = 0; c < 4; ++c) acc[c] += buf[a + c] - buf[d + c];
+          }
+        }
+        std::swap(buf, tmp);
+      };
+      for (int it = 0; it < 3; ++it) { pass(true); pass(false); }
+      for (int y = 0; y < bh; ++y) { uint8_t* p = out.row(y0 + y) + x0 * 4; for (int i = 0; i < bw * 4; ++i) p[i] = static_cast<uint8_t>(std::clamp(buf[static_cast<size_t>(y) * bw * 4 + i] + 0.5f, 0.0f, 255.0f)); }
+    }
+  }
+}
+
+void applyGrade(Bitmap& out, const Grade& g) {
+  if (gradeIsIdentity(g) || out.w <= 0 || out.h <= 0) return;
+  for (int y = 0; y < out.h; ++y) {
+    uint8_t* p = out.row(y);
+    float v = (y + 0.5f) / out.h;
+    for (int x = 0; x < out.w; ++x, p += 4) {
+      if (p[3] == 0) continue;
+      float a = p[3] / 255.0f;
+      float r = p[0] / 255.0f / a, gg = p[1] / 255.0f / a, b = p[2] / 255.0f / a;
+      gradePixel(g, (x + 0.5f) / out.w, v, r, gg, b);
+      p[0] = static_cast<uint8_t>(std::lround(std::clamp(r, 0.0f, 1.0f) * a * 255)); p[1] = static_cast<uint8_t>(std::lround(std::clamp(gg, 0.0f, 1.0f) * a * 255));
+      p[2] = static_cast<uint8_t>(std::lround(std::clamp(b, 0.0f, 1.0f) * a * 255));
+    }
+  }
+}
+
 void Renderer::drawBackground(const Json& doc, Bitmap& out) {
+  drawMedia(doc, out);
+  // Wave 2 Phase C: privacy boxes + colour grade on the photo (video frames are graded / blurred on the GPU by VideoExporter.kt)
+  if (doc["canvas"]["background"]["type"] != "image") return;
+  if (doc.contains("privacyBoxes")) applyPrivacyBoxes(out, doc["privacyBoxes"]);
+  applyGrade(out, gradeOf(doc));
+}
+
+void Renderer::drawMedia(const Json& doc, Bitmap& out) {
   const Json& bg = doc["canvas"]["background"];
   std::string type = bg["type"];
   if (type == "transparent") return;

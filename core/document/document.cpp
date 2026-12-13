@@ -230,6 +230,10 @@ Json defaultVideoSettings(const std::string& today) {
   v["wordHighlight"] = "off"; v["wordHighlightColor"] = "#ffd60a";
   v["ticker"] = defaultTicker();
   v["lowerThirds"] = Json::array();
+  // Wave 2 Phase C: blurred background fill, clip transitions, freeze-frame moments.
+  v["blurBg"] = false; v["blurRadius"] = kBlurRadiusDefault;
+  v["transition"] = "none"; v["transitionMs"] = kTransitionMsDefault;
+  v["freezeFrames"] = Json::array();
   return v;
 }
 
@@ -357,8 +361,136 @@ Json readVideoSettings(const Json& row, const std::string& today) {
   o["wordHighlightColor"] = hexColor(at(row, "wordHighlightColor"), "#ffd60a");
   o["ticker"] = readTicker(at(row, "ticker"));
   o["lowerThirds"] = readLowerThirds(at(row, "lowerThirds"));
+  o["blurBg"] = at(row, "blurBg").is_boolean() && at(row, "blurBg").get<bool>();
+  o["blurRadius"] = at(row, "blurRadius").is_number() && std::isfinite(at(row, "blurRadius").get<double>())
+      ? num(std::round(std::clamp(at(row, "blurRadius").get<double>(), 0.0, 1.0) * 1000) / 1000) : Json(kBlurRadiusDefault);
+  const Json& tr = at(row, "transition");
+  o["transition"] = tr == "crossfade" || tr == "dipToBlack" ? tr.get<std::string>() : std::string("none");
+  o["transitionMs"] = at(row, "transitionMs").is_number() && std::isfinite(at(row, "transitionMs").get<double>())
+      ? num(std::round(std::clamp(at(row, "transitionMs").get<double>(), kTransitionMsMin, kTransitionMsMax))) : Json(kTransitionMsDefault);
+  o["freezeFrames"] = readFreezeFrames(at(row, "freezeFrames"));
   return o;
 }
+
+// ---------- Wave 2 Phase C ----------
+const char* const kGradePresets[5] = {"none", "crisp", "cinematic", "bw", "warm"};
+const char* const kMotionStyles[5] = {"zoomIn", "zoomOut", "panLeft", "panRight", "still"};
+
+Json defaultGrade() { return gradePreset("none"); }
+
+Json gradePreset(const std::string& p) {
+  struct G { const char* id; double b, c, s, w, v; };
+  static const G gs[] = {{"none", 0, 1, 1, 0, 0}, {"crisp", 0.03, 1.15, 1.12, 0, 0}, {"cinematic", -0.03, 1.12, 0.85, 0.08, 0.35},
+                         {"bw", 0, 1.1, 0, 0, 0.2}, {"warm", 0.02, 1.03, 1.08, 0.18, 0}};
+  const G* g = &gs[0];
+  for (auto& x : gs) if (p == x.id) g = &x;
+  return Json{{"preset", g->id}, {"brightness", num(g->b)}, {"contrast", num(g->c)}, {"saturation", num(g->s)}, {"warmth", num(g->w)}, {"vignette", num(g->v)}};
+}
+
+Json readGrade(const Json& row) {
+  std::string preset = "none";
+  if (at(row, "preset").is_string()) for (auto p : kGradePresets) if (at(row, "preset") == p) preset = p;
+  Json o = gradePreset(preset);
+  auto rd = [&](const char* k, double lo, double hi) {
+    const Json& v = at(row, k);
+    if (v.is_number() && std::isfinite(v.get<double>())) o[k] = num(std::round(std::clamp(v.get<double>(), lo, hi) * 1000) / 1000);
+  };
+  rd("brightness", -kGradeBrightnessMax, kGradeBrightnessMax);
+  rd("contrast", kGradeContrastMin, kGradeContrastMax);
+  rd("saturation", 0, kGradeSaturationMax);
+  rd("warmth", -kGradeWarmthMax, kGradeWarmthMax);
+  rd("vignette", 0, 1);
+  return o;
+}
+
+Grade gradeOf(const Json& doc) {
+  Grade g;
+  if (!doc.is_object() || !doc.contains("grade") || !doc["grade"].is_object()) return g;
+  Json o = readGrade(doc["grade"]);
+  g.brightness = o["brightness"].get<double>(); g.contrast = o["contrast"].get<double>(); g.saturation = o["saturation"].get<double>();
+  g.warmth = o["warmth"].get<double>(); g.vignette = o["vignette"].get<double>();
+  return g;
+}
+
+bool gradeIsIdentity(const Grade& g) {
+  return std::abs(g.brightness) < 1e-6 && std::abs(g.contrast - 1) < 1e-6 && std::abs(g.saturation - 1) < 1e-6 && std::abs(g.warmth) < 1e-6 && g.vignette < 1e-6;
+}
+
+void gradePixel(const Grade& g, float u, float v, float& r, float& gc, float& b) {
+  // brightness -> contrast (around mid grey) -> saturation (Rec.709 luma) -> warmth (R up, B down); one clamp at the end
+  // so the chain equals a single 4x5 colour matrix (what the Flutter preview uses).
+  float c = static_cast<float>(g.contrast), br = static_cast<float>(g.brightness);
+  float x[3] = {r, gc, b};
+  for (auto& ch : x) ch = (ch + br - 0.5f) * c + 0.5f;
+  float l = 0.2126f * x[0] + 0.7152f * x[1] + 0.0722f * x[2];
+  float s = static_cast<float>(g.saturation);
+  for (auto& ch : x) ch = l + (ch - l) * s;
+  float w = static_cast<float>(g.warmth * kGradeWarmthShift);
+  x[0] += w; x[2] -= w;
+  float f = 1;
+  if (g.vignette > 0) {
+    float dx = u * 2 - 1, dy = v * 2 - 1;
+    float d = std::sqrt(dx * dx + dy * dy) / 1.41421356f;
+    float t = std::clamp((d - static_cast<float>(kVignetteInner)) / static_cast<float>(kVignetteOuter - kVignetteInner), 0.0f, 1.0f);
+    f = 1 - static_cast<float>(g.vignette * kVignetteStrength) * t * t * (3 - 2 * t);
+  }
+  r = std::clamp(x[0], 0.0f, 1.0f) * f; gc = std::clamp(x[1], 0.0f, 1.0f) * f; b = std::clamp(x[2], 0.0f, 1.0f) * f;
+}
+
+Json readPrivacyBoxes(const Json& row) {
+  Json out = Json::array();
+  if (!row.is_array()) return out;
+  auto cl = [](const Json& v, double lo, double hi, double fb) { return v.is_number() && std::isfinite(v.get<double>()) ? std::clamp(v.get<double>(), lo, hi) : fb; };
+  auto r3 = [](double d) { return num(std::round(d * 1000) / 1000); };
+  for (auto& it : row) {
+    if (out.size() >= kMaxPrivacyBoxes) break;
+    if (!it.is_object()) continue;
+    auto id = text(at(it, "id"), 40);
+    double w = cl(at(it, "w"), kPrivacyMin, kPrivacyMax, 0.3), h = cl(at(it, "h"), kPrivacyMin, kPrivacyMax, 0.2);
+    double x = cl(at(it, "x"), 0, 1, 0.35), y = cl(at(it, "y"), 0, 1, 0.3);
+    x = std::min(x, 1 - w); y = std::min(y, 1 - h);
+    out.push_back(Json{{"id", id && notBlank(*id) ? *id : "pb" + std::to_string(out.size() + 1)},
+                       {"style", at(it, "style") == "pixelate" ? "pixelate" : "blur"},
+                       {"x", r3(x)}, {"y", r3(y)}, {"w", r3(w)}, {"h", r3(h)},
+                       {"strength", r3(cl(at(it, "strength"), kPrivacyStrengthMin, kPrivacyStrengthMax, kPrivacyStrengthDefault))}});
+  }
+  return out;
+}
+
+Json readFreezeFrames(const Json& row) {
+  std::vector<Json> out;
+  if (row.is_array()) {
+    for (auto& f : row) {
+      if (out.size() >= kMaxFreezeFrames) break;
+      if (!f.is_object()) continue;
+      auto at0 = numberIn(at(f, "atMs"), 0, 1e9);
+      if (!at0) continue;
+      double d = at(f, "durationMs").is_number() && std::isfinite(at(f, "durationMs").get<double>()) ? std::clamp(at(f, "durationMs").get<double>(), kFreezeMsMin, kFreezeMsMax) : kFreezeMsDefault;
+      auto id = text(at(f, "id"), 40);
+      auto callout = at(f, "callout").is_string() ? text(at(f, "callout"), kMaxCallout) : std::optional<std::string>(std::string());
+      out.push_back(Json{{"id", id && notBlank(*id) ? *id : "fz" + std::to_string(out.size() + 1)}, {"atMs", static_cast<int64_t>(std::round(*at0))},
+                         {"durationMs", static_cast<int64_t>(std::round(d))}, {"callout", callout ? *callout : std::string()}});
+    }
+  }
+  std::stable_sort(out.begin(), out.end(), [](const Json& a, const Json& b) { return a["atMs"].get<int64_t>() < b["atMs"].get<int64_t>(); });
+  Json a = Json::array();
+  for (auto& f : out) a.push_back(f);
+  return a;
+}
+
+Json defaultMotion() { return Json{{"style", "zoomIn"}, {"durationSec", 8}}; }
+
+Json readMotion(const Json& row) {
+  Json o = defaultMotion();
+  if (!row.is_object()) return o;
+  for (auto s : kMotionStyles) if (at(row, "style") == s) o["style"] = s;
+  const Json& d = at(row, "durationSec");
+  if (d.is_number()) for (int s : {5, 8, 10, 15}) if (std::abs(d.get<double>() - s) < 1e-9) o["durationSec"] = s;
+  return o;
+}
+
+int privacyBlurRadiusPx(double strength, int w, int h) { return std::max(2, static_cast<int>(std::lround(std::clamp(strength, kPrivacyStrengthMin, kPrivacyStrengthMax) * 0.04 * std::min(w, h)))); }
+int privacyCellPx(double strength, int w, int h) { return std::max(4, static_cast<int>(std::lround(std::clamp(strength, kPrivacyStrengthMin, kPrivacyStrengthMax) * 0.06 * std::min(w, h)))); }
 
 Json defaultCardSettings() {
   Json c;
@@ -560,6 +692,9 @@ ValidationResult validateDesign(const Json& value) {
   if (has(value, "meta") && !at(value, "meta").is_null()) doc["meta"] = readMetaSettings(at(value, "meta"));
   if (has(value, "overlays") && at(value, "overlays").is_array()) doc["overlays"] = readOverlays(at(value, "overlays"));
   if (kind == "photo-graphic" && has(value, "compare") && at(value, "compare").is_object()) doc["compare"] = readCompareSettings(at(value, "compare"));
+  if (kind != "caption-card" && has(value, "grade") && at(value, "grade").is_object()) doc["grade"] = readGrade(at(value, "grade"));
+  if (kind != "caption-card" && has(value, "privacyBoxes") && at(value, "privacyBoxes").is_array()) doc["privacyBoxes"] = readPrivacyBoxes(at(value, "privacyBoxes"));
+  if (kind == "photo-graphic" && has(value, "motion") && at(value, "motion").is_object()) doc["motion"] = readMotion(at(value, "motion"));
   return {true, doc, ""};
 }
 

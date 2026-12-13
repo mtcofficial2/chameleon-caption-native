@@ -26,6 +26,7 @@ import 'wave2_widgets.dart';
 import '../wave2.dart';
 import '../wave2b.dart';
 import 'wave2b_widgets.dart';
+import 'wave2c_widgets.dart';
 
 /// The six editor dock panels (Media, Text, Layout, Style, Brand, Social) as clean dark sheets
 /// that leave the canvas visible. Every control writes through EditorSession.set (C++ document + undo).
@@ -41,16 +42,18 @@ enum InspectorPanel {
   final String title;
 }
 
-Future<void> showInspector(BuildContext context, {required AppState state, required EditorSession session, required VoidCallback onChanged, required VoidCallback onPickMedia, InspectorPanel panel = InspectorPanel.text, VoidCallback? onSubtitles, VoidCallback? onGraphics}) {
+Future<void> showInspector(BuildContext context, {required AppState state, required EditorSession session, required VoidCallback onChanged, required VoidCallback onPickMedia, InspectorPanel panel = InspectorPanel.text, VoidCallback? onSubtitles, VoidCallback? onGraphics, VoidCallback? onExportReel}) {
   return showProSheet(
     context,
     heightFactor: 0.6,
-    builder: (_) => Inspector(state: state, session: session, onChanged: onChanged, onPickMedia: onPickMedia, panel: panel, onSubtitles: onSubtitles, onGraphics: onGraphics),
+    builder: (_) => Inspector(state: state, session: session, onChanged: onChanged, onPickMedia: onPickMedia, panel: panel, onSubtitles: onSubtitles, onGraphics: onGraphics, onExportReel: onExportReel),
   );
 }
 
 class Inspector extends StatefulWidget {
-  const Inspector({super.key, required this.state, required this.session, required this.onChanged, required this.onPickMedia, this.panel = InspectorPanel.text, this.onSubtitles, this.onGraphics});
+  const Inspector({super.key, required this.state, required this.session, required this.onChanged, required this.onPickMedia, this.panel = InspectorPanel.text, this.onSubtitles, this.onGraphics, this.onExportReel});
+  /// Photo -> MP4 Reel / Short export (Wave 2 Phase C).
+  final VoidCallback? onExportReel;
   final VoidCallback? onSubtitles;
   /// Opens the News graphics sheet (scrolling ticker + lower-third speaker cards).
   final VoidCallback? onGraphics;
@@ -195,6 +198,8 @@ class _InspectorState extends State<Inspector> {
           ProPill(label: 'Fill frame', icon: Icons.crop_free, on: (bg['fit'] ?? 'cover') == 'cover', onTap: () => put('/canvas/background/fit', 'cover')),
           ProPill(label: isVideo ? 'Show full video' : 'Show full photo', icon: Icons.fit_screen_outlined, on: bg['fit'] == 'contain', onTap: () => put('/canvas/background/fit', 'contain')),
         ])),
+      ...wave2cMediaSections(context, s, widget.onChanged, () { if (mounted) setState(() {}); },
+          onExportReel: widget.onExportReel == null ? null : () { Navigator.pop(context); widget.onExportReel!(); }),
       if (isVideo && video != null) ...speedAndAudioSections(context, s, widget.onChanged, () { if (mounted) setState(() {}); }),
       if (kind == 'photo-graphic' && bg['type'] == 'image')
         ProSection(label: 'Photo', child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [

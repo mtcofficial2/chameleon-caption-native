@@ -64,6 +64,8 @@ class MediaService {
   /// Shares several exported files together (ACTION_SEND_MULTIPLE).
   static Future<void> shareMany(List<String> saved) => _ch.invokeMethod('shareMany', {'saved': saved});
   /// Exact video frame (OPTION_CLOSEST) + C++ overlay composited natively, saved as a lossless PNG.
+  /// Wave 2 Phase C: photo -> Ken Burns MP4 (PhotoVideoExporter.kt).
+  static Future<Map<String, dynamic>> exportPhotoVideo(Map<String, Object?> args) async => ((await _ch.invokeMethod<Map>('exportPhotoVideo', args)) ?? const {}).cast<String, dynamic>();
   static Future<String?> coverFrame(Map<String, Object?> args) => _ch.invokeMethod<String>('coverFrame', args);
 
   static Future<Map<String, dynamic>> exportVideo(Map<String, Object?> args) async {

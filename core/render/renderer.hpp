@@ -35,6 +35,7 @@ class Renderer {
   std::mutex& mutex() { return m_; }
  private:
   void drawBackground(const Json& doc, Bitmap& out);
+  void drawMedia(const Json& doc, Bitmap& out);
   bool drawCompare(const Json& doc, Bitmap& out);
   void drawStickers(Bitmap& out, const Json& doc, float scale);
   void drawOverlay(Bitmap& out, const Json& doc, const std::string& today, float scale, unsigned layers);
@@ -49,5 +50,8 @@ class Renderer {
 };
 
 void drawQuoteImage(Bitmap& b, const Image& img, float x, float y, float w, float h, float radius, RGBA hairline, float stroke);
+// Wave 2 Phase C: blur / pixelate inside each normalized privacy box (pixels outside untouched) and the colour grade.
+void applyPrivacyBoxes(Bitmap& out, const Json& boxes);
+void applyGrade(Bitmap& out, const Grade& g);
 uint64_t overlayCacheKey(const Json& doc, const std::string& today, float scale);
 }  // namespace cc

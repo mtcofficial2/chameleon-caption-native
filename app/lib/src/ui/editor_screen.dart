@@ -29,6 +29,8 @@ import 'safe_zones.dart';
 import 'templates_sheet.dart';
 import 'timeline.dart';
 import 'wave2b_widgets.dart';
+import 'wave2c_widgets.dart';
+import '../wave2c.dart';
 import '../wave2b.dart';
 import 'theme.dart';
 
@@ -575,7 +577,8 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
 
   Future<void> _openPanel(EditorSession ss, InspectorPanel panel) async {
     await showInspector(context, state: widget.state, session: ss, onChanged: _changed, onPickMedia: _pickMedia, panel: panel, onSubtitles: () => _openSubtitles(ss),
-        onGraphics: () async { await showNewsGraphicsSheet(context, ss, _changed, () => _timelineMs(ss)); _changed(); });
+        onGraphics: () async { await showNewsGraphicsSheet(context, ss, _changed, () => _timelineMs(ss)); _changed(); },
+        onExportReel: ss.document['kind'] == 'photo-graphic' ? () => _exportReel(ss) : null);
     _syncHead(ss);
     await _syncMusic(ss);
     _changed();
@@ -692,10 +695,10 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
               if (kind == DesignKind.captionCard) const CustomPaint(painter: _Checker()),
               if (isVideo) const ColoredBox(color: Colors.black),
               // contain fit: blurred, cover-scaled copy of the same video behind the fitted picture
-              if (isVideo && v != null && bg['fit'] == 'contain')
+              if (isVideo && v != null && BlurFill.of(_vid(ss)).activeFor(bg['fit'] as String?))
                 ClipRect(
                   child: ImageFiltered(
-                    imageFilter: ui.ImageFilter.blur(sigmaX: 28, sigmaY: 28, tileMode: TileMode.clamp),
+                    imageFilter: ui.ImageFilter.blur(sigmaX: BlurFill.of(_vid(ss)).sigma(math.min(dw, dh)), sigmaY: BlurFill.of(_vid(ss)).sigma(math.min(dw, dh)), tileMode: TileMode.clamp),
                     child: ColorFiltered(
                       colorFilter: const ColorFilter.mode(Color(0x59000000), BlendMode.srcATop),
                       child: FittedBox(
@@ -703,7 +706,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
                         child: SizedBox(
                           width: v.displayWidth.clamp(1, 8000),
                           height: v.displayHeight.clamp(1, 8000),
-                          child: RotatedBox(quarterTurns: v.quarterTurns, child: SizedBox(width: v.width.toDouble(), height: v.height.toDouble(), child: Texture(textureId: v.id))),
+                          child: gradedVideo(gradeOf(ss.document), RotatedBox(quarterTurns: v.quarterTurns, child: SizedBox(width: v.width.toDouble(), height: v.height.toDouble(), child: Texture(textureId: v.id)))),
                         ),
                       ),
                     ),
@@ -716,10 +719,11 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
                     child: SizedBox(
                       width: v.displayWidth.clamp(1, 8000),
                       height: v.displayHeight.clamp(1, 8000),
-                      child: RotatedBox(quarterTurns: v.quarterTurns, child: SizedBox(width: v.width.toDouble(), height: v.height.toDouble(), child: Texture(textureId: v.id))),
+                      child: gradedVideo(gradeOf(ss.document), RotatedBox(quarterTurns: v.quarterTurns, child: SizedBox(width: v.width.toDouble(), height: v.height.toDouble(), child: Texture(textureId: v.id)))),
                     ),
                   ),
                 ),
+              if (isVideo && v != null) VignetteOverlay(grade: gradeOf(ss.document)),
               if (_showLayers)
                 ..._layerStack()
               else if (_frame != null)
@@ -751,9 +755,12 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
                       LowerThirdsOverlay(video: _vid(ss), timelineMs: _timelineMs(ss)),
                       SubtitleOverlay(video: _vid(ss), timelineMs: _timelineMs(ss)),
                       TickerOverlay(video: _vid(ss), seconds: _timelineMs(ss) / 1000 / _speed(ss)),
+                      FreezeCalloutOverlay(video: _vid(ss), timelineMs: _timelineMs(ss)),
                     ]),
                   ),
                 ),
+              // privacy boxes: live blur / mosaic over the clip (photos are blurred by the C++ renderer) + drag / resize
+              if (movable) Positioned.fill(child: PrivacyBoxesOverlay(session: ss, onChanged: _changed, isVideo: isVideo)),
               // platform safe-zone guides: editor only, never part of the C++ render or any export
               if (movable)
                 Positioned.fill(
@@ -1119,6 +1126,14 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
           ProPill(dense: true, icon: Icons.chevron_right_rounded, label: 'Move', on: false, onTap: _seg >= l.length - 1 ? null : () { _setSegments(ss, moveSegment(l, _seg, _seg + 1)); _seg++; setState(() {}); }),
         ],
         const SizedBox(width: 6),
+        ProPill(key: const ValueKey('freeze-frame'), dense: true, icon: Icons.pause_presentation_outlined, label: 'Freeze frame', on: false, onTap: () {
+          final l = addFreezeAt(freezeFramesOf(_vid(ss)), _timelineMs(ss));
+          if (ss.set('/video/freezeFrames', [for (final f in l) f.toJson()])) {
+            _changed();
+            ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(content: Text('Freeze frame added · edit hold & callout in Media')));
+          }
+        }),
+        const SizedBox(width: 6),
         ProPill(key: const ValueKey('add-clip'), dense: true, icon: Icons.add_rounded, label: 'Add clip', on: false, onTap: () {
           if (!multi) {
             final base = _segs(ss);
@@ -1432,6 +1447,81 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     return saved;
   }
 
+  /// Photo -> MP4 Reel / Short: the C++ core renders the caption card over a transparent frame, PhotoVideoExporter.kt
+  /// animates the photo (Ken Burns), grades it, blurs privacy boxes and muxes optional music.
+  Future<void> _exportReel(EditorSession ss) async {
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    void say(String m, {String? share}) => messenger?.showSnackBar(SnackBar(
+        content: Text(m), action: share == null ? null : SnackBarAction(label: 'Share', onPressed: () => MediaService.share(share))));
+    final doc = ss.document;
+    final bg = doc['canvas']['background'] as Map<String, dynamic>;
+    final id = bg['assetId'];
+    final photo = id is String && ss is FfiSession ? ss.assets[id] : null;
+    if (photo == null) {
+      say('Choose a photo first (Media).');
+      return;
+    }
+    final music = await showDialog<String>(context: context, builder: (c) => AlertDialog(
+          title: const Text('Background music?'),
+          content: const Text('Add a looping MP3 / M4A / WAV track under the Reel (fades out at the end).'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(c, ''), child: const Text('No music')),
+            FilledButton(onPressed: () => Navigator.pop(c, 'pick'), child: const Text('Choose music')),
+          ],
+        ));
+    if (music == null) return;
+    String? audio;
+    if (music == 'pick') {
+      final a = await MediaService.pickAudio();
+      audio = a?['path'] as String?;
+    }
+    widget.state.saveCurrent();
+    final m = MotionSettings.fromJson(doc['motion']);
+    final layout = ss.layout();
+    final fw = (layout['frame']['width'] as num).toDouble(), fh = (layout['frame']['height'] as num).toDouble();
+    final dir = await getTemporaryDirectory();
+    final overlay = '${dir.path}/reel_overlay_${DateTime.now().microsecondsSinceEpoch}.png';
+    final clone = Map<String, dynamic>.from(jsonDecode(ss.toJson()) as Map);
+    final file = clone.containsKey('document') ? (clone['document'] as Map).cast<String, dynamic>() : clone;
+    (file['canvas'] as Map)['background'] = {'type': 'transparent'};
+    file.remove('privacyBoxes');
+    file.remove('grade');
+    final c = widget.state.engine.openDocument(jsonEncode(clone));
+    if (ss is FfiSession) ss.assets.forEach(c.setAsset);
+    try {
+      final err = await c.exportPng(overlay);
+      if (err != null) throw StateError(err);
+    } finally {
+      c.dispose();
+    }
+    final plan = presetPlan(ExportPreset.pro1080, fw, fh, m.durationSec.toDouble());
+    say('Rendering ${m.durationSec} s Reel…');
+    try {
+      final r = await MediaService.exportPhotoVideo({
+        'photo': photo,
+        'overlay': overlay,
+        'width': plan.width,
+        'height': plan.height,
+        'fit': bg['fit'] ?? 'cover',
+        'focusX': (bg['focus']?['x'] as num?)?.toDouble() ?? 0.5,
+        'focusY': (bg['focus']?['y'] as num?)?.toDouble() ?? 0.5,
+        'scrim': bg['scrim'] == true,
+        'style': m.style.id,
+        'durationSec': m.durationSec,
+        'bitrate': plan.videoBps,
+        if (audio != null) 'bgAudio': audio,
+        'bgVolume': 0.6,
+        'fadeOut': 1.5,
+        ...wave2cExportArgs(doc),
+        'name': '${safeBaseName('${doc['name']}')}_${DateTime.now().millisecondsSinceEpoch}_reel.mp4',
+      });
+      final saved = r['saved'] as String?;
+      say('Saved Reel · ${m.durationSec} s · ${saved ?? ''}', share: saved);
+    } on Object catch (e) {
+      say('Reel export failed: $e');
+    }
+  }
+
   Future<ExportOutcome> _exportPng(EditorSession ss, {String? name}) async {
     widget.state.saveCurrent();
     final dir = await getTemporaryDirectory();
@@ -1502,6 +1592,7 @@ Future<Map<String, Object?>> phase3ExportArgs(EditorSession c, String clip, doub
     'subSize': ((v['subtitleSize'] as num?) ?? 1).toDouble(),
     'subY': ((v['subtitleY'] as num?) ?? 0.82).toDouble(),
     ...wave2bExportArgs(v),
+    ...wave2cExportArgs(c.document),
   };
   if (anim != CardAnimation.none) {
     final layout = c.layout();

@@ -1,0 +1,407 @@
+package com.chameleon.chameleon_studio
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaFormat
+import android.media.MediaMuxer
+import android.opengl.EGL14
+import android.opengl.EGLConfig
+import android.opengl.EGLContext
+import android.opengl.EGLDisplay
+import android.opengl.EGLExt
+import android.opengl.EGLSurface
+import android.opengl.GLES20
+import android.opengl.GLUtils
+import android.view.Surface
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.FloatBuffer
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+/** Wave 2 Phase C colour grade (mirrors gradePixel in document.cpp and ColorGrade.matrix in wave2c.dart). */
+data class GradeParams(val brightness: Float = 0f, val contrast: Float = 1f, val saturation: Float = 1f, val warmth: Float = 0f, val vignette: Float = 0f) {
+    val identity: Boolean get() = abs(brightness) < 1e-6f && abs(contrast - 1f) < 1e-6f && abs(saturation - 1f) < 1e-6f && abs(warmth) < 1e-6f && vignette < 1e-6f
+    companion object {
+        fun of(m: Map<*, *>?): GradeParams? {
+            if (m == null) return null
+            fun f(k: String, d: Float) = ((m[k] as Number?)?.toFloat() ?: d)
+            return GradeParams(f("brightness", 0f).coerceIn(-0.5f, 0.5f), f("contrast", 1f).coerceIn(0.5f, 1.5f), f("saturation", 1f).coerceIn(0f, 2f),
+                f("warmth", 0f).coerceIn(-0.5f, 0.5f), f("vignette", 0f).coerceIn(0f, 1f)).takeIf { !it.identity }
+        }
+    }
+}
+
+/** Normalized privacy box (x/y top-left), style blur|pixelate, strength 0.2..1. */
+data class PrivacyBoxParam(val pixelate: Boolean, val x: Float, val y: Float, val w: Float, val h: Float, val strength: Float) {
+    companion object {
+        const val MAX_IN_SHADER = 8
+        fun list(a: List<*>?): List<PrivacyBoxParam> = (a ?: emptyList<Any>()).mapNotNull { e ->
+            (e as? Map<*, *>)?.let {
+                fun f(k: String, d: Float) = ((it[k] as Number?)?.toFloat() ?: d)
+                val w = f("w", 0.3f).coerceIn(0.05f, 0.9f); val h = f("h", 0.2f).coerceIn(0.05f, 0.9f)
+                PrivacyBoxParam(it["style"] == "pixelate", f("x", 0f).coerceIn(0f, 1f - w), f("y", 0f).coerceIn(0f, 1f - h), w, h, f("strength", 0.7f).coerceIn(0.2f, 1f))
+            }
+        }.take(MAX_IN_SHADER)
+        /** Same pixel sizes as privacyBlurRadiusPx / privacyCellPx in document.cpp. */
+        fun blurPx(s: Float, w: Int, h: Int) = max(2, (s * 0.04f * min(w, h)).roundToInt())
+        fun cellPx(s: Float, w: Int, h: Int) = max(4, (s * 0.06f * min(w, h)).roundToInt())
+    }
+}
+
+/** Freeze-frame moment at edit-timeline [atMs] held for [durationMs] with an optional callout badge. */
+data class Freeze(val atMs: Long, val durationMs: Long, val callout: String)
+
+object Wave2c {
+    const val FPS = 30
+
+    /** Dip-to-black brightness at [msInto] of a segment [lenMs] long (fade out the last T/2, fade in the first T/2). */
+    fun dipFactor(msInto: Double, lenMs: Double, tMs: Double, first: Boolean, last: Boolean): Double {
+        val half = tMs / 2
+        if (half <= 0) return 1.0
+        var f = 1.0
+        if (!first) f = min(f, (msInto / half).coerceIn(0.0, 1.0))
+        if (!last) f = min(f, ((lenMs - msInto) / half).coerceIn(0.0, 1.0))
+        return f
+    }
+
+    /** Weight of the held last frame of the previous clip during a crossfade ([msInto] the new clip). */
+    fun crossfadePrev(msInto: Double, tMs: Double, first: Boolean): Double = if (first || tMs <= 0) 0.0 else (1.0 - msInto / tMs).coerceIn(0.0, 1.0)
+
+    /** Ken Burns (scale, dx, dy) at progress [t] 0..1; dx/dy are fractions of the frame (mirrors kenBurnsAt in wave2c.dart). */
+    fun kenBurns(style: String, t: Double): Triple<Double, Double, Double> {
+        val e = 0.5 - 0.5 * cos(PI * t.coerceIn(0.0, 1.0))
+        return when (style) {
+            "zoomIn" -> Triple(1.0 + 0.14 * e, 0.0, 0.0)
+            "zoomOut" -> Triple(1.14 - 0.14 * e, 0.0, 0.0)
+            "panLeft" -> Triple(1.14, 0.06 - 0.12 * e, 0.0)
+            "panRight" -> Triple(1.14, -0.06 + 0.12 * e, 0.0)
+            else -> Triple(1.0, 0.0, 0.0)
+        }
+    }
+
+    /** Freeze callout badge (bold white on red pill, upper third) as a full-frame bitmap. */
+    fun renderCallout(text: String, w: Int, h: Int): Bitmap {
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        if (text.isBlank()) return bmp
+        val c = Canvas(bmp)
+        val fs = w * 0.05f
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = fs; color = Color.WHITE; typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD); letterSpacing = 0.06f }
+        val t = text.uppercase()
+        val tw = p.measureText(t)
+        val padX = fs * 0.7f; val padY = fs * 0.45f
+        val top = h * 0.16f
+        c.drawRoundRect(RectF((w - tw) / 2 - padX, top, (w + tw) / 2 + padX, top + fs + padY * 2), fs * 0.3f, fs * 0.3f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(217, 45, 32) })
+        c.drawText(t, (w - tw) / 2, top + padY + fs * 0.85f, p)
+        return bmp
+    }
+}
+
+/**
+ * Single-pass GPU post stage: the clip (or photo) is first drawn into an RGBA framebuffer, then this pass samples it with
+ * privacy blur / pixelate boxes, the optional crossfade (held previous frame) and dip-to-black, the photo scrim and the
+ * colour grade (brightness, contrast, saturation, warmth, vignette). Only used when one of those is active.
+ */
+class PostFx(private val w: Int, private val h: Int) {
+    val fbo = IntArray(2)
+    val tex = IntArray(2)
+    var cur = 0
+    private var program = 0
+
+    fun setup() {
+        GLES20.glGenFramebuffers(2, fbo, 0)
+        GLES20.glGenTextures(2, tex, 0)
+        for (i in 0 until 2) {
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex[i])
+            GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, w, h, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fbo[i])
+            GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, tex[i], 0)
+            GLES20.glClearColor(0f, 0f, 0f, 1f); GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+        }
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+        program = GlUtil.link(VS, FS)
+    }
+
+    fun bindTarget() { GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fbo[cur]); GLES20.glViewport(0, 0, w, h) }
+    fun unbind() { GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0); GLES20.glViewport(0, 0, w, h) }
+    /** Keeps the current frame as the "previous" one and renders the next frames into the other buffer. */
+    fun swap() { cur = 1 - cur }
+
+    fun compose(grade: GradeParams?, boxes: List<PrivacyBoxParam>, dip: Float, prevMix: Float, scrim: Boolean) {
+        GLES20.glDisable(GLES20.GL_BLEND)
+        GLES20.glUseProgram(program)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0); GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex[cur])
+        GLES20.glUniform1i(loc("uSrc"), 0)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE1); GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex[1 - cur])
+        GLES20.glUniform1i(loc("uPrev"), 1)
+        GLES20.glUniform1f(loc("uPrevMix"), prevMix)
+        GLES20.glUniform1f(loc("uDip"), dip)
+        GLES20.glUniform2f(loc("uTexel"), 1f / w, 1f / h)
+        val n = min(boxes.size, PrivacyBoxParam.MAX_IN_SHADER)
+        GLES20.glUniform1i(loc("uBoxN"), n)
+        if (n > 0) {
+            val r = FloatArray(n * 4); val p = FloatArray(n * 2)
+            for (i in 0 until n) {
+                val b = boxes[i]
+                r[i * 4] = b.x; r[i * 4 + 1] = b.y; r[i * 4 + 2] = b.w; r[i * 4 + 3] = b.h
+                p[i * 2] = if (b.pixelate) 1f else 0f
+                p[i * 2 + 1] = (if (b.pixelate) PrivacyBoxParam.cellPx(b.strength, w, h) else PrivacyBoxParam.blurPx(b.strength, w, h)).toFloat()
+            }
+            GLES20.glUniform4fv(loc("uBox"), n, r, 0); GLES20.glUniform2fv(loc("uBoxP"), n, p, 0)
+        }
+        GLES20.glUniform1f(loc("uScrim"), if (scrim) 1f else 0f)
+        val g = grade ?: GradeParams()
+        GLES20.glUniform1f(loc("uGradeOn"), if (grade != null && !grade.identity) 1f else 0f)
+        GLES20.glUniform1f(loc("uB"), g.brightness); GLES20.glUniform1f(loc("uC"), g.contrast); GLES20.glUniform1f(loc("uS"), g.saturation)
+        GLES20.glUniform1f(loc("uW"), g.warmth); GLES20.glUniform1f(loc("uV"), g.vignette)
+        GlUtil.drawQuad(program, GlUtil.fb(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f), GlUtil.fb(0f, 0f, 1f, 0f, 0f, 1f, 1f, 1f))
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+    }
+
+    private fun loc(n: String) = GLES20.glGetUniformLocation(program, n)
+
+    fun release() { runCatching { GLES20.glDeleteFramebuffers(2, fbo, 0); GLES20.glDeleteTextures(2, tex, 0); GLES20.glDeleteProgram(program) } }
+
+    companion object {
+        const val VS = "attribute vec2 aPos; attribute vec2 aUv; varying vec2 vUv; void main(){ gl_Position = vec4(aPos,0.0,1.0); vUv = aUv; }"
+        const val FS = "#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\n" +
+            "varying vec2 vUv; uniform sampler2D uSrc; uniform sampler2D uPrev; uniform float uPrevMix; uniform float uDip; uniform vec2 uTexel;" +
+            "uniform int uBoxN; uniform vec4 uBox[8]; uniform vec2 uBoxP[8]; uniform float uScrim;" +
+            "uniform float uGradeOn; uniform float uB; uniform float uC; uniform float uS; uniform float uW; uniform float uV;" +
+            "vec3 src(vec2 p){ vec3 c = texture2D(uSrc, p).rgb; if (uPrevMix > 0.0) c = mix(c, texture2D(uPrev, p).rgb, uPrevMix); return c; }" +
+            "vec3 srcF(vec2 f){ return src(vec2(f.x, 1.0 - f.y)); }" +
+            "void main(){ vec2 f = vec2(vUv.x, 1.0 - vUv.y); vec3 c = src(vUv);" +
+            " for (int i = 0; i < 8; i++) { if (i >= uBoxN) break; vec4 b = uBox[i];" +
+            "  if (f.x >= b.x && f.x < b.x + b.z && f.y >= b.y && f.y < b.y + b.w) {" +
+            "   if (uBoxP[i].x > 0.5) { vec2 cell = uBoxP[i].y * uTexel; vec2 q = b.xy + (floor((f - b.xy) / cell) + 0.5) * cell; q = min(q, b.xy + b.zw - 0.5 * uTexel); c = srcF(q); }" +
+            "   else { vec3 acc = src(vUv); float r = uBoxP[i].y; for (int k = 0; k < 24; k++) { float ring = float(k / 8); float a = float(k) * 0.7853982 + ring * 0.3926991;" +
+            "     vec2 q = clamp(f + vec2(cos(a), sin(a)) * r * (ring + 1.0) / 3.0 * uTexel, b.xy, b.xy + b.zw); acc += srcF(q); } c = acc / 25.0; } } }" +
+            " if (uScrim > 0.5) { float t = clamp((f.y - 0.45) / 0.55, 0.0, 1.0); c *= 1.0 - 0.55 * t; }" +
+            " if (uGradeOn > 0.5) { c = (c + uB - 0.5) * uC + 0.5; float l = dot(c, vec3(0.2126, 0.7152, 0.0722)); c = l + (c - l) * uS;" +
+            "  c.r += uW * 0.2; c.b -= uW * 0.2; c = clamp(c, 0.0, 1.0);" +
+            "  if (uV > 0.0) { vec2 d = f * 2.0 - 1.0; float t = clamp((length(d) / 1.41421356 - 0.35) / 0.65, 0.0, 1.0); c *= 1.0 - uV * 0.85 * t * t * (3.0 - 2.0 * t); } }" +
+            " gl_FragColor = vec4(c * uDip, 1.0); }"
+    }
+}
+
+object GlUtil {
+    fun compile(type: Int, src: String): Int { val s = GLES20.glCreateShader(type); GLES20.glShaderSource(s, src); GLES20.glCompileShader(s); return s }
+    fun link(vs: String, fs: String): Int {
+        val p = GLES20.glCreateProgram()
+        GLES20.glAttachShader(p, compile(GLES20.GL_VERTEX_SHADER, vs)); GLES20.glAttachShader(p, compile(GLES20.GL_FRAGMENT_SHADER, fs))
+        GLES20.glLinkProgram(p); return p
+    }
+    fun fb(vararg v: Float): FloatBuffer = ByteBuffer.allocateDirect(v.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().apply { put(v); position(0) }
+    fun drawQuad(prog: Int, pos: FloatBuffer, uv: FloatBuffer) {
+        val aPos = GLES20.glGetAttribLocation(prog, "aPos"); val aUv = GLES20.glGetAttribLocation(prog, "aUv")
+        GLES20.glEnableVertexAttribArray(aPos); GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 0, pos)
+        GLES20.glEnableVertexAttribArray(aUv); GLES20.glVertexAttribPointer(aUv, 2, GLES20.GL_FLOAT, false, 0, uv)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+    }
+    fun tex2d(bmp: Bitmap?): Int {
+        val t = IntArray(1); GLES20.glGenTextures(1, t, 0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, t[0])
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        if (bmp != null) GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+        return t[0]
+    }
+}
+
+/**
+ * Photo -> MP4 Reel / Short: the photo is drawn every frame with an eased Ken Burns zoom / pan into the PostFx buffer
+ * (privacy boxes, scrim, colour grade), the static C++ caption overlay (or the animated base / card / top layers) goes
+ * on top, 30 fps H.264 via MediaCodec, optional looping background music (AudioMixer, music only) with a fade-out.
+ */
+class PhotoVideoExporter(
+    private val photo: String,
+    private val overlayPng: String?,
+    private val outPath: String,
+    outW: Int,
+    outH: Int,
+    private val fitCover: Boolean,
+    private val focusX: Float,
+    private val focusY: Float,
+    private val style: String,
+    private val durationSec: Double,
+    private val progress: (Double) -> Unit,
+    private val cancelled: () -> Boolean,
+    private val bitrate: Int = 0,
+    private val bgAudio: String? = null,
+    private val bgVolume: Double = 0.25,
+    private val fadeOutSec: Double = 0.0,
+    private val grade: GradeParams? = null,
+    private val boxes: List<PrivacyBoxParam> = emptyList(),
+    private val scrim: Boolean = false,
+    private val layers: List<String>? = null,
+    private val layerW: Int = 0,
+    private val layerH: Int = 0,
+    private val animation: String = "none",
+) {
+    private val w = outW and 1.inv()
+    private val h = outH and 1.inv()
+    private var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
+    private var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
+    private var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
+
+    fun run(): Map<String, Any> {
+        val totalUs = (durationSec.coerceIn(1.0, 60.0) * 1_000_000).toLong()
+        val frames = (durationSec.coerceIn(1.0, 60.0) * Wave2c.FPS).roundToInt()
+        var audioFormat: MediaFormat? = null
+        var packets: List<AudioMixer.Packet> = emptyList()
+        if (!bgAudio.isNullOrEmpty() && File(bgAudio).exists()) {
+            // a silent "clip" of the photo's length; only the looping music is heard
+            val r = AudioMixer(listOf(Segment(photo, 0, totalUs)), 1.0, 0.0, 0.0, fadeOutSec, bgAudio, bgVolume, cancelled) { p -> progress(p * 0.15) }.run()
+            if (r != null) { audioFormat = r.first; packets = r.second }
+        }
+        val base = if (audioFormat != null) 0.15 else 0.0
+        val fmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
+            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+            setInteger(MediaFormat.KEY_BIT_RATE, if (bitrate > 0) bitrate.coerceIn(300_000, 20_000_000) else if (w * h >= 1080 * 1080) 10_000_000 else 6_000_000)
+            setInteger(MediaFormat.KEY_FRAME_RATE, Wave2c.FPS)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+        }
+        val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        encoder.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        val surface = encoder.createInputSurface()
+        encoder.start()
+        setupEgl(surface)
+        val muxer = MediaMuxer(outPath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        var muxVideo = -1; var muxAudio = -1; var started = false
+        val info = MediaCodec.BufferInfo()
+        fun drain(eos: Boolean) {
+            while (true) {
+                val ix = encoder.dequeueOutputBuffer(info, if (eos) 10_000 else 0)
+                if (ix == MediaCodec.INFO_TRY_AGAIN_LATER) { if (eos) continue else break }
+                if (ix == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    muxVideo = muxer.addTrack(encoder.outputFormat)
+                    audioFormat?.let { muxAudio = muxer.addTrack(it) }
+                    muxer.start(); started = true; continue
+                }
+                if (ix < 0) continue
+                val out = encoder.getOutputBuffer(ix)!!
+                if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) info.size = 0
+                if (info.size > 0 && started) { out.position(info.offset); out.limit(info.offset + info.size); muxer.writeSampleData(muxVideo, out, info) }
+                encoder.releaseOutputBuffer(ix, false)
+                if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) return
+            }
+        }
+        val post = PostFx(w, h)
+        var photoTex = 0; var overlayTex = 0
+        val layerTex = IntArray(3)
+        try {
+            post.setup()
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(photo, opts)
+            var sample = 1
+            while (opts.outWidth / (sample * 2) >= w * 1.3 && opts.outHeight / (sample * 2) >= h * 1.3) sample *= 2
+            val bmp = BitmapFactory.decodeFile(photo, BitmapFactory.Options().apply { inSampleSize = sample }) ?: throw IllegalStateException("Could not read the photo")
+            val pw = bmp.width.toFloat(); val ph = bmp.height.toFloat()
+            photoTex = GlUtil.tex2d(bmp); bmp.recycle()
+            val ls = layers
+            if (animation != "none" && ls != null && ls.size == 3 && layerW > 0 && layerH > 0 && ls.all { File(it).exists() }) {
+                for (i in 0 until 3) {
+                    val bytes = File(ls[i]).readBytes()
+                    val lb = Bitmap.createBitmap(layerW, layerH, Bitmap.Config.ARGB_8888)
+                    lb.copyPixelsFromBuffer(ByteBuffer.wrap(bytes, 0, min(bytes.size, layerW * layerH * 4)))
+                    layerTex[i] = GlUtil.tex2d(lb); lb.recycle()
+                }
+            } else if (overlayPng != null && File(overlayPng).exists()) {
+                BitmapFactory.decodeFile(overlayPng)?.let { overlayTex = GlUtil.tex2d(it); it.recycle() }
+            }
+            val imgProg = GlUtil.link(PostFx.VS, "precision mediump float; varying vec2 vUv; uniform sampler2D uTex; uniform float uAlpha; void main(){ gl_FragColor = texture2D(uTex, vUv) * uAlpha; }")
+            fun layer(tex: Int, alpha: Float, dy: Float) {
+                if (tex == 0 || alpha <= 0f) return
+                GLES20.glEnable(GLES20.GL_BLEND); GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+                GLES20.glUseProgram(imgProg)
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE0); GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex)
+                GLES20.glUniform1i(GLES20.glGetUniformLocation(imgProg, "uTex"), 0)
+                GLES20.glUniform1f(GLES20.glGetUniformLocation(imgProg, "uAlpha"), alpha)
+                val o = dy * 2f
+                GlUtil.drawQuad(imgProg, GlUtil.fb(-1f, -1f - o, 1f, -1f - o, -1f, 1f - o, 1f, 1f - o), GlUtil.fb(0f, 1f, 1f, 1f, 0f, 0f, 1f, 0f))
+            }
+            for (i in 0 until frames) {
+                if (cancelled()) throw VideoExporter.Cancelled()
+                val tUs = i * 1_000_000L / Wave2c.FPS
+                val (k, dx, dy) = Wave2c.kenBurns(style, if (frames > 1) i / (frames - 1.0) else 0.0)
+                post.bindTarget()
+                GLES20.glClearColor(0f, 0f, 0f, 1f); GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+                val s0 = if (fitCover) max(w / pw, h / ph) else min(w / pw, h / ph)
+                val s = s0 * k.toFloat()
+                val dw = pw * s; val dh = ph * s
+                val ox = (w - dw) * (if (fitCover) focusX else 0.5f) + dx.toFloat() * w
+                val oy = (h - dh) * (if (fitCover) focusY else 0.5f) + dy.toFloat() * h
+                val l = ox / w * 2 - 1; val r = (ox + dw) / w * 2 - 1
+                val t = 1 - oy / h * 2; val b = 1 - (oy + dh) / h * 2
+                GLES20.glDisable(GLES20.GL_BLEND)
+                GLES20.glUseProgram(imgProg)
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE0); GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, photoTex)
+                GLES20.glUniform1i(GLES20.glGetUniformLocation(imgProg, "uTex"), 0)
+                GLES20.glUniform1f(GLES20.glGetUniformLocation(imgProg, "uAlpha"), 1f)
+                GlUtil.drawQuad(imgProg, GlUtil.fb(l, b, r, b, l, t, r, t), GlUtil.fb(0f, 1f, 1f, 1f, 0f, 0f, 1f, 0f))
+                post.unbind()
+                post.compose(grade, boxes, 1f, 0f, scrim)
+                if (layerTex[1] != 0) {
+                    val (a, sy) = VideoExporter.cardAnim(animation, tUs / 1e6)
+                    layer(layerTex[0], 1f, 0f); layer(layerTex[1], a.toFloat(), sy.toFloat()); layer(layerTex[2], 1f, 0f)
+                } else layer(overlayTex, 1f, 0f)
+                EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, tUs * 1000)
+                EGL14.eglSwapBuffers(eglDisplay, eglSurface)
+                drain(false)
+                progress(base + (1 - base) * (i + 1.0) / frames * 0.97)
+            }
+            encoder.signalEndOfInputStream()
+            drain(true)
+            if (muxAudio >= 0) {
+                val ai = MediaCodec.BufferInfo()
+                for (p in packets) { if (p.ptsUs > totalUs) break; ai.set(0, p.data.size, p.ptsUs, p.flags); muxer.writeSampleData(muxAudio, ByteBuffer.wrap(p.data), ai) }
+            }
+            progress(1.0)
+        } finally {
+            runCatching { encoder.stop() }; encoder.release()
+            runCatching { if (started) muxer.stop() }; muxer.release()
+            post.release()
+            releaseEgl(); surface.release()
+        }
+        return mapOf("frames" to frames, "width" to w, "height" to h, "audio" to (muxAudio >= 0), "durationMs" to (totalUs / 1000))
+    }
+
+    private fun setupEgl(surface: Surface) {
+        eglDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+        val ver = IntArray(2); EGL14.eglInitialize(eglDisplay, ver, 0, ver, 1)
+        val attrs = intArrayOf(EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_ALPHA_SIZE, 8,
+            EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT, 0x3142, 1, EGL14.EGL_NONE)
+        val cfgs = arrayOfNulls<EGLConfig>(1); val num = IntArray(1)
+        EGL14.eglChooseConfig(eglDisplay, attrs, 0, cfgs, 0, 1, num, 0)
+        eglContext = EGL14.eglCreateContext(eglDisplay, cfgs[0], EGL14.EGL_NO_CONTEXT, intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE), 0)
+        eglSurface = EGL14.eglCreateWindowSurface(eglDisplay, cfgs[0], surface, intArrayOf(EGL14.EGL_NONE), 0)
+        EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)
+    }
+
+    private fun releaseEgl() {
+        if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
+            EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+            EGL14.eglDestroySurface(eglDisplay, eglSurface); EGL14.eglDestroyContext(eglDisplay, eglContext)
+            EGL14.eglReleaseThread(); EGL14.eglTerminate(eglDisplay)
+        }
+        eglDisplay = EGL14.EGL_NO_DISPLAY
+    }
+}

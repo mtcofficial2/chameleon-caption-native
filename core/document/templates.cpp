@@ -10,11 +10,11 @@ Json makeTemplate(const Json& doc, const std::string& name) {
     d["video"]["trimStart"] = 0; d["video"]["trimEnd"] = 0; d["video"]["sourceDuration"] = 0;
     d["video"]["quoteAssetId"] = nullptr; d["video"]["quoteAspect"] = nullptr;  // the quote is content, like the headline
     // clips, music and subtitle text are content too; the animation, speed, mix and subtitle style are the look
-    d["video"]["segments"] = Json::array(); d["video"]["subtitles"] = Json::array(); d["video"]["lowerThirds"] = Json::array();
+    d["video"]["segments"] = Json::array(); d["video"]["subtitles"] = Json::array(); d["video"]["lowerThirds"] = Json::array(); d["video"]["freezeFrames"] = Json::array();
     d["video"]["bgAudioPath"] = nullptr; d["video"]["bgAudioName"] = nullptr;
   }
   if (d.contains("card") && d["card"].is_object()) { d["card"]["quoteAssetId"] = nullptr; d["card"]["quoteAspect"] = nullptr; }
-  d.erase("overlays"); d.erase("compare");  // stickers and the before/after photos are content
+  d.erase("overlays"); d.erase("compare"); d.erase("privacyBoxes");  // stickers, privacy boxes and the before/after photos are content
   d.erase("meta");  // tags and the post caption belong to the project, not the look
   Json t;
   t["schemaVersion"] = 1; t["id"] = createId("tpl"); t["name"] = name.substr(0, 40); t["kind"] = d["kind"];
@@ -31,11 +31,11 @@ Json projectFromTemplate(const Json& tmpl) {
   if (doc["canvas"]["background"]["type"] == "image") doc["canvas"]["background"]["assetId"] = nullptr;
   if (doc.contains("video") && doc["video"].is_object()) {
     doc["video"]["quoteAssetId"] = nullptr; doc["video"]["quoteAspect"] = nullptr;
-    doc["video"]["segments"] = Json::array(); doc["video"]["subtitles"] = Json::array(); doc["video"]["lowerThirds"] = Json::array();
+    doc["video"]["segments"] = Json::array(); doc["video"]["subtitles"] = Json::array(); doc["video"]["lowerThirds"] = Json::array(); doc["video"]["freezeFrames"] = Json::array();
     doc["video"]["bgAudioPath"] = nullptr; doc["video"]["bgAudioName"] = nullptr;
   }
   if (doc.contains("card") && doc["card"].is_object()) { doc["card"]["quoteAssetId"] = nullptr; doc["card"]["quoteAspect"] = nullptr; }
-  doc.erase("meta");
+  doc.erase("meta"); doc.erase("privacyBoxes");
   return doc;
 }
 
@@ -59,14 +59,14 @@ Json applyTemplate(const Json& doc, const Json& tmpl) {
     if (doc["canvas"]["background"]["type"] == "image" && out["canvas"]["background"]["type"] == "image")
       out["canvas"]["background"]["assetId"] = doc["canvas"]["background"]["assetId"];
     if (doc.contains("video") && out.contains("video"))
-      for (auto k : {"trimStart", "trimEnd", "sourceDuration", "quoteAssetId", "quoteAspect", "quoteScale", "segments", "subtitles", "lowerThirds", "bgAudioPath", "bgAudioName"})
+      for (auto k : {"trimStart", "trimEnd", "sourceDuration", "quoteAssetId", "quoteAspect", "quoteScale", "segments", "subtitles", "lowerThirds", "freezeFrames", "bgAudioPath", "bgAudioName"})
         if (doc["video"].contains(k)) out["video"][k] = doc["video"][k];
     if (doc.contains("card") && doc["card"].is_object()) {  // the project's own quote screenshot stays (photo / text cards)
       if (!out.contains("card") || !out["card"].is_object()) out["card"] = defaultCardSettings();
       for (auto k : {"quoteAssetId", "quoteAspect", "quoteScale"}) if (doc["card"].contains(k)) out["card"][k] = doc["card"][k];
     }
     if (doc.contains("meta")) out["meta"] = doc["meta"]; else out.erase("meta");
-    for (auto k : {"overlays", "compare"}) { if (doc.contains(k)) out[k] = doc[k]; else out.erase(k); }  // keep the project's tags / post caption
+    for (auto k : {"overlays", "compare", "privacyBoxes"}) { if (doc.contains(k)) out[k] = doc[k]; else out.erase(k); }  // keep the project's tags / post caption
   } else {
     out = doc;
     for (auto& b : out["blocks"]) {

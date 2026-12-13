@@ -85,6 +85,14 @@ class VideoExporter(
     private val highlightColor: Int = Color.rgb(255, 214, 10),
     private val ticker: Ticker? = null,
     private val lowerThirds: List<LowerThird> = emptyList(),
+    /** Wave 2 Phase C: blurred cover fill behind a contained clip, colour grade, privacy boxes, transitions, freeze frames. */
+    private val blurBg: Boolean = false,
+    private val blurRadius: Double = 0.5,
+    private val grade: GradeParams? = null,
+    private val boxes: List<PrivacyBoxParam> = emptyList(),
+    private val transition: String = "none",
+    private val transitionMs: Int = 400,
+    private val freezes: List<Freeze> = emptyList(),
 ) {
     private val w = outW and 1.inv()
     private val h = outH and 1.inv()
@@ -106,12 +114,16 @@ class VideoExporter(
     private var tickBmp: Bitmap? = null
     private var ltTex = 0
     private var ltKey = ""
+    private var post: PostFx? = null
+    private var calloutTex = 0
+    private var calloutText = ""
+    private val usePost: Boolean get() = (grade != null && !grade.identity) || boxes.isNotEmpty() || transition != "none" || freezes.isNotEmpty()
     private val frameLock = Object()
     private var frameAvailable = false
 
     class Cancelled : Exception("cancelled")
 
-    private val passthrough: Boolean get() = segments.size == 1 && speed == 1.0 && abs(clipVolume - 1.0) < 1e-6 && fadeInSec <= 0 && fadeOutSec <= 0 && bgAudio.isNullOrEmpty()
+    private val passthrough: Boolean get() = segments.size == 1 && freezes.isEmpty() && speed == 1.0 && abs(clipVolume - 1.0) < 1e-6 && fadeInSec <= 0 && fadeOutSec <= 0 && bgAudio.isNullOrEmpty()
 
     private fun rotationOf(path: String): Int = runCatching {
         val m = MediaMetadataRetriever(); m.setDataSource(path)
@@ -121,7 +133,11 @@ class VideoExporter(
 
     fun run(): Map<String, Any> {
         if (segments.isEmpty()) throw IllegalStateException("Choose a video first")
-        val totalOutUs = segments.sumOf { ((it.endUs - it.startUs) / speed).roundToLong() }.coerceAtLeast(1)
+        val baseOutUs = segments.sumOf { ((it.endUs - it.startUs) / speed).roundToLong() }
+        // freeze points in output microseconds of the un-frozen edit (edit-timeline ms / speed), inside the clip
+        val freezeList = freezes.filter { it.atMs * 1000.0 / speed < baseOutUs }.sortedBy { it.atMs }
+        val totalOutUs = (baseOutUs + freezeList.sumOf { it.durationMs * 1000 }).coerceAtLeast(1)
+        val tMs = transitionMs.toDouble().coerceIn(200.0, 800.0)
 
         // ---- audio first (encoded packets kept in memory: <= 3 min of AAC is a few MB)
         var audioFormat: MediaFormat? = null
@@ -133,7 +149,7 @@ class VideoExporter(
                 val at = (0 until ex.trackCount).firstOrNull { ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/mp4a") == true }
                 if (at != null) { ex.selectTrack(at); passEx = ex; audioFormat = ex.getTrackFormat(at) } else ex.release()
             } else {
-                val r = AudioMixer(segments, speed, clipVolume, fadeInSec, fadeOutSec, bgAudio, bgVolume, cancelled) { p -> progress(p * 0.15) }.run()
+                val r = AudioMixer(segments, speed, clipVolume, fadeInSec, fadeOutSec, bgAudio, bgVolume, cancelled, freezeList.map { (it.atMs * 1000.0 / speed).roundToLong() to it.durationMs * 1000 }) { p -> progress(p * 0.15) }.run()
                 if (r != null) { audioFormat = r.first; packets = r.second }
             }
         }
@@ -167,6 +183,8 @@ class VideoExporter(
         var frames = 0
         var lastOutUs = -1L
         var offsetUs = 0L
+        var freezeShiftUs = 0L
+        var nextFreeze = 0
 
         fun drain(endOfStream: Boolean) {
             while (true) {
@@ -189,8 +207,11 @@ class VideoExporter(
         }
 
         try {
-            for (seg in segments) {
+            for ((segIndex, seg) in segments.withIndex()) {
                 if (cancelled()) throw Cancelled()
+                val segOutMs = (seg.endUs - seg.startUs) / speed / 1000.0
+                val first = segIndex == 0; val last = segIndex == segments.size - 1
+                if (!first && transition == "crossfade") post?.swap()  // the previous clip's last frame stays in the other buffer
                 val rotation = rotationOf(seg.path)
                 val vEx = MediaExtractor().apply { setDataSource(seg.path) }
                 val vTrack = (0 until vEx.trackCount).firstOrNull { vEx.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true }
@@ -223,7 +244,8 @@ class VideoExporter(
                         if (ox >= 0) {
                             val eos = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
                             val pts = info.presentationTimeUs
-                            var outUs = offsetUs + ((pts - seg.startUs) / speed).roundToLong()
+                            val baseUs = offsetUs + ((pts - seg.startUs) / speed).roundToLong()
+                            var outUs = baseUs + freezeShiftUs
                             // fast speeds: keep at most ~60 fps
                             val keep = info.size > 0 && pts >= seg.startUs && pts <= seg.endUs && (lastOutUs < 0 || outUs - lastOutUs >= 15_000)
                             decoder.releaseOutputBuffer(ox, keep)
@@ -236,11 +258,31 @@ class VideoExporter(
                                 if (outUs <= lastOutUs) outUs = lastOutUs + 1
                                 st.updateTexImage()
                                 st.getTransformMatrix(st16)
-                                drawFrame(st16, srcW, srcH, rotation, outUs)
+                                val msInto = (pts - seg.startUs) / speed / 1000.0
+                                val dip = if (transition == "dipToBlack") Wave2c.dipFactor(msInto, segOutMs, tMs, first, last) else 1.0
+                                val prevMix = if (transition == "crossfade") Wave2c.crossfadePrev(msInto, tMs, first) else 0.0
+                                val tlUs = outUs - freezeShiftUs
+                                drawFrame(st16, srcW, srcH, rotation, outUs, tlUs, dip.toFloat(), prevMix.toFloat())
                                 EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, outUs * 1000)
                                 EGL14.eglSwapBuffers(eglDisplay, eglSurface)
                                 lastOutUs = outUs
                                 frames++
+                                // freeze-frame moments: hold this decoded frame (clip audio paused, music keeps playing)
+                                while (nextFreeze < freezeList.size && freezeList[nextFreeze].atMs * 1000.0 / speed <= baseUs) {
+                                    val fz = freezeList[nextFreeze++]
+                                    val holdFrames = (fz.durationMs * 30 / 1000).toInt()
+                                    val startUs = lastOutUs
+                                    for (k in 1..holdFrames) {
+                                        if (cancelled()) throw Cancelled()
+                                        val hUs = startUs + k * 1_000_000L / 30
+                                        drawHeld(hUs, tlUs, dip.toFloat(), prevMix.toFloat(), fz.callout)
+                                        EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, hUs * 1000)
+                                        EGL14.eglSwapBuffers(eglDisplay, eglSurface)
+                                        lastOutUs = hUs; frames++
+                                        drain(false)
+                                    }
+                                    freezeShiftUs += fz.durationMs * 1000
+                                }
                                 progress(vBase + (1 - vBase) * (outUs.toDouble() / totalOutUs).coerceIn(0.0, 0.97))
                             }
                             if (eos) decodeDone = true
@@ -287,6 +329,7 @@ class VideoExporter(
             runCatching { if (muxStarted) muxer.stop() }; muxer.release()
             passEx?.release()
             decSurface.release(); st.release(); glThread.quitSafely()
+            post?.release()
             releaseEgl(); encSurface.release()
         }
         Log.i("ChameleonExport", "frames=" + frames + " out=" + w + "x" + h + " segments=" + segments.size + " speed=" + speed + " audio=" + (muxAudio >= 0) + " passthrough=" + passthrough)
@@ -351,6 +394,7 @@ class VideoExporter(
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        if (usePost) post = PostFx(w, h).also { it.setup() }
         val ls = layers
         if (animation != "none" && ls != null && ls.size == 3 && layerW > 0 && layerH > 0 && ls.all { File(it).exists() }) {
             for (i in 0 until 3) {
@@ -408,7 +452,10 @@ class VideoExporter(
         bmp.recycle()
     }
 
-    private fun drawFrame(st: FloatArray, srcW: Int, srcH: Int, rotation: Int, outUs: Long) {
+    /** One output frame: clip (+ blur fill) -> optional PostFx pass (privacy, transitions, grade) -> overlays. [tlUs] excludes freezes. */
+    private fun drawFrame(st: FloatArray, srcW: Int, srcH: Int, rotation: Int, outUs: Long, tlUs: Long = outUs, dip: Float = 1f, prevMix: Float = 0f) {
+        val p = post
+        if (p != null) p.bindTarget()
         GLES20.glViewport(0, 0, w, h)
         GLES20.glClearColor(0f, 0f, 0f, 1f); GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
         val rotated = rotation == 90 || rotation == 270
@@ -427,7 +474,7 @@ class VideoExporter(
         GLES20.glUniform1i(GLES20.glGetUniformLocation(program, "uTex"), 0)
         GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(program, "uSt"), 1, false, st, 0)
         GLES20.glDisable(GLES20.GL_BLEND)
-        if (!fitCover) {
+        if (!fitCover && blurBg) {
             val cs = max(w / dispW, h / dispH); val cw = dispW * cs; val ch = dispH * cs
             val cl = (w - cw) / 2 / w * 2 - 1; val cr = ((w - cw) / 2 + cw) / w * 2 - 1
             val ct = 1 - (h - ch) / 2 / h * 2; val cb = 1 - ((h - ch) / 2 + ch) / h * 2
@@ -435,7 +482,7 @@ class VideoExporter(
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0); GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTex)
             GLES20.glUniform1i(GLES20.glGetUniformLocation(blurProgram, "uTex"), 0)
             GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(blurProgram, "uSt"), 1, false, st, 0)
-            val rad = 0.04f * min(w, h) / cs
+            val rad = (0.015f + 0.06f * blurRadius.toFloat().coerceIn(0f, 1f)) * min(w, h) / cs
             GLES20.glUniform2f(GLES20.glGetUniformLocation(blurProgram, "uR"), rad / srcW, rad / srcH)
             drawQuad(blurProgram, fb(cl, cb, cr, cb, cl, ct, cr, ct), uv)
             GLES20.glUseProgram(program)
@@ -443,15 +490,36 @@ class VideoExporter(
             GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(program, "uSt"), 1, false, st, 0)
         }
         drawQuad(program, pos, uv)
+        if (p != null) { p.unbind(); p.compose(grade, boxes, dip, prevMix, false) }
+        drawOverlays(outUs, tlUs)
+    }
+
+    /** A held freeze frame: re-composes the last decoded frame from the PostFx buffer, overlays frozen at [tlUs], plus the callout. */
+    private fun drawHeld(outUs: Long, tlUs: Long, dip: Float, prevMix: Float, callout: String) {
+        val p = post ?: return
+        GLES20.glViewport(0, 0, w, h)
+        p.compose(grade, boxes, dip, prevMix, false)
+        drawOverlays(outUs, tlUs)
+        if (callout.isNotBlank()) {
+            if (calloutTex == 0 || callout != calloutText) {
+                val bmp = Wave2c.renderCallout(callout, w, h)
+                if (calloutTex == 0) calloutTex = newTex2d() else GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, calloutTex)
+                GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0); bmp.recycle(); calloutText = callout
+            }
+            drawLayer(calloutTex, 1f)
+        }
+    }
+
+    private fun drawOverlays(outUs: Long, tlUs: Long) {
         if (layerTex[1] != 0) {
-            val (alpha, dy) = cardAnim(animation, outUs / 1_000_000.0)
+            val (alpha, dy) = cardAnim(animation, tlUs / 1_000_000.0)
             drawLayer(layerTex[0], 1f)
             drawLayer(layerTex[1], alpha.toFloat(), dy.toFloat())
             drawLayer(layerTex[2], 1f)
         } else drawLayer(overlayTex, 1f)
-        updateSubtitle(outUs)
+        updateSubtitle(tlUs)
         if (subVisible) drawLayer(subTex, 1f)
-        drawLowerThirds(outUs)
+        drawLowerThirds(tlUs)
         drawTicker(outUs)
     }
 
@@ -549,13 +617,18 @@ class AudioMixer(
     private val bgPath: String?,
     private val bgVolume: Double,
     private val cancelled: () -> Boolean,
+    /** Freeze points (output µs of the un-frozen edit, hold µs): the clip pauses (silence) while the music continues. */
+    private val freezes: List<Pair<Long, Long>> = emptyList(),
     private val progress: (Double) -> Unit,
 ) {
     class Packet(val data: ByteArray, val ptsUs: Long, val flags: Int)
 
     fun run(): Pair<MediaFormat, List<Packet>>? {
-        val totalFrames = segments.sumOf { ((it.endUs - it.startUs) / speed / 1e6 * RATE).roundToLong() }
-        if (totalFrames <= 0) return null
+        val clipFrames = segments.sumOf { ((it.endUs - it.startUs) / speed / 1e6 * RATE).roundToLong() }
+        if (clipFrames <= 0) return null
+        val freezePts = freezes.filter { it.first * RATE / 1_000_000 < clipFrames }.sortedBy { it.first }
+            .map { (it.first * RATE / 1_000_000) to (it.second * RATE / 1_000_000) }
+        val totalFrames = clipFrames + freezePts.sumOf { it.second }
         val fmt = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, RATE, 2).apply {
             setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
             setInteger(MediaFormat.KEY_BIT_RATE, 160_000)
@@ -608,6 +681,31 @@ class AudioMixer(
             }
         }
 
+        var clipWritten = 0L
+        var nextFreeze = 0
+        fun mixChunk(n: Int, clipLive: Boolean) {
+            val bgot = bg?.read(bgBuf, n) ?: 0
+            for (i in bgot * 2 until n * 2) bgBuf[i] = 0f
+            for (f in 0 until n) {
+                val t = (written + f).toDouble() / RATE
+                val fade = fadeGain(t, totalSec, fadeIn, fadeOut)
+                for (ch in 0 until 2) {
+                    val c = if (clipLive) clipBuf[f * 2 + ch] * clipVolume else 0.0
+                    val v = softLimit((c + bgBuf[f * 2 + ch] * bgVolume) * fade)
+                    val s = (v * 32767).toInt().coerceIn(-32768, 32767)
+                    pcm[f * 4 + ch * 2] = (s and 0xff).toByte(); pcm[f * 4 + ch * 2 + 1] = (s shr 8 and 0xff).toByte()
+                }
+            }
+            feed(pcm, n * 4, written * 1_000_000L / RATE, false)
+            written += n
+            progress((written.toDouble() / totalFrames).coerceIn(0.0, 1.0))
+        }
+        fun freezeHolds() {
+            while (nextFreeze < freezePts.size && freezePts[nextFreeze].first <= clipWritten) {
+                var left = freezePts[nextFreeze++].second
+                while (left > 0) { if (cancelled()) throw VideoExporter.Cancelled(); val n = min(chunk.toLong(), left).toInt(); mixChunk(n, false); left -= n }
+            }
+        }
         try {
             for (seg in segments) {
                 val segFrames = ((seg.endUs - seg.startUs) / speed / 1e6 * RATE).roundToLong()
@@ -616,23 +714,13 @@ class AudioMixer(
                 try {
                     while (done < segFrames) {
                         if (cancelled()) throw VideoExporter.Cancelled()
-                        val n = min(chunk.toLong(), segFrames - done).toInt()
+                        freezeHolds()
+                        var n = min(chunk.toLong(), segFrames - done).toInt()
+                        if (nextFreeze < freezePts.size) n = min(n.toLong(), max(1L, freezePts[nextFreeze].first - clipWritten)).toInt()
                         val got = src?.read(clipBuf, n) ?: 0
                         for (i in got * 2 until n * 2) clipBuf[i] = 0f
-                        val bgot = bg?.read(bgBuf, n) ?: 0
-                        for (i in bgot * 2 until n * 2) bgBuf[i] = 0f
-                        for (f in 0 until n) {
-                            val t = (written + f).toDouble() / RATE
-                            val fade = fadeGain(t, totalSec, fadeIn, fadeOut)
-                            for (ch in 0 until 2) {
-                                val v = softLimit((clipBuf[f * 2 + ch] * clipVolume + bgBuf[f * 2 + ch] * bgVolume) * fade)
-                                val s = (v * 32767).toInt().coerceIn(-32768, 32767)
-                                pcm[f * 4 + ch * 2] = (s and 0xff).toByte(); pcm[f * 4 + ch * 2 + 1] = (s shr 8 and 0xff).toByte()
-                            }
-                        }
-                        feed(pcm, n * 4, written * 1_000_000L / RATE, false)
-                        written += n; done += n
-                        progress((written.toDouble() / totalFrames).coerceIn(0.0, 1.0))
+                        mixChunk(n, true)
+                        done += n; clipWritten += n
                     }
                 } finally { src?.release() }
             }
