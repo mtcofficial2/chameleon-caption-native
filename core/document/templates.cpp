@@ -48,6 +48,61 @@ static const Json* blockByRole(const Json& doc, const std::string& role) {
   return nullptr;
 }
 
+
+// v2.1.9 universal templates: the card look carried between a photo graphic and a video post (either direction).
+// The project's own media (photo / clip, trim, segments, audio), headline and content are never touched.
+static bool isStyleName(const Json& j) {
+  if (!j.is_string()) return false;
+  const std::string s = j.get<std::string>();
+  return s == "newsroom" || s == "minimal" || isCardStyle(s);
+}
+
+static void ensureCard(Json& out) { if (!out.contains("card") || !out["card"].is_object()) out["card"] = defaultCardSettings(); }
+
+static void transferMediaLook(Json& out, const Json& src) {
+  const bool outVideo = out.at("kind") == "video", srcVideo = src.at("kind") == "video";
+  // card geometry: width, corner radius, shadow, text scales and a dragged position
+  for (auto k : {"widthPercent", "topPercent", "radius", "shadow", "captionScale", "publisherScale", "headlineScale", "footerScale"})
+    if (src["overlay"].contains(k)) out["overlay"][k] = src["overlay"][k];
+  double cx = 0, cy = 0; bool hasPos = false;
+  if (srcVideo && src.contains("video") && src["video"].is_object() && src["video"].contains("captionX") && src["video"].contains("captionY")) {
+    cx = src["video"]["captionX"].get<double>(); cy = src["video"]["captionY"].get<double>(); hasPos = true;
+  } else if (!srcVideo && src["overlay"].contains("centerX") && src["overlay"].contains("centerY")) {
+    cx = src["overlay"]["centerX"].get<double>(); cy = src["overlay"]["centerY"].get<double>(); hasPos = true;
+  }
+  if (hasPos) {
+    if (outVideo) { out["video"]["captionX"] = cx; out["video"]["captionY"] = cy; }
+    else { out["overlay"]["centerX"] = cx; out["overlay"]["centerY"] = cy; }
+  }
+  // canvas size / aspect (both are fixed canvases) and the background framing (never the picture itself)
+  if (src["canvas"].value("mode", std::string()) == "fixed" && out["canvas"].value("mode", std::string()) == "fixed") {
+    for (auto k : {"width", "height", "aspectRatio"}) if (src["canvas"].contains(k)) out["canvas"][k] = src["canvas"][k];
+  }
+  const Json& sb = src["canvas"]["background"];
+  Json& ob = out["canvas"]["background"];
+  for (auto k : {"fit", "focus", "fallback"}) if (sb.contains(k)) ob[k] = sb[k];
+  if (ob["type"] == "image" && sb.contains("scrim")) ob["scrim"] = sb["scrim"];
+  if (src.contains("grade") && src["grade"].is_object()) out["grade"] = src["grade"];
+  // card style (frame), badge / brand / watermark, pill and highlight
+  ensureCard(out);
+  Json style;
+  if (srcVideo) { if (src.contains("video") && src["video"].is_object() && src["video"].contains("frame")) style = src["video"]["frame"]; }
+  else if (src.contains("card") && src["card"].is_object() && src["card"].contains("style")) style = src["card"]["style"];
+  if (isStyleName(style)) { if (outVideo) out["video"]["frame"] = style; else out["card"]["style"] = style; }
+  if (src.contains("card") && src["card"].is_object())
+    for (auto k : {"tagPillEnabled", "tagPillText", "tagPillColor", "highlightColor", "highlightStyle", "watermarkEnabled", "watermarkText", "watermarkCorner", "watermarkOpacity"})
+      if (src["card"].contains(k)) out["card"][k] = src["card"][k];
+  if (srcVideo && src.contains("video") && src["video"].is_object()) {
+    const Json& v = src["video"];
+    if (v.value("showBrand", false) && v.contains("brandName") && v["brandName"].is_string() && !v["brandName"].get<std::string>().empty()) {
+      out["card"]["watermarkEnabled"] = true; out["card"]["watermarkText"] = v["brandName"];
+    }
+  } else if (outVideo && src.contains("card") && src["card"].is_object() && src["card"].value("watermarkEnabled", false) &&
+             src["card"].contains("watermarkText") && src["card"]["watermarkText"].is_string() && !src["card"]["watermarkText"].get<std::string>().empty()) {
+    out["video"]["showBrand"] = true; out["video"]["brandName"] = src["card"]["watermarkText"];
+  }
+}
+
 // Same format: take the whole look but keep identity, headline, photo, clip and trim.
 // Other format: transfer text styling (texts except headline, colors, fills, fonts) by role.
 Json applyTemplate(const Json& doc, const Json& tmpl) {
@@ -89,7 +144,32 @@ Json applyTemplate(const Json& doc, const Json& tmpl) {
       b["font"]["trackingEm"] = (*s)["font"]["trackingEm"]; b["font"]["leading"] = (*s)["font"]["leading"];
     }
     out["overlay"]["radius"] = src["overlay"]["radius"];
+    if (src.at("kind") != "caption-card" && doc.at("kind") != "caption-card") transferMediaLook(out, src);
     if (tmpl.contains("id")) out["templateId"] = tmpl["id"];
+  }
+  out["updatedAt"] = nowIso();
+  return out;
+}
+
+// v2.1.9: switch a project's media type in place (photo <-> video <-> text card). The design (card look, frame, brand, text,
+// styling, credit, tags, stickers, quote) moves over; the old media does not - the caller then attaches the new photo / clip.
+Json convertKind(const Json& doc, const std::string& target) {
+  Kind k;
+  if (target == "video") k = Kind::Video; else if (target == "photo-graphic") k = Kind::PhotoGraphic; else if (target == "caption-card") k = Kind::CaptionCard;
+  else throw Error(1, "Unknown design type: " + target);
+  if (doc.at("kind") == target) return doc;
+  Json out = applyTemplate(createDocument(k, localDate()), doc);
+  for (auto kk : {"id", "name", "createdAt"}) out[kk] = doc[kk];
+  out["templateId"] = doc.contains("templateId") ? doc["templateId"] : out["templateId"];
+  out["showFooter"] = doc.value("showFooter", true);
+  for (auto& b : out["blocks"]) if (b["role"] == "headline") if (auto h = blockByRole(doc, "headline")) b["text"] = (*h)["text"];
+  for (auto kk : {"meta", "overlays", "privacyBoxes", "credit"}) if (doc.contains(kk)) out[kk] = doc[kk];
+  // the quote screenshot lives in video.* on a video post and in card.* on a photo / text card
+  Json q = Json::object();
+  if (doc.at("kind") == "video" && doc.contains("video")) q = doc["video"]; else if (doc.contains("card") && doc["card"].is_object()) q = doc["card"];
+  if (q.is_object() && q.contains("quoteAssetId") && !q["quoteAssetId"].is_null()) {
+    Json& dst = k == Kind::Video ? out["video"] : (out["card"] = out.contains("card") && out["card"].is_object() ? out["card"] : defaultCardSettings());
+    for (auto kk : {"quoteAssetId", "quoteAspect", "quoteScale"}) if (q.contains(kk)) dst[kk] = q[kk];
   }
   out["updatedAt"] = nowIso();
   return out;

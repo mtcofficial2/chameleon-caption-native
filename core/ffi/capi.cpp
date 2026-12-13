@@ -110,7 +110,13 @@ int32_t cc_document_can_redo(const cc_document* d) { std::lock_guard<std::mutex>
 cc_status cc_document_undo(cc_document* d) { return run([&] { std::lock_guard<std::mutex> l(d->m); if (!d->ed.undo()) throw Error(6, "nothing to undo"); }); }
 cc_status cc_document_redo(cc_document* d) { return run([&] { std::lock_guard<std::mutex> l(d->m); if (!d->ed.redo()) throw Error(6, "nothing to redo"); }); }
 cc_status cc_document_apply_template(cc_document* d, const char* t) {
-  return run([&] { std::lock_guard<std::mutex> l(d->m); d->ed.replace(applyTemplate(d->ed.json(), parse(t)), true); });
+  // v2.1.9: {"convertKind": "video" | "photo-graphic" | "caption-card"} switches the project's media type in place, keeping its design
+  return run([&] {
+    std::lock_guard<std::mutex> l(d->m);
+    Json tj = parse(t);
+    if (tj.is_object() && tj.contains("convertKind") && tj["convertKind"].is_string()) d->ed.replace(convertKind(d->ed.json(), tj["convertKind"].get<std::string>()), true);
+    else d->ed.replace(applyTemplate(d->ed.json(), tj), true);
+  });
 }
 char* cc_document_make_template(const cc_document* d, const char* name) {
   return guard([&]() -> char* { std::lock_guard<std::mutex> l(d->m); return dup(makeTemplate(d->ed.json(), name ? name : "Template").dump()); }, nullptr);

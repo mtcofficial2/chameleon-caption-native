@@ -579,20 +579,22 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
           tooltip: 'More',
           icon: const Icon(Icons.more_horiz_rounded, size: 22),
           onSelected: (v) => _menu(ss, v),
-          itemBuilder: (_) => const [
-            PopupMenuItem(value: 'templates', child: Text('Templates')),
-            PopupMenuItem(value: 'post-caption', child: Text('Post caption & hashtags')),
-            PopupMenuItem(value: 'tags', child: Text('Manage tags / folder')),
-            PopupMenuItem(value: 'cover', child: Text('Cover frame (video thumbnail)')),
-            PopupMenuItem(value: 'save-template', child: Text('Save as template')),
-            PopupMenuItem(value: 'rename', child: Text('Rename')),
-            PopupMenuItem(value: 'open', child: Text('Open design (.chameleon.json)')),
-            PopupMenuItem(value: 'download', child: Text('Download design (.chameleon.json)')),
-            PopupMenuDivider(),
-            PopupMenuItem(value: 'safe-off', child: Text('Safe zones: Off')),
-            PopupMenuItem(value: 'safe-tiktok', child: Text('Safe zones: TikTok')),
-            PopupMenuItem(value: 'safe-reels', child: Text('Safe zones: Reels')),
-            PopupMenuItem(value: 'safe-shorts', child: Text('Safe zones: Shorts')),
+          itemBuilder: (_) => [
+            const PopupMenuItem(value: 'templates', child: Text('Templates')),
+            if (ss.document['kind'] != 'video') const PopupMenuItem(key: ValueKey('menu-switch-video'), value: 'switch-video', child: Text('Switch to video (keep design)')),
+            if (ss.document['kind'] != 'photo-graphic') const PopupMenuItem(key: ValueKey('menu-switch-photo'), value: 'switch-photo', child: Text('Switch to photo (keep design)')),
+            const PopupMenuItem(value: 'post-caption', child: Text('Post caption & hashtags')),
+            const PopupMenuItem(value: 'tags', child: Text('Manage tags / folder')),
+            const PopupMenuItem(value: 'cover', child: Text('Cover frame (video thumbnail)')),
+            const PopupMenuItem(value: 'save-template', child: Text('Save as template')),
+            const PopupMenuItem(value: 'rename', child: Text('Rename')),
+            const PopupMenuItem(value: 'open', child: Text('Open design (.chameleon.json)')),
+            const PopupMenuItem(value: 'download', child: Text('Download design (.chameleon.json)')),
+            const PopupMenuDivider(),
+            const PopupMenuItem(value: 'safe-off', child: Text('Safe zones: Off')),
+            const PopupMenuItem(value: 'safe-tiktok', child: Text('Safe zones: TikTok')),
+            const PopupMenuItem(value: 'safe-reels', child: Text('Safe zones: Reels')),
+            const PopupMenuItem(value: 'safe-shorts', child: Text('Safe zones: Shorts')),
           ],
         ),
         Padding(
@@ -615,6 +617,10 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
       return;
     }
     switch (v) {
+      case 'switch-video':
+        await _switchMedia(ss, DesignKind.video);
+      case 'switch-photo':
+        await _switchMedia(ss, DesignKind.photoGraphic);
       case 'templates':
         await showTemplatesSheet(context, widget.state, ss, () { _syncHead(ss); _changed(); });
       case 'post-caption':
@@ -850,9 +856,15 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
                   ),
                 ),
               if (kind == DesignKind.photoGraphic && bg['assetId'] == null)
-                Center(child: FilledButton.tonalIcon(onPressed: _pickMedia, icon: const Icon(Icons.add_photo_alternate_outlined), label: const Text('Choose photo'))),
+                Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  FilledButton.tonalIcon(onPressed: _pickMedia, icon: const Icon(Icons.add_photo_alternate_outlined), label: const Text('Choose photo')),
+                  TextButton.icon(key: const ValueKey('use-video-instead'), onPressed: () => _switchMedia(ss, DesignKind.video), icon: const Icon(Icons.video_library_outlined, size: 18), label: const Text('Use a video instead')),
+                ])),
               if (isVideo && v == null && !_clipMissing(ss))
-                Center(child: FilledButton.tonalIcon(onPressed: _pickMedia, icon: const Icon(Icons.video_library_outlined), label: const Text('Choose video'))),
+                Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  FilledButton.tonalIcon(onPressed: _pickMedia, icon: const Icon(Icons.video_library_outlined), label: const Text('Choose video')),
+                  TextButton.icon(key: const ValueKey('use-photo-instead'), onPressed: () => _switchMedia(ss, DesignKind.photoGraphic), icon: const Icon(Icons.add_photo_alternate_outlined, size: 18), label: const Text('Use a photo instead')),
+                ])),
               if (isVideo && _clipMissing(ss))
                 Positioned(
                   top: 10,
@@ -1344,6 +1356,28 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     } else {
       await _pickMedia(preset: m);
     }
+  }
+
+  /// v2.1.9: photo <-> video inside the editor without losing the template's design. The new photo / clip is chosen first
+  /// (cancel changes nothing), then the project switches type in place (one undo step) and the pick is attached.
+  Future<void> _switchMedia(EditorSession ss, DesignKind target) async {
+    Map<String, dynamic>? r;
+    try {
+      r = target == DesignKind.video ? await MediaService.pickVideo() : await MediaService.pickImage();
+    } on Object catch (e) {
+      _flash('Could not open media: $e');
+      return;
+    }
+    if (r == null || !mounted || !identical(s, ss)) return;
+    if (!widget.state.convertSessionKind(target)) return;
+    _bound = null;
+    setState(() {});
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted) return;
+    await _pickMedia(preset: r);
+    final cur = s;
+    if (cur != null) _syncHead(cur);
+    _changed();
   }
 
   Future<bool> _pickMedia({Map<String, dynamic>? preset}) async {

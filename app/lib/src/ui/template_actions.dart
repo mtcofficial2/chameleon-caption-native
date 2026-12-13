@@ -4,9 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../app_state.dart';
-import '../engine/engine.dart';
 import '../media.dart';
-import '../wave2c.dart';
+import '../universal_templates.dart';
 
 /// Rename / Duplicate / Delete for a saved template (web: +page.svelte and Inspector.svelte template rows).
 Future<void> showTemplateActions(BuildContext context, AppState state, Map<String, dynamic> tpl, {VoidCallback? onChanged}) async {
@@ -16,11 +15,9 @@ Future<void> showTemplateActions(BuildContext context, AppState state, Map<Strin
     builder: (c) => SafeArea(
       child: Column(mainAxisSize: MainAxisSize.min, children: [
         ListTile(title: Text('${tpl['name']}', style: const TextStyle(fontWeight: FontWeight.w700))),
-        ListTile(leading: const Icon(Icons.play_arrow_rounded), title: const Text('Use'), onTap: () => Navigator.pop(c, 'use')),
-        if (tpl['kind'] != 'video') ...[
-          ListTile(key: const ValueKey('tpl-use-video'), leading: const Icon(Icons.movie_creation_outlined), title: Text('Use as Video (${templateMotion(tpl).summary})'), onTap: () => Navigator.pop(c, 'use-video')),
-          ListTile(key: const ValueKey('tpl-convert-video'), leading: const Icon(Icons.video_library_outlined), title: const Text('Convert to Video Template'), onTap: () => Navigator.pop(c, 'convert-video')),
-        ],
+        ListTile(key: const ValueKey('tpl-use-photo'), leading: const Icon(Icons.photo_outlined), title: const Text('Use with Photo'), onTap: () => Navigator.pop(c, 'use-photo')),
+        ListTile(key: const ValueKey('tpl-use-video'), leading: const Icon(Icons.movie_creation_outlined), title: const Text('Use with Video'), onTap: () => Navigator.pop(c, 'use-video')),
+        ListTile(key: const ValueKey('tpl-use-blank'), leading: const Icon(Icons.crop_portrait_rounded), title: const Text('Start blank (card only)'), onTap: () => Navigator.pop(c, 'use-blank')),
         ListTile(leading: const Icon(Icons.copy_all_outlined), title: const Text('Duplicate'), onTap: () => Navigator.pop(c, 'duplicate')),
         ListTile(leading: const Icon(Icons.edit_outlined), title: const Text('Rename'), onTap: () => Navigator.pop(c, 'rename')),
         ListTile(leading: const Icon(Icons.ios_share_rounded), title: const Text('Export .chameleon.json'), onTap: () => Navigator.pop(c, 'export')),
@@ -31,14 +28,12 @@ Future<void> showTemplateActions(BuildContext context, AppState state, Map<Strin
   if (action == null || !context.mounted) return;
   final id = '${tpl['id']}';
   switch (action) {
-    case 'use':
-      state.startFromTemplate(jsonEncode(tpl), DesignKind.fromId('${tpl['kind']}'));
+    case 'use-photo':
+      state.startFromTemplateAs(tpl, TemplateStart.photo);
     case 'use-video':
-      // the photo template opens as a photo project that carries the reel motion: Export & Share opens on Video (MP4)
-      state.startFromTemplate(jsonEncode(templateAsVideo(tpl)), DesignKind.fromId('${tpl['kind']}'));
-    case 'convert-video':
-      final nid = state.convertTemplateToVideo(id);
-      if (nid != null && context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Saved as a video template (8 s Zoom In & Out by default)')));
+      state.startFromTemplateAs(tpl, TemplateStart.video);
+    case 'use-blank':
+      state.startFromTemplateAs(tpl, TemplateStart.blank);
     case 'export':
       final messenger = ScaffoldMessenger.of(context);
       try {
@@ -82,4 +77,40 @@ Future<void> showTemplateActions(BuildContext context, AppState state, Map<Strin
       }
   }
   onChanged?.call();
+}
+
+/// Tapping any template (built-in or saved) offers the same three ways to start - every template is Photo & Video.
+Future<void> showTemplateStartSheet(BuildContext context, AppState state, Map<String, dynamic> tpl) async {
+  final mode = await showModalBottomSheet<TemplateStart>(
+    context: context,
+    showDragHandle: true,
+    builder: (c) => SafeArea(
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        ListTile(title: Text('${tpl['name']}', style: const TextStyle(fontWeight: FontWeight.w700)), subtitle: const Text(universalBadge, key: ValueKey('start-sheet-universal'))),
+        ListTile(
+          key: const ValueKey('tpl-start-photo'),
+          leading: const Icon(Icons.photo_outlined),
+          title: const Text('Use with Photo'),
+          subtitle: const Text('Pick a photo · export as an 8 s Zoom In & Out video or a lossless PNG'),
+          onTap: () => Navigator.pop(c, TemplateStart.photo),
+        ),
+        ListTile(
+          key: const ValueKey('tpl-start-video'),
+          leading: const Icon(Icons.movie_creation_outlined),
+          title: const Text('Use with Video'),
+          subtitle: const Text('Pick a video clip · the template\'s full design on your video'),
+          onTap: () => Navigator.pop(c, TemplateStart.video),
+        ),
+        ListTile(
+          key: const ValueKey('tpl-start-blank'),
+          leading: const Icon(Icons.crop_portrait_rounded),
+          title: const Text('Start blank (card only)'),
+          subtitle: const Text('Edit the text first, add a photo or a video later in the editor'),
+          onTap: () => Navigator.pop(c, TemplateStart.blank),
+        ),
+      ]),
+    ),
+  );
+  if (mode == null || !context.mounted) return;
+  state.startFromTemplateAs(tpl, mode);
 }

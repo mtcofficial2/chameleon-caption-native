@@ -48,7 +48,7 @@ void main() {
     expect(state.tab, AppTab.designs);
     expect(find.text('Newsroom (Classic)'), findsOneWidget);
     expect(find.text('ORIGINAL'), findsOneWidget);
-    for (final f in ['All', 'Newsroom', 'Minimal', 'Video', 'Saved']) {
+    for (final f in ['All', 'Built-in', 'Mine', 'Newsroom', 'Minimal']) {
       expect(find.byKey(ValueKey('filter-$f')), findsOneWidget);
     }
   });

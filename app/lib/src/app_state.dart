@@ -11,6 +11,7 @@ import 'phase2.dart';
 import 'wave2.dart';
 import 'wave2c.dart';
 import 'sync/account_service.dart';
+import 'universal_templates.dart';
 import 'ui/quote_edit.dart';
 
 enum AppTab { home, studio, designs, account }
@@ -151,6 +152,32 @@ class AppState extends ChangeNotifier {
     pendingPick = kind != DesignKind.captionCard;
     saveCurrent();
     notifyListeners();
+  }
+
+  /// v2.1.9 universal templates: starts a project from ANY template (built-in or saved) as a photo, a video or a blank card.
+  /// Photo / Video open the gallery picker (the template's full design is applied first, the media is the project's own);
+  /// blank keeps the template's own format and does not ask for media (add a photo or a video later inside the editor).
+  void startFromTemplateAs(Map<String, dynamic> template, TemplateStart mode) {
+    final own = DesignKind.fromId('${template['kind']}');
+    final kind = mode == TemplateStart.blank ? own : DesignKind.fromId(mode.kindId);
+    startDesign(kind);
+    session!.applyTemplate(jsonEncode(template));
+    pendingPick = mode != TemplateStart.blank && kind != DesignKind.captionCard;
+    saveCurrent();
+    notifyListeners();
+  }
+
+  /// Switches the open project's media type in place (photo <-> video <-> text card): the design, headline, credit, tags and
+  /// stickers move over; the old photo / clip stays out of the project. One undo step. Returns false when nothing changed.
+  bool convertSessionKind(DesignKind target) {
+    final s = session;
+    if (s == null || s.document['kind'] == target.id) return false;
+    final ok = s.applyTemplate(jsonEncode({'convertKind': target.id}));
+    if (!ok) return false;
+    pendingPick = false;
+    saveCurrent();
+    notifyListeners();
+    return true;
   }
 
   void openDesign(String id) {

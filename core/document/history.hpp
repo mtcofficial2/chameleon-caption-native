@@ -41,4 +41,5 @@ class EditableDocument {
 Json makeTemplate(const Json& doc, const std::string& name);
 Json applyTemplate(const Json& doc, const Json& tmpl);
 Json projectFromTemplate(const Json& tmpl);
+Json convertKind(const Json& doc, const std::string& target);  // v2.1.9: photo <-> video <-> text card, design kept
 }  // namespace cc

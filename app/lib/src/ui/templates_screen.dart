@@ -6,7 +6,7 @@ import 'package:flutter/material.dart';
 import '../app_state.dart';
 import '../engine/engine.dart';
 import '../media.dart';
-import '../wave2c.dart';
+import '../universal_templates.dart';
 import 'pro_widgets.dart';
 import 'template_actions.dart';
 import 'theme.dart';
@@ -20,30 +20,20 @@ class TemplatesScreen extends StatefulWidget {
   State<TemplatesScreen> createState() => _TemplatesScreenState();
 }
 
-const templateFilters = ['All', 'Newsroom', 'Minimal', 'Video', 'Saved'];
+const templateFilters = ['All', 'Built-in', 'Mine', 'Newsroom', 'Minimal'];
 
-/// Built-in starters. The classic Newsroom card is the user's original caption card.
-const starters = <(String, String, DesignKind, String?)>[
-  ('Newsroom (Classic)', 'Your original caption card', DesignKind.captionCard, null),
-  ('Newsroom Video', 'Date badge, frame, logo, socials', DesignKind.video, 'newsroom'),
-  ('Minimal Video', 'Thin frame, pill date', DesignKind.video, 'minimal'),
-  ('Photo Graphic', 'Photo behind the card', DesignKind.photoGraphic, null),
-];
+/// Built-in starters (kept as a public name for the screen tests): the classic Newsroom card first.
+const starters = starterSpecs;
 
-String templateFrame(Map<String, dynamic> t) => '${(t['document']?['video'] as Map?)?['frame'] ?? (t['kind'] == 'video' ? 'newsroom' : '')}';
+String templateFrame(Map<String, dynamic> t) => templateLook(t);
 
 class _TemplatesScreenState extends State<TemplatesScreen> {
   static final Map<String, (String, ui.Image)> _thumbs = {};
   String _filter = 'All';
   AppState get state => widget.state;
 
-  bool _match(String kindId, String frame, {required bool saved, bool videoTemplate = false}) => switch (_filter) {
-        'Newsroom' => kindId == 'caption-card' || frame == 'newsroom',
-        'Minimal' => frame == 'minimal',
-        'Video' => kindId == 'video' || videoTemplate,
-        'Saved' => saved,
-        _ => true,
-      };
+  String _query = '';
+  List<Map<String, dynamic>>? _starterTpls;
 
   ui.Image? _thumb(Map<String, dynamic> t) {
     final id = '${t['id']}', stamp = '${t['updatedAt']}';
@@ -67,14 +57,7 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
     return hit?.$2;
   }
 
-  void _startStarter(DesignKind k, String? frame) {
-    state.startDesign(k);
-    if (frame != null && state.session != null) {
-      state.session!.set('/video/frame', frame);
-      state.saveCurrent();
-      state.refresh();
-    }
-  }
+  List<Map<String, dynamic>> get _starterTemplates => _starterTpls ??= starterTemplates(state.engine);
 
   Future<void> _import() async {
     try {
@@ -98,8 +81,12 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
   @override
   Widget build(BuildContext context) {
     final saved = state.engine.listTemplates();
-    final shownStarters = [for (final s in starters) if (_match(s.$3.id, s.$4 ?? (s.$3 == DesignKind.captionCard ? 'newsroom' : ''), saved: false)) s];
-    final shownSaved = [for (final t in saved) if (_match('${t['kind']}', templateFrame(t), saved: true, videoTemplate: isVideoTemplate(t))) t];
+    final tplByStarter = {for (final t in _starterTemplates) '${t['id']}': t};
+    final shownStarters = [
+      for (final s in starters)
+        if (templateMatches(tplByStarter[starterId(s.$1)] ?? {'id': starterId(s.$1), 'name': s.$1, 'kind': s.$3.id, 'document': {if (s.$4 != null) 'video': {'frame': s.$4}}}, _filter, query: _query)) s
+    ];
+    final shownSaved = [for (final t in saved) if (templateMatches(t, _filter, query: _query)) t];
     return CustomScrollView(slivers: [
       SliverPadding(
         padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
@@ -108,7 +95,16 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
             const Expanded(child: Text('Templates', style: Pro.title)),
             ProIconButton(key: const ValueKey('import-design'), icon: Icons.file_download_outlined, tooltip: 'Import .chameleon.json', onTap: _import),
           ]),
-          const SizedBox(height: 14),
+          const SizedBox(height: 4),
+          const Text('Every template works with photos and videos. Tap one to start with a photo, a video, or a blank card.', key: ValueKey('templates-universal-note'), style: Pro.caption),
+          const SizedBox(height: 12),
+          TextField(
+            key: const ValueKey('template-search'),
+            onChanged: (v) => setState(() => _query = v.trim()),
+            style: Pro.body,
+            decoration: const InputDecoration(isDense: true, prefixIcon: Icon(Icons.search_rounded, size: 18), hintText: 'Search templates', border: OutlineInputBorder(), contentPadding: EdgeInsets.symmetric(vertical: 8)),
+          ),
+          const SizedBox(height: 10),
           SizedBox(
             height: 34,
             child: ListView.separated(
@@ -133,7 +129,10 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
                 subtitle: sub,
                 badge: name == 'Newsroom (Classic)' ? 'ORIGINAL' : null,
                 preview: _StarterArt(kind: k, frame: frame),
-                onTap: () => _startStarter(k, frame),
+                onTap: () {
+                  final t = tplByStarter[starterId(name)];
+                  if (t != null) showTemplateStartSheet(context, state, t);
+                },
               ),
           ]),
         ),
@@ -155,9 +154,9 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
               _TemplateCard(
                 key: ValueKey('tpl-${t['id']}'),
                 name: '${t['name']}',
-                subtitle: '${_kindLabel('${t['kind']}')}${templateFrame(t).isEmpty ? '' : ' · ${templateFrame(t)}'}${t['kind'] != 'video' && isVideoTemplate(t) ? ' · Video' : ''}',
+                subtitle: templateFrame(t).isEmpty ? 'Saved look' : 'Saved look · ${templateFrame(t)}',
                 preview: _preview(t),
-                onTap: () => state.startFromTemplate(jsonEncode(t), DesignKind.fromId('${t['kind']}')),
+                onTap: () => showTemplateStartSheet(context, state, t),
                 onMore: () => showTemplateActions(context, state, t),
               ),
           ]),
@@ -170,7 +169,6 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
     return img != null ? RawImage(image: img, fit: BoxFit.contain) : _StarterArt(kind: DesignKind.fromId('${t['kind']}'), frame: templateFrame(t));
   }
 
-  static String _kindLabel(String k) => k == 'caption-card' ? 'Text card' : k == 'video' ? 'Video' : 'Photo';
 }
 
 class _TemplateCard extends StatelessWidget {
@@ -195,6 +193,7 @@ class _TemplateCard extends StatelessWidget {
                 child: Stack(fit: StackFit.expand, children: [
                   preview,
                   if (badge != null) Positioned(top: 0, left: 0, child: ProBadge(badge!)),
+                  const Positioned(bottom: 0, left: 0, child: _UniversalChip()),
                 ]),
               ),
             ),
@@ -213,6 +212,24 @@ class _TemplateCard extends StatelessWidget {
             ),
           ]),
         ),
+      );
+}
+
+/// Every template card carries this: it works with photos AND videos.
+class _UniversalChip extends StatelessWidget {
+  const _UniversalChip();
+  @override
+  Widget build(BuildContext context) => Container(
+        key: const ValueKey('universal-badge'),
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+        decoration: BoxDecoration(color: Pro.surface.withValues(alpha: 0.9), borderRadius: BorderRadius.circular(6), border: Border.all(color: Pro.line)),
+        child: const Row(mainAxisSize: MainAxisSize.min, children: [
+          Icon(Icons.photo_outlined, size: 10, color: Pro.text2),
+          SizedBox(width: 2),
+          Icon(Icons.videocam_outlined, size: 11, color: Pro.text2),
+          SizedBox(width: 3),
+          Text(universalBadge, style: TextStyle(fontFamily: Pro.font, fontSize: 9, fontWeight: FontWeight.w700, color: Pro.text2)),
+        ]),
       );
 }
 
