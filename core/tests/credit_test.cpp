@@ -121,84 +121,66 @@ TEST_F(Credit, TemplatesKeepThePreferenceButNotTheContent) {
   ASSERT_TRUE(validateDesign(plain).ok);
 }
 
-TEST_F(Credit, RendersInsideTheCardAcrossAllLayoutsWithoutOverlap) {
-  for (auto k : {Kind::PhotoGraphic, Kind::Video}) {
+// v2.2.5: "credit" still loads, but it is not a layout block and it does not change the picture.
+// The classic footer band stays, flush under the headline. Publisher and headline touch.
+TEST_F(Credit, IgnoredInLayoutAndExportButFooterStays) {
+  for (auto k : {Kind::PhotoGraphic, Kind::Video, Kind::CaptionCard}) {
     for (auto style : kCardStyles) {
-      Json base = styled(make(k), style);
+      if (k == Kind::CaptionCard && style != "newsroom") continue;
+      Json base = k == Kind::CaptionCard ? make(k) : styled(make(k), style);
       Json on = withCredit(base, "Source: Daily Monitor \xE2\x80\xA2 Jane Doe");
       Layout L0 = computeLayout(base, defaultShaper()), L = computeLayout(on, defaultShaper());
-      const BlockLayout* cr = find(L, "credit");
+      EXPECT_EQ(find(L, "credit"), nullptr) << style;
+      EXPECT_EQ(layoutToJson(L0).dump(), layoutToJson(L).dump()) << style;
       const BlockLayout* hd = find(L, "headline");
-      ASSERT_NE(cr, nullptr) << style;
+      const BlockLayout* mast = find(L, "masthead");
       ASSERT_NE(hd, nullptr);
-      ASSERT_FALSE(cr->lines.empty());
-      EXPECT_EQ(cr->lines[0].text.rfind("Source: Daily Monitor", 0), 0u) << style;
-      // directly under the headline, inside the card and the frame, never on top of the headline
-      EXPECT_GE(cr->y, hd->y + hd->h - 0.5f) << style;
-      EXPECT_LE(cr->y + cr->h, L.cardY + L.cardH + 0.5f) << style;
-      EXPECT_GE(L.cardY, -0.5f); EXPECT_LE(L.cardY + L.cardH, L.frameH + 0.5f) << style;
-      for (auto& ln : cr->lines) EXPECT_LE(ln.width, cr->w - 2 * cr->padX + 0.5f) << style;
-      // footer (when shown) stays below the credit
-      if (auto ft = find(L, "footer")) EXPECT_GE(ft->y, cr->y + cr->h - 0.5f) << style;
-      EXPECT_GT(L.cardH, L0.cardH - 1) << style;
-      // pixels: the credit row actually paints and changes the export; hidden credit is identical to no credit
+      if (mast) EXPECT_NEAR(hd->y, mast->y + mast->h, 0.5) << style;  // publisher bar flush on the headline box
+      if (auto ft = find(L, "footer")) EXPECT_NEAR(ft->y, hd->y + hd->h, 0.5) << style;  // classic footer stays, directly under the headline
       unsigned layers = k == Kind::Video ? kLayerOverlay : kLayerAll;
-      Bitmap a = render(base, layers), b = render(on, layers), hidden = render(withCredit(base, "Source: Daily Monitor", false), layers);
-      EXPECT_NE(hash(a), hash(b)) << style;
-      EXPECT_EQ(hash(a), hash(hidden)) << style;
-      EXPECT_EQ(hash(a), hash(render(withCredit(base, "   "), layers))) << style;
-      // some ink differs from the credit-less render inside the credit row
-      const float s = 0.25f;
-      int y0 = static_cast<int>(cr->y * s), y1 = static_cast<int>((cr->y + cr->lineHeight) * s) + 1, x0 = static_cast<int>((cr->x + cr->padX) * s), x1 = static_cast<int>((cr->x + cr->w - cr->padX) * s);
-      Bitmap ink; ink.resize(b.w, b.h);
-      Json noText = on; noText["credit"]["text"] = "";
-      Bitmap blank = render(noText, layers);
-      size_t diff = 0;
-      for (int y = std::max(0, y0); y < std::min(b.h, y1); ++y)
-        for (int x = std::max(0, x0); x < std::min(b.w, x1); ++x)
-          for (int c = 0; c < 4; ++c) if (b.px[(static_cast<size_t>(y) * b.w + x) * 4 + c] != blank.px[(static_cast<size_t>(y) * b.w + x) * 4 + c]) { ++diff; break; }
-      (void)ink;
-      EXPECT_GT(diff, 0u) << style;
+      EXPECT_EQ(hash(render(base, layers)), hash(render(on, layers))) << style;
+      EXPECT_EQ(hash(render(base, layers)), hash(render(withCredit(base, "Source: Daily Monitor", false), layers))) << style;
     }
   }
 }
 
-TEST_F(Credit, TextCardsGrowToFitTheCredit) {
-  Json base = make(Kind::CaptionCard);
-  Json on = withCredit(base, "Credit: monitor.co.ug");
-  Layout L0 = computeLayout(base, defaultShaper()), L = computeLayout(on, defaultShaper());
-  EXPECT_GT(L.frameH, L0.frameH);
-  const BlockLayout* cr = find(L, "credit");
-  ASSERT_NE(cr, nullptr);
-  EXPECT_LE(cr->y + cr->h, L.frameH);
-  Renderer r(2);
-  std::string path = tmpPath("credit_card.png");
-  ASSERT_TRUE(r.renderPng(on, "2026-12-13", path));
-}
-
-TEST_F(Credit, VeryLongCreditsAreEllipsizedToTwoLines) {
-  std::string longName = "Source: The Extraordinarily Long Named Independent Investigative Journalism Collective of East Africa \xE2\x80\xA2 Dr. Bartholomew Alexander Featherstonehaugh-Wainwright III";
-  for (auto style : kCardStyles) {
-    Json on = withCredit(styled(make(Kind::PhotoGraphic), style), longName);
-    Layout L = computeLayout(on, defaultShaper());
-    const BlockLayout* cr = find(L, "credit");
-    ASSERT_NE(cr, nullptr);
-    ASSERT_EQ(cr->lines.size(), 2u) << style;
-    const std::string& last = cr->lines[1].text;
-    EXPECT_GE(last.size(), 3u);
-    EXPECT_EQ(last.substr(last.size() - 3), "\xE2\x80\xA6") << style;
-    for (auto& ln : cr->lines) EXPECT_LE(ln.width, cr->w - 2 * cr->padX + 0.5f) << style;
-    EXPECT_LE(L.cardY + L.cardH, L.frameH + 0.5f);
+TEST_F(Credit, EmptyHeadlineBoxStaysAndJoinsThePublisherBar) {
+  for (auto k : {Kind::CaptionCard, Kind::PhotoGraphic, Kind::Video}) {
+    Json d = createDocument(k, "2026-12-13");
+    for (auto& b : d["blocks"]) if (b["role"] == "headline") b["text"] = "";
+    d = withCredit(validateDesign(d).doc, "Source: X (@jane)");
+    Layout L = computeLayout(d, defaultShaper());
+    const BlockLayout* hd = find(L, "headline");
+    const BlockLayout* mast = find(L, "masthead");
+    ASSERT_NE(hd, nullptr);
+    ASSERT_NE(mast, nullptr);
+    EXPECT_EQ(find(L, "credit"), nullptr);
+    EXPECT_GT(hd->h, 20.f);  // the empty white headline box is never hidden
+    EXPECT_FALSE(hd->lines.empty());
+    EXPECT_NEAR(hd->y, mast->y + mast->h, 0.5);
+    if (auto ft = find(L, "footer")) EXPECT_NEAR(ft->y, hd->y + hd->h, 0.5);
   }
 }
 
-TEST_F(Credit, QuoteScreenshotCardsKeepTheCreditBelowTheQuote) {
+TEST_F(Credit, NewsroomBandsArePixelFlush) {
   Json d = make(Kind::PhotoGraphic);
-  d["card"] = defaultCardSettings(); d["card"]["quoteAssetId"] = "q1"; d["card"]["quoteAspect"] = 1.6;
-  d = withCredit(d, "From: X (Twitter)");
+  d["canvas"]["background"]["scrim"] = false;
+  d = validateDesign(d).doc;
+  Renderer r(2);
+  Bitmap b; r.renderFull(d, "2026-12-13", 1.f, b);
   Layout L = computeLayout(d, defaultShaper());
-  const BlockLayout* hd = find(L, "headline"); const BlockLayout* cr = find(L, "credit");
-  ASSERT_NE(hd, nullptr); ASSERT_NE(cr, nullptr);
-  ASSERT_TRUE(hd->hasQuote);
-  EXPECT_GE(cr->y, hd->y + hd->quoteY + hd->quoteH - 0.5f);
+  const BlockLayout* mast = find(L, "masthead");
+  const BlockLayout* hd = find(L, "headline");
+  const BlockLayout* ft = find(L, "footer");
+  ASSERT_NE(mast, nullptr); ASSERT_NE(hd, nullptr); ASSERT_NE(ft, nullptr);
+  auto px = [&](int x, int y) { return b.row(std::clamp(y, 0, b.h - 1)) + std::clamp(x, 0, b.w - 1) * 4; };
+  auto blue = [](const uint8_t* p) { return p[2] > 120 && p[0] < 80 && p[1] < 120 && p[3] > 200; };
+  auto white = [](const uint8_t* p) { return p[0] > 240 && p[1] > 240 && p[2] > 240 && p[3] > 200; };
+  const int x = static_cast<int>(L.cardX + L.cardW / 2);
+  const int seam = static_cast<int>(std::lround(hd->y));
+  EXPECT_TRUE(blue(px(x, seam - 1))) << "publisher bar ends on the headline";
+  EXPECT_TRUE(white(px(x, seam))) << "headline box starts on the publisher bar";
+  const int foot = static_cast<int>(std::lround(ft->y));
+  EXPECT_TRUE(white(px(x, foot - 1)));
+  EXPECT_TRUE(blue(px(x, foot))) << "classic footer band stays, flush under the headline";
 }

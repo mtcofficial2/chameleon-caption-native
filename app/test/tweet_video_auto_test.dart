@@ -12,7 +12,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 
-/// v2.2.4: a new project from a tweet with a video / GIF pulls the best MP4 automatically and uses the tweet card as the headliner.
+/// v2.2.5: a new project from a tweet with a video / GIF pulls the best MP4 and puts the post text in the headline.
 class _FakeClient extends http.BaseClient {
   _FakeClient(this.body);
   final String body;
@@ -103,24 +103,23 @@ void main() {
     return got;
   }
 
-  testWidgets('Insert on a tweet with a video auto-downloads the best MP4 and returns the tweet card as the headliner', (tester) async {
+  testWidgets('Insert on a tweet with a video auto-downloads the best MP4 and puts the text in the headline', (tester) async {
     final dl = <String>[];
     final got = await run(tester, video: true, downloads: dl);
     expect(got, isNotNull);
     expect(dl.single, endsWith('high.mp4'));
     expect(got!.video!['path'], '${tmp.path}/tv.mp4');
-    expect(got.quote, isNotNull);
-    expect(File(got.quote!.path).existsSync(), isTrue);
-    expect(got.clearHeadline, isTrue);
-    expect(got.title, isEmpty);
+    expect(got.quote, isNull);
+    expect(got.clearHeadline, isFalse);
+    expect(got.title, 'Clip text');
+    expect(got.tweet!.headlineIsTweet, isTrue);
     expect(got.tweet!.localVideoPath, '${tmp.path}/tv.mp4');
   });
 
-  testWidgets('a failed video download falls back to the normal insert (no video)', (tester) async {
+  testWidgets('a failed video download shows an error and does not open a tweet card', (tester) async {
     final got = await run(tester, video: true, failDownload: true);
-    expect(got, isNotNull);
-    expect(got!.video, isNull);
-    expect(got.quote, isNotNull);
+    expect(got, isNull);
+    expect(find.textContaining('Could not download the video'), findsOneWidget);
   });
 
   testWidgets('inside an open project (allowVideo false) Insert never pulls the video', (tester) async {
@@ -141,26 +140,26 @@ void main() {
   final lib = Platform.environment['CHAMELEON_CORE_LIB'];
   final skip = (lib == null || lib.isEmpty) ? 'set CHAMELEON_CORE_LIB to run against the native core' : null;
 
-  test('auto video result opens a VIDEO project whose headliner is the tweet frame between the publisher bands', () {
+  test('auto video result opens a VIDEO project with the post text as the headline, publisher flush on it', () {
     final engine = ChameleonEngine.open();
     engine.openStore('${tmp.path}/t.db');
     final state = AppState(engine, xTweets: XProjectStore(directory: Directory('${tmp.path}/x')..createSync()));
-    final p = XPost(id: '7', name: 'Jane', handle: 'jane', text: 'Clip text', videoUrl: 'https://v/1.mp4');
+    final p = XPost(id: '7', name: 'Jane', handle: 'jane', text: 'Clip text 🎬', videoUrl: 'https://v/1.mp4');
     state.startFromTweetVideo(XLinkResult(
-      mode: XCardMode.tweetBox,
+      mode: XCardMode.photoCard,
       video: {'path': '/clips/t.mp4', 'poster': '/clips/p.png', 'duration': 4.0},
-      quote: (path: '${tmp.path}/card.png', width: 1200, height: 480),
-      clearHeadline: true,
+      title: 'Clip text 🎬',
+      clearHeadline: false,
       credit: xCreditJson(p),
-      tweet: XTweetSnapshot.fromPost(p, mode: XCardMode.tweetBox, localVideoPath: '/clips/t.mp4'),
+      tweet: XTweetSnapshot.fromPost(p, mode: XCardMode.photoCard, headlineIsTweet: true, localVideoPath: '/clips/t.mp4'),
     ));
     final ss = state.session!;
     expect(ss.document['kind'], 'video');
     expect(state.sharedForEditor!['path'], '/clips/t.mp4');
     final v = ss.document['video'] as Map;
-    expect(v['quoteAssetId'], isNotNull);
+    expect(v['quoteAssetId'], isNull);
     final hi = (ss.document['blocks'] as List).indexWhere((b) => b['role'] == 'headline');
-    expect((ss.document['blocks'] as List)[hi]['text'], '');
+    expect((ss.document['blocks'] as List)[hi]['text'], 'Clip text 🎬');
     final layout = ss.layout();
     Map<String, dynamic>? blk(String role) {
       for (final b in layout['blocks'] as List) {
@@ -169,16 +168,11 @@ void main() {
       return null;
     }
     final h = blk('headline')!;
-    expect(h['frameOnly'], isTrue);
-    final q = Map<String, dynamic>.from(h['quote'] as Map);
-    final card = Map<String, dynamic>.from(layout['card'] as Map);
-    expect((q['x'] as num).toDouble(), closeTo((card['x'] as num).toDouble(), 0.5));
-    expect((q['width'] as num).toDouble(), closeTo((card['width'] as num).toDouble(), 1));
-    final mast = blk('masthead'), foot = blk('footer'), credit = blk('credit');
-    expect(mast, isNotNull);
-    expect(foot, isNotNull);
-    expect(credit, isNotNull);
-    expect((h['y'] as num).toDouble(), closeTo((mast!['y'] as num).toDouble() + (mast['height'] as num).toDouble(), 0.5));
-    expect((credit!['y'] as num).toDouble(), closeTo((q['y'] as num).toDouble() + (q['height'] as num).toDouble(), 0.5));
+    expect(h['frameOnly'], isNot(true));
+    expect(blk('credit'), isNull);
+    final mast = blk('masthead')!, foot = blk('footer')!;
+    expect((h['y'] as num).toDouble(), closeTo((mast['y'] as num).toDouble() + (mast['height'] as num).toDouble(), 0.5));
+    expect((foot['y'] as num).toDouble(), closeTo((h['y'] as num).toDouble() + (h['height'] as num).toDouble(), 0.5));
+    expect((h['height'] as num).toDouble(), greaterThan(20));
   }, skip: skip);
 }

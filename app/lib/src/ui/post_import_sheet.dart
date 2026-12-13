@@ -4,20 +4,25 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../app_state.dart';
+import '../media.dart';
 import '../post_importer.dart';
 import '../x_blog.dart';
 import '../x_edit_prefs.dart';
-import '../x_project_store.dart';
 import '../x_quote.dart';
-import 'pro_widgets.dart';
 import 'theme.dart';
+import 'x_link_sheet.dart';
 
 /// What the Import from Link / Blog sheet hands back.
 class PostImportResult {
-  const PostImportResult({required this.title, required this.creditText, this.creditUrl = '', this.showCredit = true, this.prefix = 'Source', this.imagePath, this.quote, this.clearHeadline = false, this.xPost, this.tweet});
+  const PostImportResult({required this.title, required this.creditText, this.creditUrl = '', this.showCredit = true, this.prefix = 'Source', this.imagePath, this.quote, this.clearHeadline = false, this.xPost, this.tweet, this.video});
   final String title, creditText, creditUrl, prefix;
   final bool showCredit;
   final String? imagePath;
+
+  /// Set when an X / Twitter post had a video or GIF: the probed clip (path, poster, duration, width, height).
+  /// Opens a video project whose headline is the post text, not a tweet card.
+  final Map<String, dynamic>? video;
 
   /// X / Twitter posts only: the rendered tweet header + traffic bar PNG ("Keep Tweet header & traffic bar"); null for blogs / when off.
   final ({String path, int width, int height})? quote;
@@ -39,19 +44,45 @@ Future<String> postImageOutPath() async {
 }
 
 /// Opens the Import from Link / Blog sheet. [initial] pre-fills (and auto-fetches) a shared link or text.
-Future<PostImportResult?> showPostImportSheet(BuildContext context, {String initial = '', bool applyToCurrent = false, Future<PostMetadata> Function(String raw)? importer, Future<String?> Function(String url)? imageDownloader, Future<String> Function()? assetPath}) {
+Future<PostImportResult?> showPostImportSheet(BuildContext context, {String initial = '', bool applyToCurrent = false, Future<PostMetadata> Function(String raw)? importer, Future<String?> Function(String url)? imageDownloader, Future<String> Function()? assetPath, Future<String?> Function(String url, String outPath)? downloadVideo, Future<Map<String, dynamic>?> Function(String path)? probeVideo, Future<String> Function()? videoOutPath}) {
   return Navigator.of(context).push<PostImportResult>(MaterialPageRoute(
     fullscreenDialog: true,
-    builder: (_) => PostImportSheet(initial: initial, applyToCurrent: applyToCurrent, importer: importer, imageDownloader: imageDownloader, assetPath: assetPath),
+    builder: (_) => PostImportSheet(initial: initial, applyToCurrent: applyToCurrent, importer: importer, imageDownloader: imageDownloader, assetPath: assetPath, downloadVideo: downloadVideo, probeVideo: probeVideo, videoOutPath: videoOutPath),
   ));
 }
 
+/// Applies a finished import: an X video / GIF becomes a video project with the post text as the headline;
+/// a photo or blog becomes a photo card.
+void commitPostImport(AppState state, PostImportResult r, {bool applyToCurrent = false}) {
+  final video = r.video;
+  if (video != null) {
+    state.startFromTweetVideo(XLinkResult(
+      mode: XCardMode.photoCard,
+      video: video,
+      title: r.title,
+      credit: r.creditJsonValue,
+      clearHeadline: false,
+      post: r.xPost,
+      tweet: r.tweet,
+    ));
+    return;
+  }
+  if (applyToCurrent && state.session != null) {
+    state.applyPostImport(state.session!, title: r.title, credit: r.creditJsonValue, imagePath: r.imagePath, quote: r.quote, clearHeadline: r.clearHeadline, tweet: r.tweet);
+  } else {
+    state.startFromPostImport(title: r.title, credit: r.creditJsonValue, imagePath: r.imagePath, quote: r.quote, clearHeadline: r.clearHeadline, tweet: r.tweet);
+  }
+}
+
 class PostImportSheet extends StatefulWidget {
-  const PostImportSheet({super.key, this.initial = '', this.applyToCurrent = false, this.importer, this.imageDownloader, this.assetPath});
+  const PostImportSheet({super.key, this.initial = '', this.applyToCurrent = false, this.importer, this.imageDownloader, this.assetPath, this.downloadVideo, this.probeVideo, this.videoOutPath});
   final String initial;
   final bool applyToCurrent;
   final Future<PostMetadata> Function(String raw)? importer;
   final Future<String?> Function(String url)? imageDownloader;
+  final Future<String?> Function(String url, String outPath)? downloadVideo;
+  final Future<Map<String, dynamic>?> Function(String path)? probeVideo;
+  final Future<String> Function()? videoOutPath;
 
   /// Test seam: where the rendered tweet header + traffic bar PNG goes (default: the app's assets folder).
   final Future<String> Function()? assetPath;
@@ -64,10 +95,12 @@ class _PostImportSheetState extends State<PostImportSheet> {
   final _title = TextEditingController();
   final _credit = TextEditingController();
   PostMetadata? _md;
-  String _prefix = 'Source';
-  bool _show = true, _useImage = true, _busy = false, _keepBar = false;
+  final String _prefix = 'Source';
+  final bool _show = true;
+  bool _useImage = true, _busy = false, _keepBar = false;
   bool _keepBarTouched = false;
   String? _imagePath;
+  String? _formError;
 
   /// X posts: every tweet photo url -> its downloaded file (null while not downloaded / failed), and which one is the main photo.
   final Map<String, String?> _downloaded = {};
@@ -108,6 +141,7 @@ class _PostImportSheetState extends State<PostImportSheet> {
     FocusScope.of(context).unfocus();
     setState(() {
       _busy = true;
+      _formError = null;
       _imagePath = null;
       _downloaded.clear();
       _selected = 0;
@@ -119,9 +153,15 @@ class _PostImportSheetState extends State<PostImportSheet> {
       _downloaded[md.imageUrl!] = img;
     }
     if (!mounted) return;
+    String? formError;
+    final post = md.xPost;
+    if (post != null && !post.hasVideo && md.imageUrls.isEmpty) {
+      formError = 'This post has no video or photo.';
+    }
     setState(() {
       _busy = false;
       _md = md;
+      _formError = formError;
       _imagePath = img;
       _title.text = md.title;
       _credit.text = md.sourceDomain.isEmpty && md.siteName.isEmpty ? '' : md.creditLine(prefix: _prefix);
@@ -149,14 +189,62 @@ class _PostImportSheetState extends State<PostImportSheet> {
     }
   }
 
-  void _setPrefix(String p) => setState(() {
-        _prefix = p;
-        _credit.text = switchCreditPrefix(_credit.text, p);
-      });
-
   Future<void> _done() async {
     final md = _md;
     final post = md?.xPost;
+    if (post != null && post.hasVideo) {
+      setState(() {
+        _busy = true;
+        _formError = null;
+      });
+      var popped = false;
+      try {
+        final url = post.videoUrl!;
+        final out = await (widget.videoOutPath ?? tweetVideoOutPath)();
+        final path = await (widget.downloadVideo ?? downloadXVideo)(url, out);
+        if (path == null) {
+          if (mounted) setState(() => _formError = post.isGif ? 'Could not download this GIF. Check your connection and try again.' : 'Could not download the video from this post. Check your connection and try again.');
+          return;
+        }
+        final info = await (widget.probeVideo ?? MediaService.probeVideo)(path);
+        if (info == null || info['poster'] is! String) {
+          if (mounted) setState(() => _formError = 'That video could not be opened on this phone.');
+          return;
+        }
+        if (!mounted) return;
+        final title = stripTrailingTcoLinks(_title.text.trim().isEmpty ? post.text : _title.text);
+        popped = true;
+        Navigator.pop(
+          context,
+          PostImportResult(
+            title: title,
+            creditText: _credit.text.trim(),
+            creditUrl: md?.sourceUrl ?? '',
+            showCredit: false,
+            prefix: _prefix,
+            xPost: post,
+            video: {...info, 'path': path},
+            tweet: XTweetSnapshot.fromPost(post, url: md?.sourceUrl ?? '', mode: XCardMode.photoCard, headlineIsTweet: true, localVideoPath: path),
+          ),
+        );
+      } on Object catch (e) {
+        if (mounted) setState(() => _formError = 'Could not use the tweet video: $e');
+      } finally {
+        if (mounted && !popped) setState(() => _busy = false);
+      }
+      return;
+    }
+    if (post != null) {
+      final photos = md?.imageUrls ?? const <String>[];
+      if (photos.isEmpty) {
+        setState(() => _formError = 'This post has no video or photo.');
+        return;
+      }
+      if (_useImage && _imagePath == null) {
+        setState(() => _formError = 'Could not save this post\'s photo. Check your connection and try again.');
+        return;
+      }
+    }
     ({String path, int width, int height})? quote;
     if (post != null && _keepBar) {
       setState(() => _busy = true);
@@ -250,19 +338,25 @@ class _PostImportSheetState extends State<PostImportSheet> {
           key: const ValueKey('post-fetch'),
           onPressed: _busy ? null : _fetch,
           icon: _busy ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.travel_explore_rounded, size: 18),
-          label: Text(_busy ? 'Fetching title & credit...' : 'Fetch title & credit'),
+          label: Text(_busy ? 'Fetching…' : 'Fetch'),
         ),
         if (md?.error != null) Padding(padding: const EdgeInsets.only(top: 10), child: Text(md!.error!, key: const ValueKey('post-error'), style: Pro.caption.copyWith(color: const Color(0xFFFFB020)))),
+        if (_formError != null) Padding(padding: const EdgeInsets.only(top: 10), child: Text(_formError!, key: const ValueKey('post-form-error'), style: Pro.caption.copyWith(color: const Color(0xFFFFB020)))),
         if (md != null) ...[
           const SizedBox(height: 20),
-          TextField(key: const ValueKey('post-title'), controller: _title, minLines: 1, maxLines: 4, textCapitalization: TextCapitalization.sentences, decoration: const InputDecoration(labelText: 'Title (headline)')),
-          const SizedBox(height: 14),
-          TextField(key: const ValueKey('post-credit'), controller: _credit, maxLength: 160, decoration: const InputDecoration(labelText: 'Source credit', counterText: '')),
+          if (md.xPost?.hasVideo == true)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: Text(
+                md.xPost!.isGif
+                    ? 'This post has a GIF. Opening it downloads the MP4 and starts a video project. The post text becomes the headline.'
+                    : 'This post has a video. Opening it downloads the best-quality MP4 and starts a video project. The post text becomes the headline.',
+                key: const ValueKey('post-video-note'),
+                style: Pro.caption,
+              ),
+            ),
+          TextField(key: const ValueKey('post-title'), controller: _title, minLines: 1, maxLines: 4, textCapitalization: TextCapitalization.sentences, decoration: const InputDecoration(labelText: 'Headline')),
           const SizedBox(height: 8),
-          Wrap(spacing: 8, runSpacing: 8, children: [
-            for (final p in creditPrefixes) ProPill(key: ValueKey('post-prefix-$p'), label: '$p:', on: _prefix == p, onTap: () => _setPrefix(p)),
-          ]),
-          SwitchListTile(key: const ValueKey('post-show-credit'), contentPadding: EdgeInsets.zero, title: const Text('Show credit on the card', style: Pro.body), value: _show, onChanged: (v) => setState(() => _show = v)),
           if (md.sourceDomain.isNotEmpty) Text('From ${md.sourceDomain}${md.author.isNotEmpty ? ' · by ${md.author}' : ''}', style: Pro.caption),
           if (_imagePath != null) ...[
             const SizedBox(height: 14),
@@ -298,7 +392,7 @@ class _PostImportSheetState extends State<PostImportSheet> {
               key: const ValueKey('post-keep-tweet-bar'),
               contentPadding: EdgeInsets.zero,
               title: const Text('Keep Tweet header & traffic bar', style: Pro.body),
-              subtitle: const Text('Off: clean photo card with the tweet text + credit. On: the tweet header, text and editable traffic bar sit over the photo.', style: Pro.caption),
+              subtitle: const Text('Off: the tweet text is the headline. On: the tweet header and traffic bar also sit over the photo.', style: Pro.caption),
               value: _keepBar,
               onChanged: (v) => setState(() {
                 _keepBar = v;
@@ -315,7 +409,11 @@ class _PostImportSheetState extends State<PostImportSheet> {
             key: const ValueKey('post-create'),
             onPressed: _busy ? null : _done,
             icon: Icon(widget.applyToCurrent ? Icons.check_rounded : Icons.add_photo_alternate_outlined, size: 18),
-            label: Text(widget.applyToCurrent ? 'Apply to Current Project' : 'Create Photo Card'),
+            label: Text(md.xPost?.hasVideo == true
+                ? (md.xPost!.isGif ? 'Open GIF as Video' : 'Open Video Project')
+                : widget.applyToCurrent
+                    ? 'Apply to Current Project'
+                    : 'Create Photo Card'),
           ),
         ],
       ]),

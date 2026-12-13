@@ -480,10 +480,26 @@ class _InspectorState extends State<Inspector> {
           ),
           _highlightBar(),
           HeadlineTools(controller: _headCtl, onApply: (t) => setText('headline', t)),
+          const SizedBox(height: 8),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: OutlinedButton.icon(
+              key: const ValueKey('credit-import'),
+              onPressed: () async {
+                final r = await showPostImportSheet(context, applyToCurrent: true);
+                if (r == null || !mounted) return;
+                commitPostImport(widget.state, r, applyToCurrent: r.video == null);
+                _headCtl.text = text('headline');
+                setState(() => _headlineNonce++);
+                widget.onChanged();
+              },
+              icon: const Icon(Icons.link_rounded, size: 18),
+              label: const Text('Import from link'),
+            ),
+          ),
         ]),
       ),
       _pillSection(),
-      _creditSection(),
       if ((isVideo && video != null) || kind == 'photo-graphic') _quoteSection(),
       if (isVideo && video != null && widget.onGraphics != null)
         ProSection(
@@ -1113,11 +1129,8 @@ class _InspectorState extends State<Inspector> {
     if (r.mode == XCardMode.photoCard) {
       // Blog style: the tweet photo becomes the main project photo, the tweet text the headline, "Source: X (@handle)" the credit
       widget.state.applyPostImport(s, title: r.title, credit: r.credit, imagePath: r.imagePath, quote: r.quote, clearHeadline: r.clearHeadline, tweet: r.tweet);
-      _headCtl.text = text_('headline');
-      setState(() {
-        _creditNonce++;
-        _headlineNonce++;
-      });
+      _headCtl.text = text('headline');
+      setState(() => _headlineNonce++);
       widget.onChanged();
       return;
     }
@@ -1127,61 +1140,6 @@ class _InspectorState extends State<Inspector> {
     final tweet = r.tweet;
     if (tweet != null && mounted) widget.state.recordTweet(s, tweet, hasQuote: true);
   }
-
-  // ---------------------------------------------------------------- v2.1 source credit
-  int _creditNonce = 0;
-  Map<String, dynamic> get _credit => (doc['credit'] as Map?)?.cast<String, dynamic>() ?? {'text': '', 'url': '', 'show': true, 'prefix': 'Source'};
-  void _creditSet(Map<String, Object?> changes) => put('/credit', {..._credit, ...changes});
-
-  Widget _creditSection() {
-    final c = _credit;
-    final text = '${c['text'] ?? ''}';
-    final show = c['show'] != false;
-    final prefix = creditPrefixOf(text.isEmpty ? '${c['prefix'] ?? 'Source'}:' : text);
-    return ProSection(
-      label: 'Source credit',
-      trailing: Switch(key: const ValueKey('credit-show'), value: show, onChanged: (v) => _creditSet({'show': v})),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        input('Source credit', text, (t) => _creditSet({'text': t, 'prefix': creditPrefixOf(t)}), maxLength: 160, key: ValueKey('credit-text-$_creditNonce')),
-        Wrap(spacing: 8, runSpacing: 8, children: [
-          for (final p in const ['Source', 'Credit', 'Via'])
-            ProPill(
-              key: ValueKey('credit-prefix-$p'),
-              label: '$p:',
-              on: prefix == p && text.isNotEmpty,
-              onTap: () {
-                final body = text.isEmpty ? '' : switchCreditPrefix(text, p);
-                _creditSet({'text': body.isEmpty ? '$p: ' : body, 'prefix': p});
-                setState(() => _creditNonce++);
-              },
-            ),
-        ]),
-        const SizedBox(height: 10),
-        Align(
-          alignment: Alignment.centerLeft,
-          child: OutlinedButton.icon(
-            key: const ValueKey('credit-import'),
-            onPressed: () async {
-              final r = await showPostImportSheet(context, applyToCurrent: true);
-              if (r == null || !mounted) return;
-              widget.state.applyPostImport(s, title: r.title, credit: r.creditJsonValue, imagePath: r.imagePath, quote: r.quote, clearHeadline: r.clearHeadline, tweet: r.tweet);
-              _headCtl.text = text_('headline');
-              setState(() {
-                _creditNonce++;
-                _headlineNonce++;
-              });
-              widget.onChanged();
-            },
-            icon: const Icon(Icons.link_rounded, size: 18),
-            label: const Text('Import from link'),
-          ),
-        ),
-        if ('${c['url'] ?? ''}'.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 6), child: Text('${c['url']}', style: Pro.caption, maxLines: 1, overflow: TextOverflow.ellipsis)),
-      ]),
-    );
-  }
-
-  String text_(String role) => text(role);
 
   // ---------------------------------------------------------------- Highlight + tag pill
   Map<String, dynamic> get _card => CardEdit.card(doc);

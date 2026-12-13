@@ -353,12 +353,17 @@ String formatXMetric(int n) {
   return '$n';
 }
 
-/// Parses x.com / twitter.com / mobile / fxtwitter / vxtwitter status links. Returns (handle, statusId) or null.
+/// Parses x.com / twitter.com / mobile / fxtwitter / vxtwitter status links, including query strings,
+/// `/photo/1` and `/video/1` share URLs, and `x.com/i/web/status/ID` (handle is `i` when the link has none).
+/// Returns (handle, statusId) or null.
 (String, String)? parseXStatusUrl(String input) {
-  final m = RegExp(r'(?:https?://)?(?:www\.|mobile\.|m\.)?(?:x|twitter|fxtwitter|vxtwitter|fixupx)\.com/([A-Za-z0-9_]{1,15})/status(?:es)?/(\d{5,25})', caseSensitive: false)
-      .firstMatch(input.trim());
+  final m = RegExp(
+    r'(?:https?://)?(?:www\.|mobile\.|m\.)?(?:x|twitter|fxtwitter|vxtwitter|fixupx)\.com/(?:([A-Za-z0-9_]{1,15})/status(?:es)?|i(?:/web)?/status)/(\d{5,25})',
+    caseSensitive: false,
+  ).firstMatch(input.trim());
   if (m == null) return null;
-  return (m.group(1)!, m.group(2)!);
+  final handle = m.group(1);
+  return (handle == null || handle.isEmpty ? 'i' : handle, m.group(2)!);
 }
 
 class XFetchError implements Exception {
@@ -369,6 +374,28 @@ class XFetchError implements Exception {
 }
 
 String _unescape(String s) => s.replaceAll('&amp;', '&').replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&quot;', '"').replaceAll('&#39;', "'").replaceAll('&nbsp;', ' ');
+
+String? _mapText(Object? v) {
+  if (v is String && v.trim().isNotEmpty) return v;
+  if (v is Map) {
+    for (final k in const ['text', 'note_tweet', 'content']) {
+      final inner = v[k];
+      if (inner is String && inner.trim().isNotEmpty) return inner;
+    }
+  }
+  return null;
+}
+
+/// Full post body: Twitter note_tweet / long-post text when present, otherwise the longer of raw_text and text.
+/// Emojis are kept. Callers strip trailing t.co / media links separately.
+String xFullText(Map t) {
+  final note = _mapText(t['note_tweet']) ?? _mapText(t['noteTweet']);
+  if (note != null) return _unescape(note);
+  final raw = t['raw_text'] is Map ? _mapText((t['raw_text'] as Map)['text']) : _mapText(t['raw_text']);
+  final plain = _mapText(t['text']);
+  if (raw != null && (plain == null || raw.length >= plain.length)) return _unescape(raw);
+  return _unescape(plain ?? raw ?? '');
+}
 
 /// Fetches public post data: api.fxtwitter.com, then api.vxtwitter.com, then publish.twitter.com/oembed.
 Future<XPost> fetchXPost(String url, {http.Client? client}) async {
@@ -392,7 +419,8 @@ Future<XPost> fetchXPost(String url, {http.Client? client}) async {
   }
 
   try {
-    final fx = await getJson('https://api.fxtwitter.com/$handle/status/$id');
+    final fxPath = handle == 'i' ? 'status/$id' : '$handle/status/$id';
+    final fx = await getJson('https://api.fxtwitter.com/$fxPath');
     final t = fx?['tweet'];
     if (t is Map) {
       final a = (t['author'] as Map?) ?? const {};
@@ -401,7 +429,7 @@ Future<XPost> fetchXPost(String url, {http.Client? client}) async {
         id: id,
         name: '${a['name'] ?? handle}',
         handle: '${a['screen_name'] ?? handle}',
-        text: _unescape('${(t['raw_text'] is Map ? (t['raw_text'] as Map)['text'] : null) ?? t['text'] ?? ''}'),
+        text: xFullText(t is Map<String, dynamic> ? t : Map<String, dynamic>.from(t)),
         avatarUrl: a['avatar_url'] as String?,
         verified: (a['verification'] is Map && (a['verification'] as Map)['verified'] == true) || a['verified'] == true,
         createdAt: t['created_timestamp'] is num ? DateTime.fromMillisecondsSinceEpoch(((t['created_timestamp'] as num) * 1000).round()) : null,
@@ -419,14 +447,14 @@ Future<XPost> fetchXPost(String url, {http.Client? client}) async {
         quoted: parseFxQuote(t),
       );
     }
-    final vx = await getJson('https://api.vxtwitter.com/$handle/status/$id');
+    final vx = await getJson('https://api.vxtwitter.com/$fxPath');
     if (vx != null && vx['text'] is String) {
       final vxVideo = parseVxVideo(vx);
       return XPost(
         id: id,
         name: '${vx['user_name'] ?? handle}',
         handle: '${vx['user_screen_name'] ?? handle}',
-        text: _unescape(vx['text'] as String),
+        text: xFullText(vx),
         avatarUrl: vx['user_profile_image_url'] as String?,
         createdAt: vx['date_epoch'] is num ? DateTime.fromMillisecondsSinceEpoch(((vx['date_epoch'] as num) * 1000).round()) : null,
         views: _count(vx['views']),

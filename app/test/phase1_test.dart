@@ -122,6 +122,9 @@ void main() {
       expect(parseXStatusUrl('twitter.com/jack/status/20'), isNull); // too short to be a status id
       expect(parseXStatusUrl('https://mobile.twitter.com/jack/status/1234567890'), ('jack', '1234567890'));
       expect(parseXStatusUrl('  https://www.fxtwitter.com/a_b/status/99999 '), ('a_b', '99999'));
+      expect(parseXStatusUrl('https://x.com/jane/status/1234567890?s=20&t=abc'), ('jane', '1234567890'));
+      expect(parseXStatusUrl('https://twitter.com/jane/status/1234567890/video/1'), ('jane', '1234567890'));
+      expect(parseXStatusUrl('https://x.com/i/web/status/1234567890'), ('i', '1234567890'));
       expect(parseXStatusUrl('https://example.com/jack/status/1234567890'), isNull);
       expect(parseXStatusUrl('https://x.com/jack'), isNull);
     });

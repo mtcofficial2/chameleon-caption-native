@@ -845,14 +845,6 @@ static void drawStyleUnder(Bitmap& b, const Json& doc, const std::string& style,
   }
 }
 
-// v2.1 source credit ink: the headline ink at reduced opacity (subtle, still readable small-bold type).
-static std::string creditInk(const std::string& headInk, float k) {
-  RGBA c = parseColor(headInk);
-  char buf[64];
-  std::snprintf(buf, sizeof buf, "rgba(%d,%d,%d,%.3f)", static_cast<int>(std::lround(c.r * 255)), static_cast<int>(std::lround(c.g * 255)), static_cast<int>(std::lround(c.b * 255)), c.a * k);
-  return buf;
-}
-
 static bool styledCard(const std::string& style, bool video) {
   return style == "fullBleed" || style == "splitScreen" || style == "pullQuote" || style == "magazine" || (style == "minimal" && !video);
 }
@@ -882,7 +874,17 @@ void Renderer::drawOverlay(Bitmap& out, const Json& doc, const std::string& toda
     std::string headFill = "#ffffff";
     for (auto& b : L.blocks) if (b.role == "headline") headFill = b.fill;
     Bitmap card; card.resize(bmp->w, bmp->h);
-    if (!styled) { for (auto& b : L.blocks) if (b.insideCard) fillRect(card, b.x * scale, b.y * scale, b.w * scale, b.h * scale + 1, parseColor(b.fill)); }
+    if (!styled) {
+      // One card: opaque bands, each overlapping the next by a pixel, so the blue publisher bar and the white
+      // headline box (and the footer band under it) touch with no photo seam from antialiased edges.
+      for (auto& b : L.blocks) if (b.insideCard && b.fill != "transparent" && b.role != "credit") {
+        const int x = static_cast<int>(std::lround(b.x * scale));
+        const int y = static_cast<int>(std::lround(b.y * scale));
+        const int w = std::max(1, static_cast<int>(std::lround(b.w * scale)));
+        const int h = std::max(1, static_cast<int>(std::lround(b.h * scale))) + 1;
+        fillRectSolid(card, x, y, w, h, parseColor(b.fill));
+      }
+    }
     else if (style == "pullQuote" || style == "minimal") fillRect(card, L.cardX * scale, L.cardY * scale, L.cardW * scale, L.cardH * scale + 1, parseColor(headFill));
     Bitmap mask; mask.resize(bmp->w, bmp->h);
     fillRoundRect(mask, L.cardX * scale, L.cardY * scale, L.cardW * scale, L.cardH * scale, L.radius * scale, {1, 1, 1, 1});
@@ -913,19 +915,15 @@ void Renderer::drawOverlay(Bitmap& out, const Json& doc, const std::string& toda
     }
     for (auto& b0 : L.blocks) {
       if (!styled) {
+        if (b0.role == "credit") continue;  // v2.2.5: source/credit row is not painted
         if (!b0.insideCard && b0.fill != "transparent") fillRect(*bmp, b0.x * scale, b0.y * scale, b0.w * scale, b0.h * scale, parseColor(b0.fill));
-        if (b0.role == "credit") { BlockLayout c = b0; c.color = creditInk(b0.color, 0.66f); drawText(*bmp, sh, c, scale); continue; }
         drawText(*bmp, sh, b0, scale);
         continue;
       }
       BlockLayout b = b0;
+      if (b.role == "credit") continue;  // v2.2.5: source/credit row is not painted
       if (!b.insideCard) { if (b.fill != "transparent") fillRect(*bmp, b.x * scale, b.y * scale, b.w * scale, b.h * scale, parseColor(b.fill)); drawText(*bmp, sh, b, scale); continue; }
       float maxW = 0; for (auto& ln : b.lines) maxW = std::max(maxW, ln.width);
-      if (b.role == "credit") {
-        b.color = style == "pullQuote" || style == "minimal" ? "#6b7280" : "rgba(255,255,255,0.74)";
-        drawText(*bmp, sh, b, scale);
-        continue;
-      }
       if (style == "pullQuote" || style == "minimal") {
         if (b.role == "masthead") b.color = accentOf(doc);
         else if (b.role == "footer") { b.color = "#6b7280"; if (style == "pullQuote" && !b.lines.empty()) b.lines[0].text = "\xE2\x80\x94 " + b.lines[0].text; }

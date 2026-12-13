@@ -4,7 +4,7 @@
     <!-- Voiceover recorder: requested at runtime only when Record Voiceover is tapped -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <application
-        android:label="Chameleon Studio"
+        android:label="Chameleon Native"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round">
@@ -36,18 +36,18 @@
                 <data android:scheme="chameleon" android:host="auth" android:pathPrefix="/callback"/>
             </intent-filter>
             <!-- Share to Chameleon: appears in Android's Share sheet for photos, screenshots and videos. -->
-            <intent-filter android:label="Chameleon">
+            <intent-filter android:label="Chameleon Native">
                 <action android:name="android.intent.action.SEND"/>
                 <category android:name="android.intent.category.DEFAULT"/>
                 <data android:mimeType="image/*"/>
             </intent-filter>
-            <intent-filter android:label="Chameleon">
+            <intent-filter android:label="Chameleon Native">
                 <action android:name="android.intent.action.SEND"/>
                 <category android:name="android.intent.category.DEFAULT"/>
                 <data android:mimeType="video/*"/>
             </intent-filter>
-            <!-- v2.1: share ANY blog / news / social post link (or "Title https://...") to import its title + source credit. -->
-            <intent-filter android:label="Chameleon Studio">
+            <!-- v2.1: share ANY blog / news / social post link (or "Title https://...") to import its title. -->
+            <intent-filter android:label="Chameleon Native">
                 <action android:name="android.intent.action.SEND"/>
                 <category android:name="android.intent.category.DEFAULT"/>
                 <data android:mimeType="text/plain"/>

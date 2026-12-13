@@ -116,9 +116,43 @@ void main() {
       expect(md.imageUrls, isEmpty);
     });
 
+    test('note_tweet is the full headline; share URLs and a trailing media link are handled', () async {
+      final client = MockClient((r) async {
+        if (r.url.host == 'api.fxtwitter.com') {
+          expect(r.url.path, '/status/1234567890');
+          return _json({
+            'tweet': {
+              'text': 'short…',
+              'note_tweet': {'text': 'The full post 🌧️ keeps emojis https://t.co/zzz https://pic.twitter.com/abc'},
+              'author': {'name': 'Jane', 'screen_name': 'jane'},
+              'media': {
+                'videos': [
+                  {
+                    'type': 'gif',
+                    'url': 'https://video.twimg.com/tweet_video/g.mp4',
+                    'variants': [
+                      {'content_type': 'video/mp4', 'bitrate': 1000, 'url': 'https://video.twimg.com/tweet_video/g.mp4'},
+                    ],
+                  }
+                ],
+              },
+            }
+          });
+        }
+        return http.Response('nope', 404);
+      });
+      final md = await fetchPostMetadata('https://x.com/i/web/status/1234567890?s=20', client: client);
+      expect(md.title, 'The full post 🌧️ keeps emojis');
+      expect(md.xPost!.isGif, isTrue);
+      expect(md.xPost!.hasVideo, isTrue);
+      expect(md.xPost!.videoUrl, endsWith('g.mp4'));
+    });
+
     test('helpers: t.co trimming, author line, credit json', () {
       expect(stripTrailingTcoLinks('Hello world https://t.co/a1 https://t.co/b2'), 'Hello world');
       expect(stripTrailingTcoLinks('Read https://t.co/a1 first'), 'Read https://t.co/a1 first');
+      expect(stripTrailingTcoLinks('Rain 🌧️ tonight https://t.co/AbCd1234'), 'Rain 🌧️ tonight');
+      expect(stripTrailingTcoLinks('Clip https://t.co/aaa https://pic.twitter.com/xyz'), 'Clip');
       expect(xAuthorLine(_post()), 'Jane Reporter (@jane)');
       expect(xAuthorLine(XPost(id: '1', name: 'jane', handle: 'jane', text: 't')), '@jane');
       expect(xCreditJson(_post()), {'text': 'Source: X (@jane)', 'url': 'https://x.com/jane/status/1234567890', 'show': true, 'prefix': 'Source'});
@@ -253,6 +287,95 @@ void main() {
       return result;
     }
 
+    testWidgets('an X video link downloads the MP4 and returns a video project whose headline is the post text', (tester) async {
+      tester.view.physicalSize = const Size(1000, 2400);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      PostImportResult? result;
+      final post = XPost(id: '9', name: 'Jane', handle: 'jane', text: 'Watch this 🎬 https://t.co/abc', videoUrl: 'https://video.twimg.com/high.mp4', isGif: false);
+      await tester.pumpWidget(MaterialApp(home: Builder(builder: (c) => Scaffold(body: TextButton(
+        onPressed: () async {
+          result = await showPostImportSheet(
+            c,
+            initial: 'https://x.com/jane/status/1234567890?s=20',
+            importer: (_) async => postMetadataFromX(post, 'https://x.com/jane/status/1234567890?s=20'),
+            downloadVideo: (u, o) async {
+              File(o).writeAsStringSync('mp4');
+              return o;
+            },
+            probeVideo: (path) async => {'path': path, 'duration': 8.0, 'width': 1280, 'height': 720, 'poster': '${tmp.path}/poster.png'},
+            videoOutPath: () async => '${tmp.path}/clip.mp4',
+          );
+        },
+        child: const Text('open'),
+      )))));
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('post-video-note')), findsOneWidget);
+      expect(find.text('Open Video Project'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('post-create')));
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+      await tester.pump();
+      expect(result, isNotNull);
+      expect(result!.video!['path'], '${tmp.path}/clip.mp4');
+      expect(result!.title, 'Watch this 🎬');
+      expect(result!.quote, isNull);
+      expect(result!.clearHeadline, isFalse);
+      expect(result!.tweet!.headlineIsTweet, isTrue);
+    });
+
+    testWidgets('a video download failure stays on the sheet with an error', (tester) async {
+      tester.view.physicalSize = const Size(1000, 2400);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      PostImportResult? result;
+      await tester.pumpWidget(MaterialApp(home: Builder(builder: (c) => Scaffold(body: TextButton(
+        onPressed: () async {
+          result = await showPostImportSheet(
+            c,
+            initial: _tweetUrl,
+            importer: (_) async => postMetadataFromX(XPost(id: '9', name: 'Jane', handle: 'jane', text: 'nope', videoUrl: 'https://v/1.mp4'), _tweetUrl),
+            downloadVideo: (u, o) async => null,
+            videoOutPath: () async => '${tmp.path}/clip.mp4',
+          );
+        },
+        child: const Text('open'),
+      )))));
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('post-create')));
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+      await tester.pump();
+      expect(result, isNull);
+      expect(find.byKey(const ValueKey('post-form-error')), findsOneWidget);
+      expect(find.textContaining('Could not download the video'), findsOneWidget);
+    });
+
+    testWidgets('an X post with neither video nor a photo shows an error and does not create a project', (tester) async {
+      tester.view.physicalSize = const Size(1000, 2400);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      PostImportResult? result;
+      await tester.pumpWidget(MaterialApp(home: Builder(builder: (c) => Scaffold(body: TextButton(
+        onPressed: () async {
+          result = await showPostImportSheet(
+            c,
+            initial: _tweetUrl,
+            importer: (_) async => postMetadataFromX(XPost(id: '9', name: 'Jane', handle: 'jane', text: 'just words'), _tweetUrl),
+          );
+        },
+        child: const Text('open'),
+      )))));
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('no video or photo'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('post-create')));
+      await tester.pump();
+      expect(result, isNull);
+    });
+
     testWidgets('title, Source: X (@handle) credit and the first photo are filled in; blog-style result', (tester) async {
       tester.view.physicalSize = const Size(1000, 4200);
       tester.view.devicePixelRatio = 1;
@@ -264,8 +387,8 @@ void main() {
         await tester.pump();
         expect(find.byKey(const ValueKey('post-photo-picker')), findsNothing); // single photo: no picker
         expect(find.byKey(const ValueKey('post-keep-tweet-bar')), findsOneWidget);
+        expect(find.byKey(const ValueKey('post-credit')), findsNothing); // source-credit controls are gone
         expect(tester.widget<TextField>(find.byKey(const ValueKey('post-title'))).controller!.text, _tweetText);
-        expect(tester.widget<TextField>(find.byKey(const ValueKey('post-credit'))).controller!.text, 'Source: X (@jane)');
         await tester.ensureVisible(find.byKey(const ValueKey('post-create')));
         await tester.tap(find.byKey(const ValueKey('post-create')));
         await tester.pump();

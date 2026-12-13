@@ -42,6 +42,8 @@ class BitmapPool {
 // Raster ops (all premultiplied, anti-aliased).
 void fillRoundRect(Bitmap& b, float x, float y, float w, float h, float r, RGBA c, float soft = 0.75f);
 void fillRect(Bitmap& b, float x, float y, float w, float h, RGBA c);
+// Fully opaque rectangle (no antialiased fringe) so adjacent card bands meet with no seam.
+void fillRectSolid(Bitmap& b, int x, int y, int w, int h, RGBA c);
 void blendMask(Bitmap& b, int x, int y, int mw, int mh, const uint8_t* cov, RGBA c);
 void composite(Bitmap& dst, const Bitmap& src, int dx = 0, int dy = 0);
 void verticalGradient(Bitmap& b, float y0, float y1, RGBA top, RGBA bottom);

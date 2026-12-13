@@ -374,8 +374,16 @@ Future<FetchedPage> fetchPage(http.Client c, String url, {Duration timeout = con
   throw const HttpException('Too many redirects');
 }
 
-/// Removes the trailing "https://t.co/..." media / self links X appends to a post's text.
-String stripTrailingTcoLinks(String text) => text.replaceAll(RegExp(r'(?:\s*https?://t\.co/\w+)+\s*$'), '').trim();
+/// Removes trailing t.co links and a trailing media link (pic.twitter.com / twimg) that X appends to a post.
+/// Links in the middle of the text, and emojis, stay.
+String stripTrailingTcoLinks(String text) {
+  var s = text.replaceAll('\u00A0', ' ').trimRight();
+  final re = RegExp(r'(?:\s*https?://(?:t\.co/\w+|pic\.twitter\.com/\S+|pbs\.twimg\.com/\S+|video\.twimg\.com/\S+))+\s*$', caseSensitive: false);
+  while (re.hasMatch(s)) {
+    s = s.replaceFirst(re, '').trimRight();
+  }
+  return s.trim();
+}
 
 /// "Source: X (@handle)" style credit pieces for a tweet: site name and the author's "Name (@handle)".
 String xAuthorLine(XPost p) {

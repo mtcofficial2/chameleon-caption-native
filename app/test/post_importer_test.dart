@@ -182,7 +182,7 @@ void main() {
       expect(s.set('/credit', creditJson(text: 'Source: Daily Monitor', url: 'https://monitor.co.ug/a')), isTrue);
       expect(s.document['credit']['text'], 'Source: Daily Monitor');
       expect(s.document['credit']['show'], isTrue);
-      expect((s.layout()['blocks'] as List).any((b) => b['role'] == 'credit'), isTrue);
+      expect((s.layout()['blocks'] as List).any((b) => b['role'] == 'credit'), isFalse);
       s.set('/credit/url', 'javascript:x');
       expect(s.document['credit']['url'], '');
       s.dispose();

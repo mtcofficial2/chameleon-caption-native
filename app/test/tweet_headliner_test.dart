@@ -3,8 +3,8 @@ import 'dart:io';
 import 'package:chameleon_studio/src/engine/engine.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-/// v2.2.4: when a tweet is used with no headline text, the tweet frame is the headline: it fills the headline block between the
-/// publisher bands, with no white padding around it, and the masthead, credit row and footer stay as on a normal card.
+/// v2.2.4/v2.2.5: when a tweet is used with no headline text, the tweet frame is the headline. The publisher band sits flush
+/// above it and the classic footer band flush below. The source/credit row is not laid out.
 void main() {
   final lib = Platform.environment['CHAMELEON_CORE_LIB'];
   final skip = (lib == null || lib.isEmpty) ? 'set CHAMELEON_CORE_LIB to run against the native core' : null;
@@ -30,26 +30,26 @@ void main() {
     return null;
   }
 
-  test('tweet-only card: frame fills the headline slot, publisher bands + credit kept', () {
+  test('tweet-only card: frame fills the headline slot, publisher and footer bands joined, no credit row', () {
     final t = doc('').layout();
     final n = doc('Rains return to Kampala', quote: false).layout();
     final th = block(t, 'headline')!;
     final q = Map<String, dynamic>.from(th['quote'] as Map);
     final card = Map<String, dynamic>.from(t['card'] as Map);
-    for (final r in ['masthead', 'credit', 'footer']) {
+    for (final r in ['masthead', 'footer']) {
       final tb = block(t, r), nb = block(n, r);
       expect(tb, isNotNull, reason: '$r missing on the tweet-only card');
-      expect((tb!['height'] as num).toDouble(), closeTo((nb!['height'] as num).toDouble(), r == 'credit' ? 12 : 0.5), reason: r);
+      expect((tb!['height'] as num).toDouble(), closeTo((nb!['height'] as num).toDouble(), 0.5), reason: r);
     }
+    expect(block(t, 'credit'), isNull);
     expect((th['lines'] as List), isEmpty);
-    // frame rect == headline slot: full card width, top of the headline block, flush above the credit row
     expect((q['x'] as num).toDouble(), closeTo((card['x'] as num).toDouble(), 0.5));
     expect((q['width'] as num).toDouble(), closeTo((card['width'] as num).toDouble(), 1));
     expect((q['y'] as num).toDouble(), closeTo((th['y'] as num).toDouble(), 0.5));
     final mast = block(t, 'masthead')!;
+    final foot = block(t, 'footer')!;
     expect((th['y'] as num).toDouble(), closeTo((mast['y'] as num).toDouble() + (mast['height'] as num).toDouble(), 0.5));
-    final credit = block(t, 'credit')!;
-    expect((credit['y'] as num).toDouble(), closeTo((q['y'] as num).toDouble() + (q['height'] as num).toDouble(), 0.5));
+    expect((foot['y'] as num).toDouble(), closeTo((q['y'] as num).toDouble() + (q['height'] as num).toDouble(), 0.5));
     expect((th['height'] as num).toDouble(), closeTo((q['height'] as num).toDouble(), 0.5));
   }, skip: skip);
 

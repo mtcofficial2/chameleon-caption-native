@@ -418,7 +418,7 @@ class _XLinkScreenState extends State<XLinkScreen> {
     );
   }
 
-  XTweetSnapshot _snapshot(XPost p, XCardMode mode, {String? mainSource, String? imagePath, String? localVideoPath}) => XTweetSnapshot.fromPost(
+  XTweetSnapshot _snapshot(XPost p, XCardMode mode, {String? mainSource, String? imagePath, String? localVideoPath, bool? headlineIsTweet}) => XTweetSnapshot.fromPost(
         p,
         url: _url.text.trim(),
         media: _media,
@@ -429,7 +429,7 @@ class _XLinkScreenState extends State<XLinkScreen> {
         dark: _dark,
         mode: mode,
         keepBar: _keepBar,
-        headlineIsTweet: mode == XCardMode.photoCard && !_keepBar,
+        headlineIsTweet: headlineIsTweet ?? (mode == XCardMode.photoCard && !_keepBar),
         localVideoPath: localVideoPath ?? widget.initial?.localVideoPath,
         quoted: _quotedEdited,
         showQuoted: _showQuoted,
@@ -549,8 +549,8 @@ class _XLinkScreenState extends State<XLinkScreen> {
     HapticFeedback.selectionClick();
   }
 
-  /// v2.2.4: a NEW project from a tweet with a video / GIF pulls the best-quality MP4 automatically and becomes a video project with the
-  /// tweet card as its headliner (headline cleared, publisher bands kept). If the download fails it falls back to today's photo / card flow.
+  /// v2.2.5: a NEW project from a tweet with a video / GIF downloads the best-quality MP4 and opens a video project
+  /// whose HEADLINE is the post text (not a tweet-card image). Returns null when the download or probe fails.
   Future<XLinkResult?> _autoVideo(XPost p) async {
     final url = p.videoUrl;
     if (url == null) return null;
@@ -560,19 +560,14 @@ class _XLinkScreenState extends State<XLinkScreen> {
       if (path == null) return null;
       final info = await (widget.probeVideo ?? MediaService.probeVideo)(path);
       if (info == null || info['poster'] is! String) return null;
-      await _mediaLoad;
-      final card = await XQuoteCardPainter(p, dark: _dark, avatar: _avatar, style: _style, media: _mediaImages, quotedAvatar: _qAvatar, quotedMedia: _qMedia).toPng();
-      final cardPath = await widget.outPath();
-      await File(cardPath).writeAsBytes(card.png, flush: true);
       return XLinkResult(
-        mode: XCardMode.tweetBox,
+        mode: XCardMode.photoCard,
         video: {...info, 'path': path},
-        quote: (path: cardPath, width: card.width, height: card.height),
-        title: '',
+        title: stripTrailingTcoLinks(p.text),
         credit: xCreditJson(p, url: _url.text.trim().isEmpty ? null : _url.text.trim()),
-        clearHeadline: true,
+        clearHeadline: false,
         post: p,
-        tweet: _snapshot(p, XCardMode.tweetBox, localVideoPath: path),
+        tweet: _snapshot(p, XCardMode.photoCard, localVideoPath: path, headlineIsTweet: true),
       );
     } on Object {
       return null;
@@ -584,11 +579,22 @@ class _XLinkScreenState extends State<XLinkScreen> {
     if (p == null) return;
     if (_touched || _prefsLoaded) _savePrefs();
     if (!_edit && widget.allowVideo && p.videoUrl != null) {
+      setState(() {
+        _busy = true;
+        _error = null;
+      });
       final auto = await _autoVideo(p);
+      if (!mounted) return;
       if (auto != null) {
-        if (mounted) Navigator.pop(context, auto);
+        setState(() => _busy = false);
+        Navigator.pop(context, auto);
         return;
       }
+      setState(() {
+        _busy = false;
+        _error = p.isGif ? 'Could not download this GIF. Check your connection and try again.' : 'Could not download the video from this post. Check your connection and try again.';
+      });
+      return;
     }
     setState(() => _busy = true);
     try {

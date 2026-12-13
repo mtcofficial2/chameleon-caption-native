@@ -72,6 +72,24 @@ void fillRoundRect(Bitmap& b, float x, float y, float w, float h, float r, RGBA 
 
 void fillRect(Bitmap& b, float x, float y, float w, float h, RGBA c) { fillRoundRect(b, x, y, w, h, 0, c, 0.5f); }
 
+void fillRectSolid(Bitmap& b, int x, int y, int w, int h, RGBA c) {
+  if (c.a <= 0 || w <= 0 || h <= 0) return;
+  const int x0 = std::max(0, x), y0 = std::max(0, y);
+  const int x1 = std::min(b.w, x + w), y1 = std::min(b.h, y + h);
+  const float a = c.a;
+  const uint8_t pr = static_cast<uint8_t>(std::lround(c.r * a * 255));
+  const uint8_t pg = static_cast<uint8_t>(std::lround(c.g * a * 255));
+  const uint8_t pb = static_cast<uint8_t>(std::lround(c.b * a * 255));
+  const uint8_t pa = static_cast<uint8_t>(std::lround(a * 255));
+  for (int py = y0; py < y1; ++py) {
+    uint8_t* row = b.row(py);
+    for (int px = x0; px < x1; ++px) {
+      uint8_t* p = row + px * 4;
+      p[0] = pr; p[1] = pg; p[2] = pb; p[3] = pa;
+    }
+  }
+}
+
 void blendMask(Bitmap& b, int x, int y, int mw, int mh, const uint8_t* cov, RGBA c) {
   for (int j = 0; j < mh; ++j) {
     int py = y + j;
