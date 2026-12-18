@@ -19,9 +19,9 @@ VideoPlan planExport(const Json& doc, int srcW, int srcH, double srcDuration) {
   if (aspect != "9/16" && aspect != "4/5" && aspect != "1/1") aspect = "9/16";
   const Json& v = doc.contains("video") ? doc["video"] : Json::object();
   int shortEdge = v.value("exportQuality", "1080") == "720" ? 720 : 1080;
-  bool limited = false;
-  // Never upscale: a smaller source caps the short edge of the export.
-  if (srcW > 0 && srcH > 0 && std::min(srcW, srcH) < shortEdge) { shortEdge = std::min(srcW, srcH); limited = true; }
+  // Captions always export on the 1080 (or 720) canvas so type stays sharp. A smaller source is fitted
+  // into that canvas; the source picture itself is not claimed as a native 1080p upscale.
+  bool limited = srcW > 0 && srcH > 0 && std::min(srcW, srcH) < shortEdge;
   int w = evenDown(std::min(shortEdge, 1080));
   int h = heightForAspect(aspect, w);
   if (h % 2) h -= 1;

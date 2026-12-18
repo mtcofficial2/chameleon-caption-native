@@ -12,7 +12,7 @@ TEST(VideoPlan, CapsAt1080AndNeverUpscales) {
   auto p = planExport(v, 2160, 3840, 30);
   EXPECT_EQ(p.width, 1080); EXPECT_EQ(p.height, 1920); EXPECT_FALSE(p.limitedBySource);
   auto small = planExport(v, 360, 640, 30);
-  EXPECT_EQ(small.width, 360); EXPECT_TRUE(small.limitedBySource);
+  EXPECT_EQ(small.width, 1080); EXPECT_EQ(small.height, 1920); EXPECT_TRUE(small.limitedBySource);
   v["video"]["exportQuality"] = "720";
   auto q = planExport(v, 1080, 1920, 30);
   EXPECT_EQ(q.width, 720); EXPECT_EQ(q.height, 1280);

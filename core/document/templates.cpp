@@ -13,6 +13,7 @@ Json makeTemplate(const Json& doc, const std::string& name) {
     d["video"]["segments"] = Json::array(); d["video"]["subtitles"] = Json::array(); d["video"]["lowerThirds"] = Json::array(); d["video"]["freezeFrames"] = Json::array();
     d["video"]["bgAudioPath"] = nullptr; d["video"]["bgAudioName"] = nullptr;
     d["video"]["voiceoverPath"] = nullptr; d["video"]["voiceoverStartMs"] = 0; d["video"]["voiceoverDurationMs"] = 0;
+    d["video"]["voiceoverClips"] = Json::array();
   }
   if (d.contains("card") && d["card"].is_object()) { d["card"]["quoteAssetId"] = nullptr; d["card"]["quoteAspect"] = nullptr; }
   d.erase("overlays"); d.erase("compare"); d.erase("privacyBoxes");  // stickers, privacy boxes and the before/after photos are content
@@ -36,6 +37,7 @@ Json projectFromTemplate(const Json& tmpl) {
     doc["video"]["segments"] = Json::array(); doc["video"]["subtitles"] = Json::array(); doc["video"]["lowerThirds"] = Json::array(); doc["video"]["freezeFrames"] = Json::array();
     doc["video"]["bgAudioPath"] = nullptr; doc["video"]["bgAudioName"] = nullptr;
     doc["video"]["voiceoverPath"] = nullptr; doc["video"]["voiceoverStartMs"] = 0; doc["video"]["voiceoverDurationMs"] = 0;
+    doc["video"]["voiceoverClips"] = Json::array();
   }
   if (doc.contains("card") && doc["card"].is_object()) { doc["card"]["quoteAssetId"] = nullptr; doc["card"]["quoteAspect"] = nullptr; }
   doc.erase("meta"); doc.erase("privacyBoxes");
@@ -119,7 +121,7 @@ Json applyTemplate(const Json& doc, const Json& tmpl) {
     if (doc["canvas"]["background"]["type"] == "image" && out["canvas"]["background"]["type"] == "image")
       out["canvas"]["background"]["assetId"] = doc["canvas"]["background"]["assetId"];
     if (doc.contains("video") && out.contains("video"))
-      for (auto k : {"trimStart", "trimEnd", "sourceDuration", "quoteAssetId", "quoteAspect", "quoteScale", "segments", "subtitles", "lowerThirds", "freezeFrames", "bgAudioPath", "bgAudioName", "voiceoverPath", "voiceoverStartMs", "voiceoverDurationMs"})
+      for (auto k : {"trimStart", "trimEnd", "sourceDuration", "quoteAssetId", "quoteAspect", "quoteScale", "segments", "subtitles", "lowerThirds", "freezeFrames", "bgAudioPath", "bgAudioName", "voiceoverPath", "voiceoverStartMs", "voiceoverDurationMs", "voiceoverClips"})
         if (doc["video"].contains(k)) out["video"][k] = doc["video"][k];
     if (doc.contains("card") && doc["card"].is_object()) {  // the project's own quote screenshot stays (photo / text cards)
       if (!out.contains("card") || !out["card"].is_object()) out["card"] = defaultCardSettings();
