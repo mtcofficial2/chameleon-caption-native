@@ -197,7 +197,8 @@ class _InspectorState extends State<Inspector> {
       InspectorPanel.social => _social(),
       InspectorPanel.scale => _scale(),
     };
-    return Column(mainAxisSize: MainAxisSize.min, children: [
+    final list = ListView(key: ValueKey('panel-${widget.panel.name}'), shrinkWrap: !widget.inline, padding: const EdgeInsets.only(bottom: 24), children: children);
+    return Column(mainAxisSize: widget.inline ? MainAxisSize.max : MainAxisSize.min, children: [
       if (!widget.inline)
         ProSheetHeader(
           title: widget.panel.title,
@@ -207,7 +208,7 @@ class _InspectorState extends State<Inspector> {
             ProIconButton(icon: Icons.redo_rounded, tooltip: 'Redo', onTap: s.canRedo ? () { s.redo(); _done(); } : null),
           ]),
         ),
-      Flexible(child: ListView(key: ValueKey('panel-${widget.panel.name}'), shrinkWrap: !widget.inline, padding: const EdgeInsets.only(bottom: 24), children: children)),
+      if (widget.inline) Expanded(child: list) else Flexible(child: list),
     ]);
   }
 
@@ -969,6 +970,7 @@ class _InspectorState extends State<Inspector> {
         ProToggle(label: 'Show footer handle', value: v['showBug'] == true, onChanged: (b) => put('/video/showBug', b)),
         input('Footer mark', '${v['footerText'] ?? ''}', (t) => put('/video/footerText', t), maxLength: 40),
       ])),
+      ..._social(),
     ];
   }
 
@@ -1208,7 +1210,7 @@ class _InspectorState extends State<Inspector> {
     final c = _card;
     final style = '${c['highlightStyle']}' == 'text' ? 'text' : 'marker';
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      Row(children: [
+      Wrap(spacing: 10, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
         OutlinedButton.icon(
           key: const ValueKey('highlight-selection'),
           onPressed: () {
@@ -1222,15 +1224,12 @@ class _InspectorState extends State<Inspector> {
           icon: const Icon(Icons.highlight_rounded, size: 18),
           label: const Text('Highlight selection'),
         ),
-        const SizedBox(width: 10),
-        Expanded(
-          child: SegmentedButton<String>(
-            key: const ValueKey('highlight-style'),
-            showSelectedIcon: false,
-            segments: const [ButtonSegment(value: 'marker', label: Text('Marker')), ButtonSegment(value: 'text', label: Text('Text'))],
-            selected: {style},
-            onSelectionChanged: (v) => _cardSet({'highlightStyle': v.first}),
-          ),
+        SegmentedButton<String>(
+          key: const ValueKey('highlight-style'),
+          showSelectedIcon: false,
+          segments: const [ButtonSegment(value: 'marker', label: Text('Marker')), ButtonSegment(value: 'text', label: Text('Text'))],
+          selected: {style},
+          onSelectionChanged: (v) => _cardSet({'highlightStyle': v.first}),
         ),
       ]),
       const SizedBox(height: 8),

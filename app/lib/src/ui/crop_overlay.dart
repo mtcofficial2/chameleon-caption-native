@@ -76,7 +76,7 @@ class _CropOverlayState extends State<CropOverlay> {
         key: const ValueKey('crop-overlay'),
         behavior: HitTestBehavior.opaque,
         onPanStart: (d) {
-          _active = _hit(d.localPosition, r, 28);
+          _active = _hit(d.localPosition, r, 44);
           setState(() => _dragging = true);
           HapticFeedback.selectionClick();
         },
@@ -161,14 +161,13 @@ class CropTrayBar extends StatelessWidget {
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         const Text('Drag any corner or edge. Free crop is unconstrained — pick a ratio only if you want one.', style: Pro.caption),
         const SizedBox(height: 10),
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: Row(children: [
-            for (final (label, _) in mediaCropPresets) ...[
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final (label, _) in mediaCropPresets)
               ProPill(key: ValueKey('media-crop-$label'), dense: true, label: label, on: preset == label, onTap: () => onPreset(label)),
-              const SizedBox(width: 8),
-            ],
-          ]),
+          ],
         ),
         const SizedBox(height: 10),
         Row(children: [

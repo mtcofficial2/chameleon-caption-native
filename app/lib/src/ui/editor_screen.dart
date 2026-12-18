@@ -87,6 +87,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
   late final Ticker _ticker = createTicker(_tick);
   final _sinceRequest = Stopwatch();
   final _head = TextEditingController();
+  final _pub = TextEditingController();
   final _headFocus = FocusNode();
   ui.Image? _frame;
   // zero-lag drag: layers rendered once per document revision, card layer moved on the GPU
@@ -313,6 +314,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     _video?.dispose();
     widget.state.saveCurrent();
     _head.dispose();
+    _pub.dispose();
     _headFocus.dispose();
     _frame?.dispose();
     _drag?.dispose();
@@ -331,6 +333,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     if (identical(_bound, ss)) return;
     _bound = ss;
     _head.text = _text(ss, 'headline');
+    _pub.text = _text(ss, 'masthead');
     _frame = null;
     _drag?.dispose();
     _drag = null;
@@ -664,7 +667,12 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     final doc = ss.document;
     final kind = DesignKind.fromId(doc['kind'] as String);
     final keyboard = MediaQuery.viewInsetsOf(context).bottom > 0;
-    return Stack(children: [
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _handleBack();
+      },
+      child: Stack(children: [
       ColoredBox(
       color: Cinema.bg,
       child: LayoutBuilder(builder: (context, box) {
@@ -672,12 +680,19 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
         final dur = _video?.duration ?? 0;
         final showPlay = !keyboard && kind == DesignKind.video && _video != null;
         final showTimeline = showPlay && dur > 0;
-        final reserve = 48.0 + (showPlay ? 56 : 0) + (showTimeline ? 92 : 0);
-        final maxTray = math.max(150.0, box.maxHeight - reserve - 110);
-        final trayH = math.min(box.maxHeight * (keyboard ? 0.55 : 0.34), maxTray);
+        final previewMin = box.maxHeight * (keyboard ? 0.34 : 0.42);
+        final chrome = 48.0 + (showPlay ? 52.0 : 0) + (showTimeline ? 118.0 : 0);
+        final trayH = (box.maxHeight - chrome - previewMin).clamp(140.0, keyboard ? 220.0 : 248.0);
+        final captionKeyboard = keyboard && tool == _DockTool.caption;
         return Column(children: [
           _topBar(ss, doc, kind),
-          Expanded(child: Padding(padding: const EdgeInsets.fromLTRB(8, 4, 8, 4), child: _stage(ss, kind))),
+          Expanded(
+            child: GestureDetector(
+              behavior: HitTestBehavior.translucent,
+              onTap: tool != null && !_cropEditing ? _closeTray : null,
+              child: Padding(padding: const EdgeInsets.fromLTRB(8, 4, 8, 4), child: _stage(ss, kind)),
+            ),
+          ),
           AnimatedSize(
             duration: const Duration(milliseconds: 280),
             curve: Curves.easeOutCubic,
@@ -686,17 +701,22 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
               if (showPlay) _transport(),
               if (showTimeline) _timeline(ss),
               if (!keyboard && tool == null && kind == DesignKind.photoGraphic) CarouselStrip(state: widget.state, projectId: doc['id'] as String),
-              if (tool == null)
+              if (captionKeyboard)
+                EditorCaptionInputBar(
+                  publisher: _pub,
+                  headline: _head,
+                  onPublisher: (t) => _setRole(ss, 'masthead', t),
+                  onHeadline: (t) => _setRole(ss, 'headline', t),
+                  onDone: () => FocusScope.of(context).unfocus(),
+                )
+              else if (tool == null)
                 if (keyboard) const SizedBox.shrink() else _dock(ss, kind)
               else
                 SizedBox(
                   height: trayH,
                   child: EditorToolTray(
                     title: _trayTitle(tool),
-                    onDone: () => setState(() {
-                      _tool = null;
-                      _cropEditing = false;
-                    }),
+                    onDone: _closeTray,
                     child: _trayChild(ss, kind, tool),
                   ),
                 ),
@@ -718,7 +738,8 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
             },
           ),
         ),
-    ]);
+    ]),
+    );
   }
 
   void _openTool(_DockTool tool) => setState(() {
@@ -739,7 +760,36 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
         _DockTool.more => 'More',
       };
 
-  void _syncHead(EditorSession ss) => _head.text = _text(ss, 'headline');
+  void _syncHead(EditorSession ss) {
+    _head.text = _text(ss, 'headline');
+    _pub.text = _text(ss, 'masthead');
+  }
+
+  void _closeTray() => setState(() {
+        _tool = null;
+        _cropEditing = false;
+      });
+
+  void _handleBack() {
+    if (_exporting) return;
+    if (_cropEditing) {
+      setState(() {
+        _cropEditing = false;
+        _hubPane = 'clip';
+      });
+      return;
+    }
+    if (_tool != null) {
+      _closeTray();
+      return;
+    }
+    widget.state.selectTab(AppTab.home);
+  }
+
+  void _setRole(EditorSession ss, String role, String value) {
+    final i = _idx(ss, role);
+    if (i >= 0 && ss.set('/blocks/$i/text', value)) _changed();
+  }
 
   Widget _topBar(EditorSession ss, Map<String, dynamic> doc, DesignKind kind) {
     final aspect = kind == DesignKind.captionCard ? 'Card' : '${doc['canvas']['aspectRatio'] ?? '9/16'}'.replaceAll('/', ':');
@@ -754,41 +804,70 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
           icon: const Icon(Icons.close_rounded, size: 22),
           tooltip: 'Back',
           visualDensity: VisualDensity.compact,
+          constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+          padding: EdgeInsets.zero,
         ),
         IconButton(
           onPressed: ss.canUndo ? () { ss.undo(); _syncHead(ss); _changed(); } : null,
           icon: const Icon(Icons.undo_rounded, size: 20),
           tooltip: 'Undo',
           visualDensity: VisualDensity.compact,
+          constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+          padding: EdgeInsets.zero,
         ),
         IconButton(
           onPressed: ss.canRedo ? () { ss.redo(); _syncHead(ss); _changed(); } : null,
           icon: const Icon(Icons.redo_rounded, size: 20),
           tooltip: 'Redo',
           visualDensity: VisualDensity.compact,
+          constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+          padding: EdgeInsets.zero,
         ),
-        const Spacer(),
-        InkWell(
-          key: const ValueKey('aspect-pill'),
-          borderRadius: BorderRadius.circular(8),
-          onTap: () {
-            _openTool(_DockTool.edit);
-            setState(() {
-              _hubPane = 'crop';
-              _cropEditing = true;
-              _liveCrop = MediaCrop.of(ss.document);
-            });
-          },
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-            child: Text(aspect, style: Pro.timecode.copyWith(fontSize: 12, color: Pro.text2, fontWeight: FontWeight.w600)),
+        if (_hasTweet(ss)) ...[
+          IconButton(
+            key: const ValueKey('edit-tweet'),
+            tooltip: 'Edit Tweet',
+            onPressed: () => _editTweet(ss),
+            icon: const Icon(Icons.alternate_email_rounded, size: 20),
+            visualDensity: VisualDensity.compact,
+            constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+            padding: EdgeInsets.zero,
           ),
-        ),
+          IconButton(
+            key: const ValueKey('edit-tweet-highlight'),
+            tooltip: 'Highlight',
+            onPressed: () => _editTweet(ss, focusText: true),
+            icon: const Icon(Icons.highlight_rounded, size: 20),
+            visualDensity: VisualDensity.compact,
+            constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+            padding: EdgeInsets.zero,
+          ),
+        ],
+        const Spacer(),
+        if (!_hasTweet(ss))
+          InkWell(
+            key: const ValueKey('aspect-pill'),
+            borderRadius: BorderRadius.circular(8),
+            onTap: () {
+              _openTool(_DockTool.edit);
+              setState(() {
+                _hubPane = 'crop';
+                _cropEditing = true;
+                _liveCrop = MediaCrop.of(ss.document);
+              });
+            },
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+              child: Text(aspect, style: Pro.timecode.copyWith(fontSize: 12, color: Pro.text2, fontWeight: FontWeight.w600)),
+            ),
+          ),
         ExportQueuePill(queue: widget.state.exports),
         PopupMenuButton<String>(
           key: const ValueKey('editor-more'),
           tooltip: 'More',
           icon: const Icon(Icons.more_horiz_rounded, size: 22),
+          padding: EdgeInsets.zero,
+          constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
           onSelected: (v) => _menu(ss, v),
           itemBuilder: (_) => [
             if (_hasTweet(ss)) const PopupMenuItem(key: ValueKey('menu-edit-tweet'), value: 'edit-tweet', child: Text('Edit Tweet')),
@@ -818,8 +897,8 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
         FilledButton(
           key: const ValueKey('export-button'),
           style: FilledButton.styleFrom(
-            minimumSize: const Size(84, 34),
-            padding: const EdgeInsets.symmetric(horizontal: 16),
+            minimumSize: const Size(72, 36),
+            padding: const EdgeInsets.symmetric(horizontal: 12),
             backgroundColor: Pro.accent,
             foregroundColor: Colors.white,
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
@@ -1038,6 +1117,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
       final v = _video;
       return Center(
         child: SizedBox(
+          key: const ValueKey('editor-stage'),
           width: dw,
           height: dh,
           child: ClipRect(
@@ -1059,7 +1139,10 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
             onPointerDown: movable ? (_) => _prepareLayers(ss) : null,
             child: GestureDetector(
             behavior: HitTestBehavior.opaque,
-            onTap: () => FocusScope.of(context).unfocus(),
+            onTap: () {
+              FocusScope.of(context).unfocus();
+              if (_tool != null && !_cropEditing) _closeTray();
+            },
             onDoubleTap: movable ? () => _resetPosition(ss) : null,
             onScaleStart: movable && !editingCrop
                 ? (d) {
@@ -1175,10 +1258,15 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
                   ),
                 ),
               if (kind == DesignKind.photoGraphic && bg['assetId'] == null)
-                Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
-                  FilledButton.tonalIcon(onPressed: _pickMedia, icon: const Icon(Icons.add_photo_alternate_outlined), label: const Text('Choose photo')),
-                  TextButton.icon(key: const ValueKey('use-video-instead'), onPressed: () => _switchMedia(ss, DesignKind.video), icon: const Icon(Icons.video_library_outlined, size: 18), label: const Text('Use a video instead')),
-                ])),
+                Center(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.all(12),
+                    child: Column(mainAxisSize: MainAxisSize.min, children: [
+                      FilledButton.tonalIcon(onPressed: _pickMedia, icon: const Icon(Icons.add_photo_alternate_outlined), label: const Text('Choose photo')),
+                      TextButton.icon(key: const ValueKey('use-video-instead'), onPressed: () => _switchMedia(ss, DesignKind.video), icon: const Icon(Icons.video_library_outlined, size: 18), label: const Text('Use a video instead')),
+                    ]),
+                  ),
+                ),
               if (isVideo && _clipMissing(ss))
                 Positioned(
                   top: 10,
@@ -1560,7 +1648,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
           },
         ),
         const SizedBox(height: 6),
-        EditorVoiceoverLane(hasTrack: Voiceover.of(_vid(ss)).hasTrack),
+        EditorVoiceoverLane(hasTrack: Voiceover.of(_vid(ss)).hasTrack, onTap: () => _openTool(_DockTool.sound)),
         const SizedBox(height: 4),
         const EditorCaptionTrack(),
       ]),
@@ -1651,34 +1739,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
       EditorTool(id: 'tool-templates', icon: Icons.dashboard_customize_outlined, label: 'Templates', onTap: () => _openTool(_DockTool.templates)),
       EditorTool(id: 'tool-more', icon: Icons.more_horiz_rounded, label: 'More', onTap: () => _openTool(_DockTool.more)),
     ];
-    return Column(mainAxisSize: MainAxisSize.min, children: [
-      if (_hasTweet(ss))
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
-          child: Row(children: [
-            Expanded(
-              child: OutlinedButton.icon(
-                key: const ValueKey('edit-tweet'),
-                style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(44), foregroundColor: Pro.text),
-                onPressed: () => _editTweet(ss),
-                icon: const Icon(Icons.alternate_email_rounded, size: 18),
-                label: const Text('Edit Tweet'),
-              ),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: OutlinedButton.icon(
-                key: const ValueKey('edit-tweet-highlight'),
-                style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(44), foregroundColor: Pro.text),
-                onPressed: () => _editTweet(ss, focusText: true),
-                icon: const Icon(Icons.highlight_rounded, size: 18),
-                label: const Text('Highlight'),
-              ),
-            ),
-          ]),
-        ),
-      EditorToolDock(tools: tools, selectedId: null),
-    ]);
+    return EditorToolDock(tools: tools, selectedId: null);
   }
 
   Widget _trayChild(EditorSession ss, DesignKind kind, _DockTool tool) {
@@ -1708,15 +1769,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
         selected: _captionPane,
         onSelect: (id) => setState(() => _captionPane = id),
       ),
-      if (_captionPane == 'brand')
-        Expanded(
-          child: Column(children: [
-            Expanded(child: _inlineInspector(ss, InspectorPanel.brand)),
-            Expanded(child: _inlineInspector(ss, InspectorPanel.social)),
-          ]),
-        )
-      else
-        Expanded(child: _inlineInspector(ss, panel)),
+      Expanded(child: _inlineInspector(ss, panel)),
     ]);
   }
 
@@ -1739,7 +1792,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
   }
 
   Widget _cropTray(EditorSession ss, DesignKind kind) {
-    return Column(children: [
+    return ListView(padding: EdgeInsets.zero, children: [
       CropTrayBar(
         preset: _cropPreset,
         onPreset: (label) {
@@ -1784,13 +1837,35 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
           _changed();
         },
       ),
-      Expanded(child: _inlineAspect(ss, kind)),
+      _canvasAspectRow(ss, kind),
     ]);
   }
 
-  Widget _inlineAspect(EditorSession ss, DesignKind kind) {
+  Widget _canvasAspectRow(EditorSession ss, DesignKind kind) {
     if (kind == DesignKind.captionCard) return const SizedBox.shrink();
-    return _inlineInspector(ss, InspectorPanel.layout);
+    final aspects = kind == DesignKind.video ? videoAspects : photoAspects;
+    final current = '${ss.document['canvas']['aspectRatio'] ?? '9/16'}';
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        const Text('Canvas ratio', style: Pro.eyebrow),
+        const SizedBox(height: 8),
+        Wrap(spacing: 8, runSpacing: 8, children: [
+          for (final a in aspects)
+            ProPill(
+              label: a.$1.replaceAll('/', ':'),
+              on: current == a.$1,
+              onTap: () {
+                ss.beginGroup();
+                ss.set('/canvas/aspectRatio', a.$1);
+                ss.set('/canvas/height', heightForAspect(a.$1));
+                ss.endGroup();
+                _changed();
+              },
+            ),
+        ]),
+      ]),
+    );
   }
 
   Widget _inlineInspector(EditorSession ss, InspectorPanel panel, {bool includeAudio = true}) {

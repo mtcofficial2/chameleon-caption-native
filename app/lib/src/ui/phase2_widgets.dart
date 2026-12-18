@@ -114,7 +114,7 @@ class TagFilterRow extends StatelessWidget {
   final ValueChanged<String> onSelect;
   @override
   Widget build(BuildContext context) => SizedBox(
-        height: 34,
+        height: 44,
         child: ListView.separated(
           key: const ValueKey('tag-filter-row'),
           scrollDirection: Axis.horizontal,

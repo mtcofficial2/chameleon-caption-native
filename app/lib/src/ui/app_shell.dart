@@ -29,14 +29,15 @@ class AppShell extends StatelessWidget {
         return PopScope(
           canPop: state.tab == AppTab.home,
           onPopInvokedWithResult: (didPop, _) {
-            if (!didPop) state.selectTab(AppTab.home);
+            if (didPop || state.tab == AppTab.studio) return;
+            state.selectTab(AppTab.home);
           },
           child: Scaffold(
             body: SafeArea(child: _LinkShareListener(state: state, child: body)),
             bottomNavigationBar: studio
                 ? null
                 : DecoratedBox(
-                    decoration: const BoxDecoration(border: Border(top: BorderSide(color: Color(0xFF262A33)))),
+                    decoration: const BoxDecoration(border: Border(top: BorderSide(color: Color(0x14FFFFFF)))),
                     child: NavigationBar(
                       selectedIndex: navTabs.indexOf(state.tab).clamp(0, navTabs.length - 1),
                       onDestinationSelected: (i) => state.selectTab(navTabs[i]),

@@ -295,7 +295,12 @@ class _XLinkScreenState extends State<XLinkScreen> {
         _setQuoted(p.quoted);
       });
     } on Object catch (e) {
-      if (mounted) setState(() => _error = '$e');
+      if (mounted) {
+        final raw = '$e';
+        setState(() => _error = raw.contains('video') || raw.contains('Video')
+            ? 'That post has no downloadable video, or the download failed. Try another link, or use the photo card.'
+            : 'Could not open that X link. Check the URL and your connection, then try again.');
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -734,13 +739,44 @@ class _XLinkScreenState extends State<XLinkScreen> {
           onSubmitted: (_) => _fetch(),
         ),
         const SizedBox(height: 12),
-        FilledButton.icon(
-          key: const ValueKey('x-fetch'),
-          onPressed: _busy ? null : _fetch,
-          icon: _busy ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.download_rounded, size: 18),
-          label: Text(_busy ? 'Loading...' : (_edit ? 'Re-fetch from link (replaces your edits)' : 'Fetch post')),
-        ),
-        if (_error != null) Padding(padding: const EdgeInsets.only(top: 10), child: Text(_error!, key: const ValueKey('x-error'), style: Pro.caption.copyWith(color: const Color(0xFFFF6B6B)))),
+        Row(children: [
+          Expanded(
+            child: OutlinedButton.icon(
+              key: const ValueKey('x-paste'),
+              onPressed: _busy
+                  ? null
+                  : () async {
+                      HapticFeedback.selectionClick();
+                      final d = await Clipboard.getData(Clipboard.kTextPlain);
+                      if (d?.text != null) setState(() => _url.text = d!.text!.trim());
+                    },
+              icon: const Icon(Icons.content_paste_rounded, size: 18),
+              label: const Text('Paste'),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            flex: 2,
+            child: FilledButton.icon(
+              key: const ValueKey('x-fetch'),
+              onPressed: _busy ? null : _fetch,
+              icon: _busy ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)) : const Icon(Icons.download_rounded, size: 18),
+              label: Text(_busy ? 'Loading…' : (_edit ? 'Re-fetch' : 'Fetch post')),
+            ),
+          ),
+        ]),
+        if (_busy) const Padding(padding: EdgeInsets.only(top: 12), child: LinearProgressIndicator(minHeight: 3)),
+        if (_error != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 12),
+            child: DecoratedBox(
+              decoration: BoxDecoration(color: const Color(0x22E5484D), borderRadius: BorderRadius.circular(12), border: Border.all(color: const Color(0x55E5484D))),
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Text(_error!, key: const ValueKey('x-error'), style: Pro.caption.copyWith(color: const Color(0xFFFF8A8A))),
+              ),
+            ),
+          ),
         if (p != null) ...[
           const SizedBox(height: 20),
           if (p.hasVideo && widget.allowVideo && !_edit) _videoBlock(p),
