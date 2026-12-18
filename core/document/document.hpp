@@ -9,7 +9,7 @@ const char* kindName(Kind k);
 std::optional<Kind> kindFromName(const std::string& s);
 
 struct FontChoice { const char* id; const char* name; const char* group; };
-// Accurate labels: "sans" is the system UI face (Segoe UI / Roboto / SF), "figtree" is Figtree.
+// Accurate labels: "sans" is the system UI face (Segoe UI / Roboto / SF), "oxygen" is Oxygen (default for new designs), "figtree" is Figtree.
 const std::vector<FontChoice>& fontCatalog();
 bool isFontToken(const std::string& id);
 // "custom:<slug>" (slug: a-z 0-9 '-', 1-48 chars) for a user-imported TrueType/OpenType font.
@@ -112,10 +112,14 @@ int privacyCellPx(double strength, int w, int h);
 // Wave 2 Phase D (optional, backwards-compatible):
 // - video: autoDuck bool, duckDb -6|-12|-18 (Low/Medium/Strong), voiceoverPath|null, voiceoverStartMs (edit timeline),
 //   voiceoverDurationMs, voiceoverVolume 0..2, originalVolume 0..1 (clip gain while the voiceover plays), audioCleanup bool.
+//   voiceoverClips [{id, path, startMs, durationMs, inMs, outMs, volume}] (v2.3.1; empty = fall back to the single-clip keys).
 // - top-level "waveform" {enabled, style bars|mirror|pill, color, yPos 0.1..0.9, height 0.04..0.16} (video + photo reels).
 extern const char* const kWaveformStyles[3];
 extern const double kDuckLevels[3];
 constexpr double kDuckDbDefault = -12, kVoiceoverVolumeMax = 2.0;
+constexpr size_t kMaxVoiceoverClips = 16;
+constexpr int64_t kMinVoiceoverMs = 120;
+Json readVoiceoverClips(const Json& value, double fallbackVolume);
 constexpr double kWaveformYMin = 0.1, kWaveformYMax = 0.9, kWaveformYDefault = 0.78, kWaveformHMin = 0.04, kWaveformHMax = 0.16, kWaveformHDefault = 0.08;
 Json defaultWaveform();
 Json readWaveform(const Json& value);

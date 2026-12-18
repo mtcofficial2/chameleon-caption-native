@@ -357,9 +357,8 @@ class MainActivity : FlutterActivity() {
                                     blurBg = a["blurBg"] == true, blurRadius = d("blurRadius", 0.5),
                                     grade = GradeParams.of(a["grade"] as Map<*, *>?), boxes = PrivacyBoxParam.list(a["privacyBoxes"] as List<*>?),
                                     transition = (a["transition"] as String?) ?: "none", transitionMs = ((a["transitionMs"] as Number?) ?: 400).toInt(),
-                                    voiceover = (a["voiceover"] as Map<*, *>?)?.let { vo -> MediaSources.present(vo["path"] as String?)?.takeIf { File(it).isFile && File(it).length() > 0 }?.let { path ->
-                                        VoiceoverParams(path, ((vo["startOutMs"] as Number?) ?: 0).toLong() * 1000, ((vo["durationMs"] as Number?) ?: 0).toLong() * 1000,
-                                            ((vo["volume"] as Number?) ?: 1.0).toDouble().coerceIn(0.0, 2.0), ((vo["originalVolume"] as Number?) ?: 1.0).toDouble().coerceIn(0.0, 1.0)) } },
+                                    voiceover = parseVoiceovers(a).firstOrNull(),
+                                    voiceovers = parseVoiceovers(a),
                                     autoDuck = a["autoDuck"] == true, duckDb = d("duckDb", -12.0).coerceIn(-24.0, 0.0),
                                     audioCleanup = a["audioCleanup"] == true,
                                     waveform = WaveformParams.of(a["waveform"] as Map<*, *>?),
@@ -454,11 +453,9 @@ class MainActivity : FlutterActivity() {
                                 for (sg in segs) MediaSources.requireReadable(sg.path, "video clip")
                                 val speed = d("speed", 1.0)
                                 val freezes = (a["freezeFrames"] as List<*>?)?.mapNotNull { f -> (f as? Map<*, *>)?.let { ((((it["atMs"] as Number?) ?: 0).toDouble() * 1000.0 / speed).toLong()) to (((it["durationMs"] as Number?) ?: 2500).toLong().coerceIn(1000, 5000) * 1000) } } ?: emptyList()
-                                val vo = (a["voiceover"] as Map<*, *>?)?.let { v -> MediaSources.present(v["path"] as String?)?.takeIf { File(it).isFile && File(it).length() > 0 }?.let { path ->
-                                    VoiceoverParams(path, ((v["startOutMs"] as Number?) ?: 0).toLong() * 1000, ((v["durationMs"] as Number?) ?: 0).toLong() * 1000,
-                                        ((v["volume"] as Number?) ?: 1.0).toDouble().coerceIn(0.0, 2.0), ((v["originalVolume"] as Number?) ?: 1.0).toDouble().coerceIn(0.0, 1.0)) } }
+                                val vos = parseVoiceovers(a)
                                 val mix = AudioMixer(segs, speed, d("clipVolume", 1.0), d("fadeIn", 0.0), d("fadeOut", 0.0), MediaSources.present(a["bgAudio"] as String?), d("bgVolume", 0.25), { exportCancel },
-                                    freezes, voiceover = vo, autoDuck = a["autoDuck"] == true, duckDb = d("duckDb", -12.0).coerceIn(-24.0, 0.0), cleanup = a["audioCleanup"] == true,
+                                    freezes, voiceover = vos.firstOrNull(), voiceovers = vos, autoDuck = a["autoDuck"] == true, duckDb = d("duckDb", -12.0).coerceIn(-24.0, 0.0), cleanup = a["audioCleanup"] == true,
                                     wavPath = if (wavFmt) out.absolutePath else null) { p -> runOnUiThread { mediaChannel.invokeMethod("exportProgress", p) } }.run()
                                     ?: throw IllegalStateException("This clip has no audio to extract")
                                 if (!wavFmt) {
@@ -514,6 +511,28 @@ class MainActivity : FlutterActivity() {
     private var voSink: EventChannel.EventSink? = null
     private var voPermResult: MethodChannel.Result? = null
     private var voPreview: android.media.MediaPlayer? = null
+    private val voSync = VoiceoverPreview()
+
+    private fun parseVoiceover(vo: Map<*, *>?): VoiceoverParams? {
+        val path = MediaSources.present(vo?.get("path") as String?)?.takeIf { File(it).isFile && File(it).length() > 0 } ?: return null
+        val inMs = ((vo?.get("inMs") as Number?) ?: 0).toLong()
+        val outMs = ((vo?.get("outMs") as Number?) ?: 0).toLong()
+        return VoiceoverParams(
+            path,
+            ((vo?.get("startOutMs") as Number?) ?: 0).toLong() * 1000,
+            ((vo?.get("durationMs") as Number?) ?: 0).toLong() * 1000,
+            ((vo?.get("volume") as Number?) ?: 1.0).toDouble().coerceIn(0.0, 2.0),
+            ((vo?.get("originalVolume") as Number?) ?: 1.0).toDouble().coerceIn(0.0, 1.0),
+            inMs * 1000,
+            if (outMs > inMs) outMs * 1000 else 0,
+        )
+    }
+
+    private fun parseVoiceovers(a: Map<*, *>): List<VoiceoverParams> {
+        val many = (a["voiceovers"] as List<*>?)?.mapNotNull { parseVoiceover(it as? Map<*, *>) } ?: emptyList()
+        if (many.isNotEmpty()) return many
+        return listOfNotNull(parseVoiceover(a["voiceover"] as Map<*, *>?))
+    }
 
     private fun setupVoiceover(engine: FlutterEngine) {
         EventChannel(engine.dartExecutor.binaryMessenger, "chameleon/voiceover/levels").setStreamHandler(object : EventChannel.StreamHandler {
@@ -543,7 +562,18 @@ class MainActivity : FlutterActivity() {
                     voPreview?.release()
                     voPreview = android.media.MediaPlayer().apply { setDataSource(call.argument<String>("path")!!); prepare(); start(); setOnCompletionListener { it.release(); if (voPreview === it) voPreview = null } }
                 }.fold({ result.success(true) }, { result.error("preview", it.message, null) })
-                "stopPreview" -> { runCatching { voPreview?.release() }; voPreview = null; result.success(null) }
+                "stopPreview" -> { runCatching { voPreview?.release() }; voPreview = null; voSync.stop(); result.success(null) }
+                "syncPreview" -> runCatching {
+                    val clips = VoiceoverPreview.parse(call.argument<List<*>>("clips"))
+                    voSync.sync(
+                        clips,
+                        (call.argument<Number>("timelineMs") ?: 0).toInt(),
+                        call.argument<Boolean>("playing") == true,
+                        (call.argument<Number>("speed") ?: 1).toDouble(),
+                        call.argument<Boolean>("muted") == true,
+                    )
+                }.fold({ result.success(null) }, { result.error("preview", it.message, null) })
+                "stopSync" -> { voSync.stop(); result.success(null) }
                 "waveformEnvelope" -> io.execute {
                     val r = runCatching { waveformEnvelope(call.arguments as Map<*, *>) }
                     runOnUiThread { r.fold({ result.success(it) }, { result.error("envelope", it.message, null) }) }

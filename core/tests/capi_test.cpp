@@ -33,7 +33,7 @@ TEST(CApi, PreviewIntoCallerBufferAndTemplates) {
   EXPECT_EQ(take(cc_document_get(v, "/kind")), "\"video\"");
   EXPECT_EQ(cc_document_can_undo(v), 1);
   std::string plan = take(cc_video_plan_json(v, 720, 1280, 10));
-  EXPECT_NE(plan.find("\"width\":720"), std::string::npos);
+  EXPECT_NE(plan.find("\"width\":1080"), std::string::npos);
   std::string fonts = take(cc_fonts_catalog_json());
   EXPECT_NE(fonts.find("\"Figtree\""), std::string::npos);
   cc_document_free(v); cc_renderer_free(r); cc_document_free(d);

@@ -21,6 +21,8 @@ TEST(Document, StartersValidateForAllThreeFormats) {
   EXPECT_EQ(vid["video"]["frame"], "newsroom");
   EXPECT_EQ(vid["video"]["exportQuality"], "1080");
   EXPECT_EQ(vid["video"]["date"], "2026-12-12");
+  EXPECT_EQ(vid["blocks"][0]["font"]["family"], "oxygen");
+  EXPECT_EQ(vid["blocks"][1]["font"]["family"], "oxygen");
 }
 TEST(Document, RejectsNewerSchemaAndMissingHeadline) {
   Json d = Json::parse(kWebCaptionCard);

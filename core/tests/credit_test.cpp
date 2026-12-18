@@ -157,6 +157,7 @@ TEST_F(Credit, EmptyHeadlineBoxStaysAndJoinsThePublisherBar) {
     EXPECT_EQ(find(L, "credit"), nullptr);
     EXPECT_GT(hd->h, 20.f);  // the empty white headline box is never hidden
     EXPECT_FALSE(hd->lines.empty());
+    EXPECT_TRUE(hd->lines.front().text.empty());  // no fake placeholder copy
     EXPECT_NEAR(hd->y, mast->y + mast->h, 0.5);
     if (auto ft = find(L, "footer")) EXPECT_NEAR(ft->y, hd->y + hd->h, 0.5);
   }

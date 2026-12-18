@@ -388,6 +388,21 @@ Map<String, Object?> sanitizeExportAudio(Map<String, Object?> args, bool Functio
   } else if (vo != null) {
     out.remove('voiceover');
   }
+  final vos = out['voiceovers'];
+  if (vos is List) {
+    final kept = [
+      for (final e in vos)
+        if (e is Map && hasMediaPath(e['path']) && readable('${e['path']}')) e,
+    ];
+    if (kept.isEmpty) {
+      out.remove('voiceovers');
+    } else {
+      out['voiceovers'] = kept;
+      out['voiceover'] ??= kept.first;
+    }
+  } else if (vos != null) {
+    out.remove('voiceovers');
+  }
   return out;
 }
 

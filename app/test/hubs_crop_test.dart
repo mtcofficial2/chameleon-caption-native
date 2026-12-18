@@ -1,6 +1,8 @@
 import 'package:chameleon_studio/src/crop.dart';
 import 'package:chameleon_studio/src/ui/crop_overlay.dart';
 import 'package:chameleon_studio/src/ui/editor_chrome.dart';
+import 'package:chameleon_studio/src/ui/voiceover_track.dart';
+import 'package:chameleon_studio/src/wave2d.dart';
 import 'package:chameleon_studio/theme/pro_studio_theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -114,17 +116,30 @@ void main() {
     expect(crop.isIdentity, isFalse);
   });
 
-  testWidgets('voiceover lane sits as its own track and export progress uses the cropped aspect', (tester) async {
-    await tester.pumpWidget(const MaterialApp(
+  testWidgets('voiceover track sits under the timeline and export progress uses the cropped aspect', (tester) async {
+    await tester.pumpWidget(MaterialApp(
       home: Scaffold(
         body: Column(children: [
-          EditorVoiceoverLane(hasTrack: true),
-          Expanded(child: ExportProgressStage(progress: 0.4, aspect: 1, label: 'Exporting')),
+          EditorVoiceoverTrack(
+            duration: 10,
+            clips: [VoiceoverClip.recorded('/a.wav', 1000, 2000, id: 'take-1')],
+            speed: 1,
+            multi: false,
+            trimStart: 0,
+            segIndex: 0,
+            segs: const [],
+            selectedId: null,
+            onSelect: (_) {},
+            onMove: (_, __) {},
+            onTrimStart: (_, __) {},
+            onTrimEnd: (_, __) {},
+          ),
+          const Expanded(child: ExportProgressStage(progress: 0.4, aspect: 1, label: 'Exporting')),
         ]),
       ),
     ));
-    expect(find.byKey(const ValueKey('voiceover-lane')), findsOneWidget);
-    expect(find.text('Voiceover'), findsOneWidget);
+    expect(find.byKey(const ValueKey('voiceover-track')), findsOneWidget);
+    expect(find.byKey(const ValueKey('vo-clip-take-1')), findsOneWidget);
     expect(find.byKey(const ValueKey('export-progress-stage')), findsOneWidget);
     expect(find.text('40%'), findsOneWidget);
     expect(Cinema.bg, const Color(0xFF09090D));

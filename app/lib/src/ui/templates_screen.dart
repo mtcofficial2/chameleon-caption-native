@@ -104,7 +104,7 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
             key: const ValueKey('template-search'),
             onChanged: (v) => setState(() => _query = v.trim()),
             style: Pro.body,
-            decoration: const InputDecoration(isDense: true, prefixIcon: Icon(Icons.search_rounded, size: 18), hintText: 'Search templates', border: OutlineInputBorder(), contentPadding: EdgeInsets.symmetric(vertical: 8)),
+            decoration: const InputDecoration(isDense: true, prefixIcon: Icon(Icons.search_rounded, size: 18), hintText: 'Search templates', contentPadding: EdgeInsets.symmetric(vertical: 12)),
           ),
           const SizedBox(height: 10),
           SizedBox(

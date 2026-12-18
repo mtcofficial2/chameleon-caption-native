@@ -1,3 +1,5 @@
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -10,6 +12,7 @@ import '../wave3a.dart';
 import 'wave2c_widgets.dart';
 import 'wave3c_widgets.dart';
 import '../wave3c.dart';
+import 'export_progress_screen.dart';
 import 'pro_widgets.dart';
 import 'theme.dart';
 
@@ -53,15 +56,16 @@ class ExportActions {
 
 /// Screen 7: Export & Share. PNG (C++ renderer) or MP4 (hardware MediaCodec via VideoExporter.kt) with
 /// platform presets, multi-ratio batch, cover frame, background queue and the companion post caption.
-Future<void> showExportSheet(BuildContext context, {required EditorSession session, required ExportActions actions, required VoidCallback onChanged}) {
-  return showProSheet(context, heightFactor: 0.9, builder: (_) => _ExportSheet(session: session, actions: actions, onChanged: onChanged));
+Future<void> showExportSheet(BuildContext context, {required EditorSession session, required ExportActions actions, required VoidCallback onChanged, ui.Image? preview}) {
+  return showProSheet(context, heightFactor: 0.9, builder: (_) => _ExportSheet(session: session, actions: actions, onChanged: onChanged, preview: preview));
 }
 
 class _ExportSheet extends StatefulWidget {
-  const _ExportSheet({required this.session, required this.actions, required this.onChanged});
+  const _ExportSheet({required this.session, required this.actions, required this.onChanged, this.preview});
   final EditorSession session;
   final ExportActions actions;
   final VoidCallback onChanged;
+  final ui.Image? preview;
   @override
   State<_ExportSheet> createState() => _ExportSheetState();
 }
@@ -207,16 +211,58 @@ class _ExportSheetState extends State<_ExportSheet> {
 
   Future<void> _run(Future<List<ExportOutcome>> Function() job) async {
     setState(() { _busy = true; _error = null; _done = const []; _status = null; });
+    final layout = widget.session.layout();
+    final fw = (layout['frame']['width'] as num?)?.toDouble() ?? 9;
+    final fh = (layout['frame']['height'] as num?)?.toDouble() ?? 16;
+    final crop = MediaCrop.of(widget.session.document);
+    final aspect = fh <= 0 ? 9 / 16 : (crop.isActive ? (fw * crop.width) / (fh * crop.height) : fw / fh);
+    final progress = ValueNotifier<double>(0);
+    final status = ValueNotifier<String>(_mp4 ? 'Exporting video… Keep Chameleon Studio open' : 'Exporting… Keep Chameleon Studio open');
+    final done = ValueNotifier<bool>(false);
+    final error = ValueNotifier<String?>(null);
+    void syncProgress() => progress.value = MediaService.exportProgress.value;
+    MediaService.exportProgress.addListener(syncProgress);
+    final overlay = mounted
+        ? showExportProgressScreen(
+            context,
+            aspectRatio: aspect,
+            progress: progress,
+            status: status,
+            done: done,
+            error: error,
+            preview: widget.preview,
+            onCancel: () {
+              MediaService.cancelExport().catchError((Object _) {});
+            },
+            onShare: () {
+              final saved = [for (final d in _done) if (d.saved != null) d.saved!];
+              if (saved.isEmpty) return;
+              (saved.length == 1 ? MediaService.share(saved.first) : MediaService.shareMany(saved)).catchError((Object _) {});
+            },
+          )
+        : Future<void>.value();
     try {
       final r = await job();
       HapticFeedback.mediumImpact();
+      progress.value = 1;
+      status.value = r.isEmpty ? 'Saved' : r.first.summary;
+      done.value = true;
       if (mounted) setState(() => _done = r);
     } on PlatformException catch (e) {
-      if (mounted) setState(() => _error = e.code == 'cancelled' ? 'Export cancelled' : 'Export failed: ${e.message}');
+      final msg = e.code == 'cancelled' ? 'Export cancelled' : 'Export failed: ${e.message}';
+      error.value = msg;
+      if (mounted) setState(() => _error = msg);
     } on Object catch (e) {
+      error.value = 'Export failed: $e';
       if (mounted) setState(() => _error = 'Export failed: $e');
     } finally {
+      MediaService.exportProgress.removeListener(syncProgress);
       if (mounted) setState(() { _busy = false; _status = null; });
+      await overlay;
+      progress.dispose();
+      status.dispose();
+      done.dispose();
+      error.dispose();
     }
   }
 
