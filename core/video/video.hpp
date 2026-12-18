@@ -1,6 +1,7 @@
 #pragma once
 #include <atomic>
 #include <functional>
+#include <memory>
 #include <thread>
 #include "document/document.hpp"
 #include "render/renderer.hpp"
@@ -19,7 +20,8 @@ struct PipelineStats { size_t frames = 0, peakInFlight = 0, allocatedBuffers = 0
 // Two-stage streaming pipeline: decode thread -> bounded pool (2..4 frames) -> composite+encode.
 // Returns 0 ok, 5 cancelled, 7 failure.
 int runPipeline(FrameSource& src, FrameSink& sink, const Bitmap& overlay, BitmapPool& pool, int w, int h,
-                double trimStart, double trimEnd, std::atomic<bool>& cancel, const std::function<void(double)>& progress, PipelineStats* stats);
+                double trimStart, double trimEnd, std::atomic<bool>& cancel, const std::function<void(double)>& progress, PipelineStats* stats,
+                const std::function<std::shared_ptr<const Bitmap>(double pts)>& overlayAt = nullptr);
 
 bool ffmpegAvailable();
 bool probeVideo(const std::string& path, double& dur, int& w, int& h, double& fps, bool& audio, int& rotation);

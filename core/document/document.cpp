@@ -1,5 +1,6 @@
 #include <cctype>
 #include "document/document.hpp"
+#include "render/caption_motion.hpp"
 #include <algorithm>
 #include <cmath>
 #include <regex>
@@ -925,6 +926,8 @@ ValidationResult validateDesign(const Json& value) {
   if (auto v = scaleIn(at(overlay, "headlineScale"), kTextScaleMin, kTextScaleMax)) o["headlineScale"] = num(*v);
   if (auto v = scaleIn(at(overlay, "footerScale"), kTextScaleMin, kTextScaleMax)) o["footerScale"] = num(*v);
   o["radius"] = num(*radius); o["shadow"] = shadow;
+  Json motion = readCaptionMotionOverlay(overlay);
+  for (auto it = motion.begin(); it != motion.end(); ++it) o[it.key()] = it.value();
   doc["overlay"] = o;
   Json e; e["format"] = at(exp, "format") == "mp4" ? "mp4" : "png"; e["pixelRatio"] = num(*pixelRatio); e["filename"] = *filename;
   doc["export"] = e;

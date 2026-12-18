@@ -64,7 +64,7 @@ static void ensureCard(Json& out) { if (!out.contains("card") || !out["card"].is
 static void transferMediaLook(Json& out, const Json& src) {
   const bool outVideo = out.at("kind") == "video", srcVideo = src.at("kind") == "video";
   // card geometry: width, corner radius, shadow, text scales and a dragged position
-  for (auto k : {"widthPercent", "topPercent", "radius", "shadow", "captionScale", "publisherScale", "headlineScale", "footerScale"})
+  for (auto k : {"widthPercent", "topPercent", "radius", "shadow", "captionScale", "publisherScale", "headlineScale", "footerScale", "cardMotion", "cardMotionSpeed", "publisherHighlight"})
     if (src["overlay"].contains(k)) out["overlay"][k] = src["overlay"][k];
   double cx = 0, cy = 0; bool hasPos = false;
   if (srcVideo && src.contains("video") && src["video"].is_object() && src["video"].contains("captionX") && src["video"].contains("captionY")) {

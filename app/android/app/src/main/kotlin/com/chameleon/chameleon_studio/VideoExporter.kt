@@ -119,6 +119,8 @@ class VideoExporter(
     private val crop: FrameCrop = FrameCrop.identity,
     private val origW: Int = 0,
     private val origH: Int = 0,
+    /** v2.5.0: live C++ overlay raster when card motion / publisher highlight animation is active. */
+    private val overlayRaster: OverlayRaster? = null,
 ) {
     private val introUs: Long = stinger?.introUs ?: 0L
     private var stingerGl: StingerGl? = null
@@ -420,6 +422,7 @@ class VideoExporter(
             post?.release()
             stingerGl?.release()
             releaseEgl(); encSurface.release()
+            overlayRaster?.close()
         }
         Log.i("ChameleonExport", "frames=" + frames + " out=" + w + "x" + h + " segments=" + segments.size + " speed=" + speed + " audio=" + (muxAudio >= 0) + " passthrough=" + pass)
         return mapOf("frames" to frames, "width" to w, "height" to h, "audio" to (muxAudio >= 0), "durationMs" to ((totalOutUs + introUs + (stinger?.outroUs ?: 0L)) / 1000))
@@ -608,8 +611,18 @@ class VideoExporter(
         }
     }
 
+    private fun refreshMotionOverlay(tlUs: Long) {
+        val raster = overlayRaster ?: return
+        val bmp = raster.bitmap(fitW, fitH, tlMs(tlUs)) ?: return
+        if (overlayTex == 0) overlayTex = upload(bmp) else {
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, overlayTex)
+            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+        }
+    }
+
     private fun drawOverlays(outUs: Long, tlUs: Long) {
-        if (layerTex[1] != 0) {
+        refreshMotionOverlay(tlUs)
+        if (overlayRaster == null && layerTex[1] != 0) {
             val (alpha, dy) = cardAnim(animation, tlUs / 1_000_000.0)
             drawLayer(layerTex[0], 1f)
             drawLayer(layerTex[1], alpha.toFloat(), dy.toFloat())

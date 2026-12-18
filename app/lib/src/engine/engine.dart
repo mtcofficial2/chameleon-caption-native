@@ -358,6 +358,12 @@ class FfiSession implements EditorSession {
     f(h, ms == null ? -1.0 : ms.toDouble());
   }
 
+  /// v2.5.0: caption-card animation clock (ms). Null uses the sticker playhead / poster frame.
+  void setAnimMs(int? ms) {
+    final f = openCoreLibrary().lookupFunction<Void Function(Pointer<Void>, Double), void Function(Pointer<Void>, double)>('cc_document_set_anim_ms');
+    f(h, ms == null ? -1.0 : ms.toDouble());
+  }
+
   /// v2.2.2: transparent full-frame PNG with only the stickers [ids] (a timed MP4 layer).
   Future<String?> exportStickersPng(List<String> ids, String path) async {
     final r = _renderer.address, d = h.address, j = jsonEncode(ids);

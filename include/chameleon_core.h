@@ -98,6 +98,8 @@ CC_API uint64_t cc_renderer_overlay_rasterizations(const cc_renderer* r);
 /* v2.2.2: live-preview playhead (edit-timeline ms) for timed stickers; < 0 shows every sticker. Affects the preview
  * and layer renders only, never cc_render_png. */
 CC_API void cc_document_set_time_ms(cc_document* doc, double ms);
+/* v2.5.0: caption-card animation clock (ms). < 0 falls back to the sticker playhead, then to a settled poster frame. */
+CC_API void cc_document_set_anim_ms(cc_document* doc, double ms);
 /* v2.2.2: renders only the stickers whose ids are in ids_json (a JSON array; NULL = all) on a transparent frame at the
  * PNG export scale (a timed sticker layer for the MP4 exporters). */
 /* v2.2.3: branded intro / outro stinger card PNG; opts_json {width,height,kind,title,subtitle,accent,logoPath}. */

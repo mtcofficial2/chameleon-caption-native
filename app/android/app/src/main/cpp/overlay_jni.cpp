@@ -1,0 +1,57 @@
+// JNI: re-raster the C++ caption overlay at a timeline time so MP4 export stays frame-accurate
+// when a card animation or publisher word highlight is active.
+#include <jni.h>
+#include <string>
+#include <vector>
+#include "chameleon_core.h"
+
+namespace {
+std::string jstr(JNIEnv* env, jstring s) {
+  if (!s) return {};
+  const char* c = env->GetStringUTFChars(s, nullptr);
+  std::string out = c ? c : "";
+  if (c) env->ReleaseStringUTFChars(s, c);
+  return out;
+}
+}  // namespace
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_chameleon_chameleon_1studio_OverlayRaster_nativeOpen(JNIEnv* env, jclass, jstring json) {
+  std::string j = jstr(env, json);
+  cc_document* d = cc_document_from_json(j.c_str());
+  return reinterpret_cast<jlong>(d);
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_chameleon_chameleon_1studio_OverlayRaster_nativeRenderer(JNIEnv*, jclass) {
+  return reinterpret_cast<jlong>(cc_renderer_new(2));
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_chameleon_chameleon_1studio_OverlayRaster_nativeAsset(JNIEnv* env, jclass, jlong renderer, jstring id, jstring path) {
+  if (!renderer) return;
+  std::string i = jstr(env, id), p = jstr(env, path);
+  cc_renderer_set_asset(reinterpret_cast<cc_renderer*>(renderer), i.c_str(), p.c_str());
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_chameleon_chameleon_1studio_OverlayRaster_nativeRender(JNIEnv* env, jclass, jlong renderer, jlong doc, jint w, jint h, jdouble timeMs) {
+  if (!renderer || !doc || w <= 0 || h <= 0) return nullptr;
+  cc_document_set_anim_ms(reinterpret_cast<cc_document*>(doc), timeMs);
+  cc_document_set_time_ms(reinterpret_cast<cc_document*>(doc), timeMs);
+  std::vector<uint8_t> buf(static_cast<size_t>(w) * h * 4);
+  uint32_t ow = 0, oh = 0;
+  cc_status rc = cc_render_preview_rgba(reinterpret_cast<cc_renderer*>(renderer), reinterpret_cast<cc_document*>(doc),
+                                        static_cast<uint32_t>(w), static_cast<uint32_t>(h), buf.data(), static_cast<uint32_t>(w) * 4, &ow, &oh);
+  if (rc != CC_OK || ow == 0 || oh == 0) return nullptr;
+  jbyteArray out = env->NewByteArray(static_cast<jsize>(ow * oh * 4));
+  if (!out) return nullptr;
+  env->SetByteArrayRegion(out, 0, static_cast<jsize>(ow * oh * 4), reinterpret_cast<jbyte*>(buf.data()));
+  return out;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_chameleon_chameleon_1studio_OverlayRaster_nativeClose(JNIEnv*, jclass, jlong renderer, jlong doc) {
+  if (renderer) cc_renderer_free(reinterpret_cast<cc_renderer*>(renderer));
+  if (doc) cc_document_free(reinterpret_cast<cc_document*>(doc));
+}

@@ -60,13 +60,13 @@ void main() {
     expect(opened, 'caption');
   });
 
-  testWidgets('caption hub sub-pills keep Text Style Scale and Brand together', (tester) async {
+  testWidgets('caption hub sub-pills keep Text Style Scale Animate and Brand together', (tester) async {
     var pane = 'text';
     await tester.pumpWidget(MaterialApp(
       home: Scaffold(
         body: StatefulBuilder(builder: (context, set) {
           return EditorSubPills(
-            items: const [('text', 'Text'), ('style', 'Style'), ('scale', 'Scale & Date'), ('brand', 'Brand')],
+            items: const [('text', 'Text'), ('style', 'Style'), ('scale', 'Scale & Date'), ('animate', 'Animate'), ('brand', 'Brand')],
             selected: pane,
             onSelect: (id) => set(() => pane = id),
           );
@@ -76,10 +76,11 @@ void main() {
     expect(find.text('Text'), findsOneWidget);
     expect(find.text('Style'), findsOneWidget);
     expect(find.text('Scale & Date'), findsOneWidget);
+    expect(find.text('Animate'), findsOneWidget);
     expect(find.text('Brand'), findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey('hub-pill-brand')));
+    await tester.tap(find.byKey(const ValueKey('hub-pill-animate')));
     await tester.pump();
-    expect(pane, 'brand');
+    expect(pane, 'animate');
   });
 
   testWidgets('crop overlay exposes Free ratio pills, Reset and Apply', (tester) async {

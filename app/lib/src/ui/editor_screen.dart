@@ -52,6 +52,7 @@ import 'wave3c_widgets.dart';
 import '../wave3d.dart';
 import 'wave3d_widgets.dart';
 import 'voiceover_track.dart';
+import '../caption_motion.dart';
 
 /// Pixel size the live editor preview is rendered at: the stage's on-screen size x devicePixelRatio (1 canvas pixel per device pixel), but never below
 /// 1080 px wide (supersampled, so captions and photos stay razor-sharp even on low-DPI screens) and never above 1440 x 2560 so editing stays fast.
@@ -99,6 +100,8 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
   Timer? _warm;
   final _liveScale = ValueNotifier<int?>(null);
   Timer? _save;
+  Timer? _animPreview;
+  final _animClock = Stopwatch()..start();
   EditorSession? _bound;
   Size _previewPx = const Size(540, 960);
   bool _busy = false;
@@ -393,6 +396,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     _voSub?.cancel();
     _ticker.dispose();
     _save?.cancel();
+    _animPreview?.cancel();
     _warm?.cancel();
     _poll?.cancel();
     _video?.dispose();
@@ -438,6 +442,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       _requestPreview();
+      _syncAnimPreview();
       if (widget.state.pendingPick) {
         widget.state.pendingPick = false;
         _pickMedia();
@@ -641,6 +646,33 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     }
   }
 
+  /// Live caption-card motion: playback time while the clip plays, otherwise a gentle preview clock.
+  void _syncAnimPreview() {
+    final ss = s;
+    if (ss is! FfiSession) return;
+    if (!captionMotionActive(ss.document)) {
+      _animPreview?.cancel();
+      _animPreview = null;
+      ss.setAnimMs(null);
+      return;
+    }
+    final ms = (_playing && ss.document['kind'] == 'video') ? _timelineMs(ss) : _animClock.elapsedMilliseconds;
+    ss.setAnimMs(ms);
+    _requestPreview();
+    _animPreview ??= Timer.periodic(const Duration(milliseconds: 33), (_) {
+      if (!mounted) return;
+      final cur = s;
+      if (cur is! FfiSession || !captionMotionActive(cur.document)) {
+        _animPreview?.cancel();
+        _animPreview = null;
+        return;
+      }
+      final t = (_playing && cur.document['kind'] == 'video') ? _timelineMs(cur) : _animClock.elapsedMilliseconds;
+      cur.setAnimMs(t);
+      _requestPreview();
+    });
+  }
+
   /// v2.2.2: MP4 overlay PNG without the timed stickers (they become separate timed layers).
   Future<String?> _untimedOverlayPng(EditorSession ss, String path) async {
     if (!hasTimedStickers(ss.document) || ss is! FfiSession) return ss.exportPng(path);
@@ -654,6 +686,18 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     } finally {
       c.dispose();
     }
+  }
+
+  /// Overlay JSON for per-frame C++ re-raster during MP4 export (timed stickers stay separate layers).
+  Future<Map<String, Object?>> _captionMotionExportArgs(EditorSession ss, {bool transparent = false}) async {
+    if (!captionMotionActive(ss.document)) return const {};
+    final clone = Map<String, dynamic>.from(jsonDecode(ss.toJson()) as Map);
+    final file = clone.containsKey('document') ? (clone['document'] as Map).cast<String, dynamic>() : clone;
+    if (hasTimedStickers(ss.document)) file['overlays'] = untimedStickers(ss.document);
+    if (transparent) (file['canvas'] as Map)['background'] = {'type': 'transparent'};
+    final assets = ss is FfiSession ? Map<String, String>.from(ss.assets) : <String, String>{};
+    if (ss.document['kind'] == 'video') assets['__video_frame'] = 'live';
+    return captionMotionExportArgs(ss.document, overlayJson: jsonEncode(file), assets: assets);
   }
 
   /// v2.2.2: one transparent PNG per timed sticker + its window, for VideoExporter / PhotoVideoExporter.
@@ -717,6 +761,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
 
   void _changed() {
     _syncTimedPreview();
+    _syncAnimPreview();
     _requestPreview();
     _save?.cancel();
     _save = Timer(const Duration(milliseconds: 700), widget.state.saveCurrent);
@@ -877,7 +922,13 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
 
   void _setRole(EditorSession ss, String role, String value) {
     final i = _idx(ss, role);
-    if (i >= 0 && ss.set('/blocks/$i/text', value)) _changed();
+    if (i >= 0 && ss.set('/blocks/$i/text', value)) {
+      if (role == 'masthead') {
+        final next = remapHighlight(highlightOf(ss.document), value);
+        ss.set('/overlay/publisherHighlight', next.active ? next.toJson() : {'indices': <int>[], 'words': <String>[], 'color': next.color, 'style': next.style.id});
+      }
+      _changed();
+    }
   }
 
   Widget _topBar(EditorSession ss, Map<String, dynamic> doc, DesignKind kind) {
@@ -1875,11 +1926,12 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
       'style' => InspectorPanel.style,
       'scale' => InspectorPanel.scale,
       'brand' => InspectorPanel.brand,
+      'animate' => InspectorPanel.animate,
       _ => InspectorPanel.text,
     };
     return Column(children: [
       EditorSubPills(
-        items: const [('text', 'Text'), ('style', 'Style'), ('scale', 'Scale & Date'), ('brand', 'Brand')],
+        items: const [('text', 'Text'), ('style', 'Style'), ('scale', 'Scale & Date'), ('animate', 'Animate'), ('brand', 'Brand')],
         selected: _captionPane,
         onSelect: (id) => setState(() => _captionPane = id),
       ),
@@ -2407,6 +2459,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     final err = await _untimedOverlayPng(ss, overlay);
     if (err != null) throw StateError(err);
     final timedLayers = await _timedLayerArgs(ss, dir.path);
+    final motionArgs = await _captionMotionExportArgs(ss);
     if (ss is FfiSession && timedLayers.isNotEmpty) ss.setPlayheadMs(1 << 40);  // animated card layers without the timed stickers
     final (start, end0) = _trim(ss);
     final end = math.min(end0, start + maxExportSeconds);
@@ -2434,6 +2487,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
       'bitrate': plan.videoBps,
       ...p3,
       if (timedLayers.isNotEmpty) 'timedLayers': timedLayers,
+      ...motionArgs,
       ...await _stingerArgs(ss, cropped.width, cropped.height, dir.path),
       if (name != null) 'name': name,
       'notify': notify,
@@ -2509,6 +2563,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     final err = await _untimedOverlayPng(c, overlay);
     if (err != null) throw StateError(err);
     final timedLayers = await _timedLayerArgs(c, dir.path);
+    final motionArgs = await _captionMotionExportArgs(c);
     final v = doc['video'] as Map<String, dynamic>;
     final dur = ((v['sourceDuration'] as num?) ?? 0).toDouble();
     final start = ((v['trimStart'] as num?) ?? 0).toDouble();
@@ -2529,6 +2584,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
       ...bgXformExportArgs(doc),
       'trimStart': start, 'trimEnd': end, 'audio': true, 'bitrate': plan.videoBps, ...p3,
       if (timedLayers.isNotEmpty) 'timedLayers': timedLayers,
+      ...motionArgs,
       if (name != null) 'name': name, 'notify': true, 'title': '${doc['name']} · ${preset.label}',
     }));
     return r['saved'] as String?;
@@ -2685,6 +2741,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
       ...wave2cExportArgs(doc),
       ...wave2dReelArgs(doc),
       'timedLayers': await _timedLayerArgs(ss, dir.path),
+      ...await _captionMotionExportArgs(ss, transparent: true),
       ...await _stingerArgs(ss, cropped.width, cropped.height, dir.path),
       'name': '${safeBaseName('${doc['name']}')}_${DateTime.now().millisecondsSinceEpoch}_reel.mp4',
     });

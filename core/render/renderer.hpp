@@ -5,6 +5,7 @@
 #include <mutex>
 #include "layout/layout.hpp"
 #include "render/bitmap.hpp"
+#include "render/caption_motion.hpp"
 
 namespace cc {
 struct Image { int w = 0, h = 0; std::vector<uint8_t> px; };  // premultiplied RGBA

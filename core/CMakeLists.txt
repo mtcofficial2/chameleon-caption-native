@@ -7,7 +7,7 @@ set(CC_SOURCES
   common/util.cpp
   document/document.cpp document/history.cpp document/templates.cpp
   layout/shaper.cpp layout/layout.cpp
-  render/raster.cpp render/renderer.cpp
+  render/raster.cpp render/caption_motion.cpp render/renderer.cpp
   video/video_plan.cpp video/exporter.cpp
   storage/store.cpp
   audio/audio_dsp.cpp

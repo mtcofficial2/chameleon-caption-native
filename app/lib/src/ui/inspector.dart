@@ -36,6 +36,8 @@ import '../wave2b.dart';
 import 'wave2b_widgets.dart';
 import 'wave2c_widgets.dart';
 import 'wave2d_widgets.dart';
+import 'caption_animate.dart';
+import '../caption_motion.dart';
 
 /// The six editor dock panels (Media, Text, Layout, Style, Brand, Social) as clean dark sheets
 /// that leave the canvas visible. Every control writes through EditorSession.set (C++ document + undo).
@@ -46,7 +48,8 @@ enum InspectorPanel {
   style('Frame & Style'),
   brand('Brand'),
   social('Social'),
-  scale('Scale & Date');
+  scale('Scale & Date'),
+  animate('Animate');
 
   const InspectorPanel(this.title);
   final String title;
@@ -136,7 +139,18 @@ class _InspectorState extends State<Inspector> {
   String text(String role) => (block(role)?['text'] ?? '') as String;
   void setText(String role, String v) {
     final i = idx(role);
-    if (i >= 0) put('/blocks/$i/text', v);
+    if (i >= 0) {
+      if (role == 'masthead') {
+        s.beginGroup();
+        s.set('/blocks/$i/text', v);
+        final next = remapHighlight(highlightOf(s.document), v);
+        s.set('/overlay/publisherHighlight', next.active ? next.toJson() : {'indices': <int>[], 'words': <String>[], 'color': next.color, 'style': next.style.id});
+        s.endGroup();
+        _done();
+      } else {
+        put('/blocks/$i/text', v);
+      }
+    }
   }
 
   Map<String, dynamic> get overlay => doc['overlay'] as Map<String, dynamic>;
@@ -188,6 +202,21 @@ class _InspectorState extends State<Inspector> {
 
   @override
   Widget build(BuildContext context) {
+    if (widget.panel == InspectorPanel.animate) {
+      final pane = CaptionAnimatePanel(session: s, onChanged: widget.onChanged);
+      return Column(mainAxisSize: widget.inline ? MainAxisSize.max : MainAxisSize.min, children: [
+        if (!widget.inline)
+          ProSheetHeader(
+            title: widget.panel.title,
+            trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+              ProIconButton(icon: Icons.undo_rounded, tooltip: 'Undo', onTap: s.canUndo ? () { s.undo(); _done(); } : null),
+              const SizedBox(width: 8),
+              ProIconButton(icon: Icons.redo_rounded, tooltip: 'Redo', onTap: s.canRedo ? () { s.redo(); _done(); } : null),
+            ]),
+          ),
+        if (widget.inline) Expanded(child: pane) else Flexible(child: pane),
+      ]);
+    }
     final children = switch (widget.panel) {
       InspectorPanel.media => _media(),
       InspectorPanel.text => _text(),
@@ -196,6 +225,7 @@ class _InspectorState extends State<Inspector> {
       InspectorPanel.brand => _brand(),
       InspectorPanel.social => _social(),
       InspectorPanel.scale => _scale(),
+      InspectorPanel.animate => const <Widget>[],
     };
     final list = ListView(key: ValueKey('panel-${widget.panel.name}'), shrinkWrap: !widget.inline, padding: const EdgeInsets.only(bottom: 24), children: children);
     return Column(mainAxisSize: widget.inline ? MainAxisSize.max : MainAxisSize.min, children: [
