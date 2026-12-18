@@ -315,6 +315,7 @@ class PhotoVideoExporter(
     private val crop: FrameCrop = FrameCrop.identity,
     private val origW: Int = 0,
     private val origH: Int = 0,
+    private val overlayRaster: OverlayRaster? = null,
 ) {
     private val introUs: Long = stinger?.introUs ?: 0L
     private val w = outW and 1.inv()
@@ -481,7 +482,10 @@ class PhotoVideoExporter(
                     val top = 1f - WaveformGraphics.stripTop(wp, h) * 2f / h; val bot = top - sh * 2f / h
                     GlUtil.drawQuad(imgProg, GlUtil.fb(-1f, bot, 1f, bot, -1f, top, 1f, top), GlUtil.fb(0f, 1f, 1f, 1f, 0f, 0f, 1f, 0f))
                 }
-                if (layerTex[1] != 0) {
+                overlayRaster?.bitmap(fitW, fitH, tUs / 1000)?.let { bmp ->
+                    if (overlayTex == 0) overlayTex = GlUtil.tex2d(bmp) else { GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, overlayTex); GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0) }
+                }
+                if (overlayRaster == null && layerTex[1] != 0) {
                     val (a, sy) = VideoExporter.cardAnim(animation, tUs / 1e6)
                     layer(layerTex[0], 1f, 0f); layer(layerTex[1], a.toFloat(), sy.toFloat()); layer(layerTex[2], 1f, 0f)
                 } else layer(overlayTex, 1f, 0f)
@@ -517,6 +521,7 @@ class PhotoVideoExporter(
             post.release()
             sg?.release()
             releaseEgl(); surface.release()
+            overlayRaster?.close()
         }
         return mapOf("frames" to frames, "width" to w, "height" to h, "audio" to (muxAudio >= 0), "durationMs" to ((totalUs + introUs + (stinger?.outroUs ?: 0L)) / 1000))
     }

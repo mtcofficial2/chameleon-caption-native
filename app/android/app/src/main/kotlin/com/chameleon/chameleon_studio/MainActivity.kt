@@ -369,6 +369,7 @@ class MainActivity : FlutterActivity() {
                                     crop = FrameCrop.of(a),
                                     origW = FrameCrop.origSize(a, (a["width"] as Number).toInt(), (a["height"] as Number).toInt()).first,
                                     origH = FrameCrop.origSize(a, (a["width"] as Number).toInt(), (a["height"] as Number).toInt()).second,
+                                    overlayRaster = OverlayRaster.of(a),
                                 ).run()
                                 val name = (a["name"] as String?)?.takeIf { it.isNotBlank() } ?: ("chameleon_" + System.currentTimeMillis() + ".mp4")
                                 val saved = saveVideo(out, name)
@@ -412,6 +413,7 @@ class MainActivity : FlutterActivity() {
                                     crop = FrameCrop.of(a),
                                     origW = FrameCrop.origSize(a, (a["width"] as Number).toInt(), (a["height"] as Number).toInt()).first,
                                     origH = FrameCrop.origSize(a, (a["width"] as Number).toInt(), (a["height"] as Number).toInt()).second,
+                                    overlayRaster = OverlayRaster.of(a),
                                 ).run()
                                 val name = (a["name"] as String?)?.takeIf { it.isNotBlank() } ?: ("chameleon_reel_" + System.currentTimeMillis() + ".mp4")
                                 val saved = saveVideo(out, name)

@@ -653,26 +653,22 @@ class _XLinkScreenState extends State<XLinkScreen> {
         const Expanded(child: Text('Select words (or tap a word), then Highlight. Tap again to remove.', style: Pro.caption)),
       ]),
       const SizedBox(height: 8),
-      Row(children: [
+      Wrap(spacing: 8, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
         const Text('Highlight colour', style: Pro.caption),
-        const SizedBox(width: 10),
         for (var i = 0; i < TweetStyle.highlightColors.length; i++)
-          Padding(
-            padding: const EdgeInsets.only(right: 8),
-            child: GestureDetector(
-              key: ValueKey('x-hl-color-$i'),
-              onTap: () => setState(() {
-                _style = _style.copyWith(highlightColor: TweetStyle.highlightColors[i]);
-                _savePrefs();
-              }),
-              child: Container(
-                width: 26,
-                height: 26,
-                decoration: BoxDecoration(
-                  color: Color(TweetStyle.highlightColors[i]),
-                  shape: BoxShape.circle,
-                  border: Border.all(color: _style.highlightColor == TweetStyle.highlightColors[i] ? const Color(0xFF4F8CFF) : Colors.white24, width: _style.highlightColor == TweetStyle.highlightColors[i] ? 3 : 1),
-                ),
+          GestureDetector(
+            key: ValueKey('x-hl-color-$i'),
+            onTap: () => setState(() {
+              _style = _style.copyWith(highlightColor: TweetStyle.highlightColors[i]);
+              _savePrefs();
+            }),
+            child: Container(
+              width: 26,
+              height: 26,
+              decoration: BoxDecoration(
+                color: Color(TweetStyle.highlightColors[i]),
+                shape: BoxShape.circle,
+                border: Border.all(color: _style.highlightColor == TweetStyle.highlightColors[i] ? const Color(0xFF4F8CFF) : Colors.white24, width: _style.highlightColor == TweetStyle.highlightColors[i] ? 3 : 1),
               ),
             ),
           ),

@@ -98,7 +98,7 @@ void main() {
                 onDone: () {},
                 child: Column(children: [
                   EditorSubPills(
-                    items: const [('text', 'Text'), ('style', 'Style'), ('scale', 'Scale & Date'), ('brand', 'Brand')],
+                    items: const [('text', 'Text'), ('style', 'Style'), ('scale', 'Scale & Date'), ('animate', 'Animate'), ('brand', 'Brand')],
                     selected: pane,
                     onSelect: (id) => pane = id,
                   ),
@@ -111,6 +111,7 @@ void main() {
       ));
       _noOverflow(tester);
       expect(find.text('Scale & Date'), findsOneWidget);
+      expect(find.text('Animate'), findsOneWidget);
 
       await tester.pumpWidget(MaterialApp(
         theme: proStudioTheme(),

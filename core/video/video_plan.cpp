@@ -32,7 +32,8 @@ VideoPlan planExport(const Json& doc, int srcW, int srcH, double srcDuration) {
 }
 
 int runPipeline(FrameSource& src, FrameSink& sink, const Bitmap& overlay, BitmapPool& pool, int w, int h, double trimStart, double trimEnd,
-                std::atomic<bool>& cancel, const std::function<void(double)>& progress, PipelineStats* stats) {
+                std::atomic<bool>& cancel, const std::function<void(double)>& progress, PipelineStats* stats,
+                const std::function<std::shared_ptr<const Bitmap>(double pts)>& overlayAt) {
   std::mutex m; std::condition_variable cv;
   std::deque<std::pair<BitmapPool::Lease, double>> q;
   bool done = false, failed = false;
@@ -58,7 +59,12 @@ int runPipeline(FrameSource& src, FrameSink& sink, const Bitmap& overlay, Bitmap
     auto item = std::move(q.front()); q.pop_front();
     l.unlock();
     if (cancel) continue;
-    composite(*item.first, overlay);  // overlay bitmap reused for every frame
+    if (overlayAt) {
+      auto live = overlayAt(item.second);
+      composite(*item.first, live ? *live : overlay);
+    } else {
+      composite(*item.first, overlay);  // overlay bitmap reused for every frame
+    }
     if (!sink.write(*item.first, item.second - trimStart)) { failed = true; cancel = true; continue; }
     ++frames;
     if (progress) progress(std::min(1.0, (item.second - trimStart) / span));

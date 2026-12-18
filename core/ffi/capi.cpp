@@ -6,11 +6,18 @@
 #include "document/history.hpp"
 #include "layout/layout.hpp"
 #include "render/renderer.hpp"
+#include "render/caption_motion.hpp"
 #include "storage/store.hpp"
 #include "video/video.hpp"
 
 using namespace cc;
-struct cc_document { EditableDocument ed; mutable std::mutex m; double timeMs = -1; explicit cc_document(Json d) : ed(std::move(d)) {} };
+struct cc_document { EditableDocument ed; mutable std::mutex m; double timeMs = -1; double animMs = -1; explicit cc_document(Json d) : ed(std::move(d)) {} };
+static Json renderSnapshot(cc_document* d) {
+  Json doc = d->timeMs >= 0 ? timeFilteredDoc(d->ed.json(), d->timeMs) : d->ed.json();
+  double anim = d->animMs >= 0 ? d->animMs : d->timeMs;
+  if (anim >= 0) doc["_animMs"] = anim;
+  return doc;
+}
 struct cc_renderer {
   Renderer r;
   // latest-wins preview worker
@@ -163,7 +170,7 @@ cc_status cc_render_preview_rgba(cc_renderer* r, const cc_document* d, uint32_t 
   return run([&] {
     if (!r || !d || !dst || !ow || !oh || maxW == 0 || maxH == 0) throw Error(1, "bad argument");
     Json doc; std::string today;
-    { std::lock_guard<std::mutex> l(d->m); doc = d->timeMs >= 0 ? timeFilteredDoc(d->ed.json(), d->timeMs) : d->ed.json(); today = d->ed.today(); }
+    { std::lock_guard<std::mutex> l(d->m); doc = renderSnapshot(const_cast<cc_document*>(d)); today = d->ed.today(); }
     std::lock_guard<std::mutex> l(r->r.mutex());
     Layout L = computeLayout(doc, defaultShaper());
     float scale = std::min(maxW / L.frameW, maxH / std::max(1.f, L.frameH));
@@ -179,7 +186,7 @@ cc_status cc_render_layers_rgba(cc_renderer* r, const cc_document* d, uint32_t m
   return run([&] {
     if (!r || !d || !ow || !oh || maxW == 0 || maxH == 0) throw Error(1, "bad argument");
     Json doc; std::string today;
-    { std::lock_guard<std::mutex> l(d->m); doc = d->timeMs >= 0 ? timeFilteredDoc(d->ed.json(), d->timeMs) : d->ed.json(); today = d->ed.today(); }
+    { std::lock_guard<std::mutex> l(d->m); doc = renderSnapshot(const_cast<cc_document*>(d)); today = d->ed.today(); }
     std::lock_guard<std::mutex> l(r->r.mutex());
     Layout L = computeLayout(doc, defaultShaper());
     float scale = std::min(maxW / L.frameW, maxH / std::max(1.f, L.frameH));
@@ -196,6 +203,7 @@ cc_status cc_render_layers_rgba(cc_renderer* r, const cc_document* d, uint32_t m
   });
 }
 void cc_document_set_time_ms(cc_document* d, double ms) { if (!d) return; std::lock_guard<std::mutex> l(d->m); d->timeMs = ms; }
+void cc_document_set_anim_ms(cc_document* d, double ms) { if (!d) return; std::lock_guard<std::mutex> l(d->m); d->animMs = ms; }
 cc_status cc_render_stickers_png(cc_renderer* r, const cc_document* d, const char* ids_json, const char* out) {
   return run([&] {
     if (!r || !d || !out) throw Error(1, "null argument");
@@ -219,7 +227,7 @@ cc_status cc_preview_request(cc_renderer* r, const cc_document* d, uint32_t mw, 
   return run([&] {
     if (!r || !d || !mw || !mh) throw Error(1, "bad argument");
     Json doc; std::string today;
-    { std::lock_guard<std::mutex> l(d->m); doc = d->timeMs >= 0 ? timeFilteredDoc(d->ed.json(), d->timeMs) : d->ed.json(); today = d->ed.today(); }
+    { std::lock_guard<std::mutex> l(d->m); doc = renderSnapshot(const_cast<cc_document*>(d)); today = d->ed.today(); }
     { std::lock_guard<std::mutex> l(r->pm); r->reqDoc = std::move(doc); r->reqToday = today; r->reqW = mw; r->reqH = mh; r->pending = true;
       if (!r->worker.joinable()) r->worker = std::thread([r] { r->loop(); }); }
     r->pcv.notify_one();
@@ -268,12 +276,22 @@ cc_export_job* cc_video_export_start(cc_renderer* r, const cc_document* d, const
       auto sink = openFfmpegSink(o, s, plan.width, plan.height, plan.bitrate, plan.fps, plan.trimStart, plan.trimEnd);
       if (source && sink) {
         std::shared_ptr<const Bitmap> ov;
+        const float ovScale = plan.width / doc["canvas"]["width"].get<float>();
         {
           std::lock_guard<std::mutex> l(r->r.mutex());
-          ov = r->r.overlay(doc, today, plan.width / doc["canvas"]["width"].get<float>());
+          ov = r->r.overlay(doc, today, ovScale);
+        }
+        std::function<std::shared_ptr<const Bitmap>(double)> overlayAt;
+        if (captionMotionActive(doc)) {
+          overlayAt = [&, ovScale](double pts) {
+            Json live = doc;
+            live["_animMs"] = std::max(0.0, (pts - plan.trimStart) * 1000.0);
+            std::lock_guard<std::mutex> l(r->r.mutex());
+            return r->r.overlay(live, today, ovScale);
+          };
         }
         status = runPipeline(*source, *sink, *ov, r->r.pool(), plan.width, plan.height, plan.trimStart, plan.trimEnd, job->cancel,
-                             [&](double f) { if (progress) progress(user, f); }, nullptr);
+                             [&](double f) { if (progress) progress(user, f); }, nullptr, overlayAt);
         msg = status == 0 ? "ok" : status == 5 ? "cancelled" : "encode failed";
       }
       job->status = status;
