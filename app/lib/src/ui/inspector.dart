@@ -60,7 +60,10 @@ Future<void> showInspector(BuildContext context, {required AppState state, requi
 }
 
 class Inspector extends StatefulWidget {
-  const Inspector({super.key, required this.state, required this.session, required this.onChanged, required this.onPickMedia, this.panel = InspectorPanel.text, this.onSubtitles, this.onGraphics, this.onExportReel, this.onVoiceover});
+  const Inspector({super.key, required this.state, required this.session, required this.onChanged, required this.onPickMedia, this.panel = InspectorPanel.text, this.onSubtitles, this.onGraphics, this.onExportReel, this.onVoiceover, this.inline = false, this.onClose});
+  /// When true, the panel is an in-editor tray (the parent draws Done). [onClose] replaces popping the route.
+  final bool inline;
+  final VoidCallback? onClose;
   final VoidCallback? onVoiceover;
   /// Photo -> MP4 Reel / Short export (Wave 2 Phase C).
   final VoidCallback? onExportReel;
@@ -103,6 +106,16 @@ class _InspectorState extends State<Inspector> {
   void _done() {
     widget.onChanged();
     if (mounted) setState(() {});
+  }
+
+  /// Leave the sheet. Inline trays close through [Inspector.onClose] so the editor route stays put.
+  void _dismiss() {
+    final close = widget.onClose;
+    if (widget.inline) {
+      close?.call();
+      return;
+    }
+    Navigator.pop(context);
   }
 
   bool put(String p, Object? v) {
@@ -181,15 +194,16 @@ class _InspectorState extends State<Inspector> {
       InspectorPanel.social => _social(),
     };
     return Column(mainAxisSize: MainAxisSize.min, children: [
-      ProSheetHeader(
-        title: widget.panel.title,
-        trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-          ProIconButton(icon: Icons.undo_rounded, tooltip: 'Undo', onTap: s.canUndo ? () { s.undo(); _done(); } : null),
-          const SizedBox(width: 8),
-          ProIconButton(icon: Icons.redo_rounded, tooltip: 'Redo', onTap: s.canRedo ? () { s.redo(); _done(); } : null),
-        ]),
-      ),
-      Flexible(child: ListView(key: ValueKey('panel-${widget.panel.name}'), shrinkWrap: true, padding: const EdgeInsets.only(bottom: 24), children: children)),
+      if (!widget.inline)
+        ProSheetHeader(
+          title: widget.panel.title,
+          trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+            ProIconButton(icon: Icons.undo_rounded, tooltip: 'Undo', onTap: s.canUndo ? () { s.undo(); _done(); } : null),
+            const SizedBox(width: 8),
+            ProIconButton(icon: Icons.redo_rounded, tooltip: 'Redo', onTap: s.canRedo ? () { s.redo(); _done(); } : null),
+          ]),
+        ),
+      Flexible(child: ListView(key: ValueKey('panel-${widget.panel.name}'), shrinkWrap: !widget.inline, padding: const EdgeInsets.only(bottom: 24), children: children)),
     ]);
   }
 
@@ -203,7 +217,7 @@ class _InspectorState extends State<Inspector> {
         else
           FilledButton.icon(
             onPressed: () {
-              Navigator.pop(context);
+              _dismiss();
               widget.onPickMedia();
             },
             icon: Icon(isVideo ? Icons.video_library_outlined : Icons.photo_library_outlined, size: 18),
@@ -218,7 +232,7 @@ class _InspectorState extends State<Inspector> {
         ])),
       if (!isCard) BgTransformSection(session: s, onChanged: widget.onChanged, refresh: () { if (mounted) setState(() {}); }, isVideo: isVideo),
       ...wave2cMediaSections(context, s, widget.onChanged, () { if (mounted) setState(() {}); },
-          onExportReel: widget.onExportReel == null ? null : () { Navigator.pop(context); widget.onExportReel!(); }),
+          onExportReel: widget.onExportReel == null ? null : () { _dismiss(); widget.onExportReel!(); }),
       if (isVideo && video != null) ...speedAndAudioSections(context, s, widget.onChanged, () { if (mounted) setState(() {}); }),
             if (isVideo && video != null) ...wave2dAudioSections(context, s, widget.onChanged, () { if (mounted) setState(() {}); }, onRecord: widget.onVoiceover),
             if (!isCard) waveformSection(s, widget.onChanged, () { if (mounted) setState(() {}); }, isVideo: isVideo),
@@ -510,7 +524,7 @@ class _InspectorState extends State<Inspector> {
             child: OutlinedButton.icon(
               key: const ValueKey('open-graphics'),
               onPressed: () {
-                Navigator.pop(context);
+                _dismiss();
                 widget.onGraphics!();
               },
               icon: const Icon(Icons.view_stream_outlined, size: 18),
@@ -527,7 +541,7 @@ class _InspectorState extends State<Inspector> {
             child: OutlinedButton.icon(
               key: const ValueKey('open-subtitles'),
               onPressed: () {
-                Navigator.pop(context);
+                _dismiss();
                 widget.onSubtitles!();
               },
               icon: const Icon(Icons.closed_caption_outlined, size: 18),

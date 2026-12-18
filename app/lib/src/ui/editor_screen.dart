@@ -31,6 +31,9 @@ import 'quote_edit.dart';
 import 'safe_zones.dart';
 import 'templates_sheet.dart';
 import 'timeline.dart';
+import 'editor_chrome.dart';
+import 'template_actions.dart';
+import '../universal_templates.dart';
 import 'wave2b_widgets.dart';
 import 'wave2c_widgets.dart';
 import '../wave2c.dart';
@@ -38,7 +41,7 @@ import '../wave2d.dart';
 import 'wave2d_widgets.dart';
 import '../wave2b.dart';
 import 'theme.dart';
-import 'post_import_sheet.dart' show postImageOutPath;
+import 'post_import_sheet.dart';
 import 'x_link_sheet.dart';
 import '../wave3a.dart';
 import 'wave3a_widgets.dart';
@@ -60,9 +63,11 @@ Size previewRenderSize(double stageW, double stageH, double dpr) {
   return Size(w.roundToDouble(), h.roundToDouble());
 }
 
-/// Port of the web editor (src/routes/edit/+page.svelte): top bar, padded live preview with
-/// zero-lag GPU caption drag + pinch, video play dock with trim filmstrip, headline bar, four tool cards.
+/// Cinema editor: slim utility bar, hero preview, transport, trim strip, and an icon dock whose
+/// tools open a tray over the bottom of the screen. The live preview stays visible.
 /// Rendering runs off the UI thread in the C++ core; video plays through a native Texture.
+
+enum _DockTool { import, text, style, trim, templates, audio, layout, brand, social, more }
 
 class EditorScreen extends StatefulWidget {
   const EditorScreen({super.key, required this.state, this.tweetOutPath, this.tweetPhotoOutPath, this.tweetDownloadPhoto, this.tweetLoadAvatar});
@@ -100,6 +105,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
   bool _playing = false;
   bool _soundOn = true;
   Timer? _poll;
+  _DockTool? _tool;
 
   // multi-clip: index of the active segment and the source loaded in the player
   int _seg = 0;
@@ -651,52 +657,105 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     final kind = DesignKind.fromId(doc['kind'] as String);
     final keyboard = MediaQuery.viewInsetsOf(context).bottom > 0;
     return ColoredBox(
-      color: Pro.bg,
-      child: Column(children: [
-        _topBar(ss, doc, kind),
-        Expanded(child: Padding(padding: const EdgeInsets.fromLTRB(20, 16, 20, 12), child: _stage(ss, kind))),
-        if (!keyboard && _hasTweet(ss)) _tweetBar(ss),
-        if (kind == DesignKind.video && !keyboard) _playDock(ss),
-        if (!keyboard && kind == DesignKind.photoGraphic) CarouselStrip(state: widget.state, projectId: doc['id'] as String),
-        if (!keyboard) _dock(ss, kind),
-      ]),
+      color: Cinema.bg,
+      child: LayoutBuilder(builder: (context, box) {
+        final tool = _tool;
+        final dur = _video?.duration ?? 0;
+        final showPlay = !keyboard && kind == DesignKind.video && _video != null;
+        final showTimeline = showPlay && dur > 0;
+        final reserve = 48.0 + (showPlay ? 56 : 0) + (showTimeline ? 92 : 0);
+        final maxTray = math.max(150.0, box.maxHeight - reserve - 110);
+        final trayH = math.min(box.maxHeight * (keyboard ? 0.55 : 0.34), maxTray);
+        return Column(children: [
+          _topBar(ss, doc, kind),
+          Expanded(child: Padding(padding: const EdgeInsets.fromLTRB(8, 4, 8, 4), child: _stage(ss, kind))),
+          AnimatedSize(
+            duration: const Duration(milliseconds: 220),
+            curve: Curves.easeOutCubic,
+            alignment: Alignment.topCenter,
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              if (showPlay) _transport(),
+              if (showTimeline) _timeline(ss),
+              if (!keyboard && tool == null && kind == DesignKind.photoGraphic) CarouselStrip(state: widget.state, projectId: doc['id'] as String),
+              if (tool == null)
+                if (keyboard) const SizedBox.shrink() else _dock(ss, kind)
+              else
+                SizedBox(
+                  height: trayH,
+                  child: EditorToolTray(
+                    title: _trayTitle(tool),
+                    onDone: () => setState(() => _tool = null),
+                    child: _trayChild(ss, kind, tool),
+                  ),
+                ),
+            ]),
+          ),
+        ]);
+      }),
     );
   }
+
+  void _openTool(_DockTool tool) => setState(() => _tool = tool);
+
+  String _trayTitle(_DockTool tool) => switch (tool) {
+        _DockTool.import => 'Import / X Link',
+        _DockTool.text => 'Text / Caption',
+        _DockTool.style => 'Style',
+        _DockTool.trim => 'Trim',
+        _DockTool.templates => 'Templates',
+        _DockTool.audio => 'Audio',
+        _DockTool.layout => 'Layout',
+        _DockTool.brand => 'Brand',
+        _DockTool.social => 'Social',
+        _DockTool.more => 'More / Account',
+      };
+
+  InspectorPanel? _panelFor(_DockTool tool) => switch (tool) {
+        _DockTool.import => InspectorPanel.media,
+        _DockTool.text => InspectorPanel.text,
+        _DockTool.style => InspectorPanel.style,
+        _DockTool.layout => InspectorPanel.layout,
+        _DockTool.brand => InspectorPanel.brand,
+        _DockTool.social => InspectorPanel.social,
+        _ => null,
+      };
 
   void _syncHead(EditorSession ss) => _head.text = _text(ss, 'headline');
 
   Widget _topBar(EditorSession ss, Map<String, dynamic> doc, DesignKind kind) {
     final aspect = kind == DesignKind.captionCard ? 'Card' : '${doc['canvas']['aspectRatio'] ?? '9/16'}'.replaceAll('/', ':');
     return Container(
-      height: 56,
-      decoration: const BoxDecoration(color: Pro.bg, border: Border(bottom: Pro.hairline)),
-      padding: const EdgeInsets.symmetric(horizontal: 6),
+      key: const ValueKey('editor-top-bar'),
+      height: 48,
+      decoration: const BoxDecoration(color: Cinema.bg, border: Border(bottom: BorderSide(color: Cinema.line))),
+      padding: const EdgeInsets.only(left: 2, right: 8),
       child: Row(children: [
-        IconButton(onPressed: () => widget.state.selectTab(AppTab.home), icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 18), tooltip: 'Back'),
-        Container(width: 1, height: 20, color: Pro.line),
-        IconButton(onPressed: ss.canUndo ? () { ss.undo(); _syncHead(ss); _changed(); } : null, icon: const Icon(Icons.undo_rounded, size: 20), tooltip: 'Undo'),
-        IconButton(onPressed: ss.canRedo ? () { ss.redo(); _syncHead(ss); _changed(); } : null, icon: const Icon(Icons.redo_rounded, size: 20), tooltip: 'Redo'),
-        Expanded(
-          child: GestureDetector(
-            onTap: () => _rename(ss),
-            child: Text((doc['name'] as String).isEmpty ? 'Untitled' : doc['name'] as String, maxLines: 1, overflow: TextOverflow.ellipsis, textAlign: TextAlign.center, style: Pro.caption.copyWith(color: Pro.text2, fontWeight: FontWeight.w700)),
-          ),
+        IconButton(
+          onPressed: () => widget.state.selectTab(AppTab.home),
+          icon: const Icon(Icons.close_rounded, size: 22),
+          tooltip: 'Back',
+          visualDensity: VisualDensity.compact,
         ),
-        Material(
-          color: Pro.control,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10), side: Pro.hairline),
-          child: InkWell(
-            key: const ValueKey('aspect-pill'),
-            borderRadius: BorderRadius.circular(10),
-            onTap: () => _openPanel(ss, InspectorPanel.layout),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-              child: Row(mainAxisSize: MainAxisSize.min, children: [
-                const Icon(Icons.crop_portrait_rounded, size: 16, color: Pro.text2),
-                const SizedBox(width: 4),
-                Text(aspect, style: Pro.timecode.copyWith(fontSize: 12.5)),
-              ]),
-            ),
+        IconButton(
+          onPressed: ss.canUndo ? () { ss.undo(); _syncHead(ss); _changed(); } : null,
+          icon: const Icon(Icons.undo_rounded, size: 20),
+          tooltip: 'Undo',
+          visualDensity: VisualDensity.compact,
+        ),
+        IconButton(
+          onPressed: ss.canRedo ? () { ss.redo(); _syncHead(ss); _changed(); } : null,
+          icon: const Icon(Icons.redo_rounded, size: 20),
+          tooltip: 'Redo',
+          visualDensity: VisualDensity.compact,
+        ),
+        const Spacer(),
+        InkWell(
+          key: const ValueKey('aspect-pill'),
+          borderRadius: BorderRadius.circular(8),
+          onTap: () => _openTool(_DockTool.layout),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+            child: Text(aspect, style: Pro.timecode.copyWith(fontSize: 12, color: Pro.text2, fontWeight: FontWeight.w600)),
           ),
         ),
         ExportQueuePill(queue: widget.state.exports),
@@ -729,14 +788,19 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
             const PopupMenuItem(value: 'safe-shorts', child: Text('Safe zones: Shorts')),
           ],
         ),
-        Padding(
-          padding: const EdgeInsets.only(right: 6),
-          child: FilledButton(
-            key: const ValueKey('export-button'),
-            style: FilledButton.styleFrom(minimumSize: const Size(0, 36), padding: const EdgeInsets.symmetric(horizontal: 16)),
-            onPressed: _busy ? null : () => _openExport(ss),
-            child: const Text('Export'),
+        const SizedBox(width: 4),
+        FilledButton(
+          key: const ValueKey('export-button'),
+          style: FilledButton.styleFrom(
+            minimumSize: const Size(84, 34),
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            backgroundColor: Pro.accent,
+            foregroundColor: Colors.white,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            textStyle: const TextStyle(fontFamily: Pro.font, fontSize: 14, fontWeight: FontWeight.w700),
           ),
+          onPressed: _busy ? null : () => _openExport(ss),
+          child: const Text('Export'),
         ),
       ]),
     );
@@ -764,33 +828,6 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
   }
 
   bool _hasTweet(EditorSession ss) => widget.state.xTweets.has('${ss.document['id']}');
-
-  /// One-tap strip for tweet projects: reopen the Tweet editor (no link needed) or jump straight to highlighting the tweet text.
-  Widget _tweetBar(EditorSession ss) {
-    return Container(
-      decoration: const BoxDecoration(color: Pro.surface, border: Border(top: Pro.hairline)),
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-      child: Row(children: [
-        Expanded(
-          child: FilledButton.icon(
-            key: const ValueKey('edit-tweet'),
-            onPressed: _busy ? null : () => _editTweet(ss),
-            icon: const Icon(Icons.alternate_email_rounded, size: 18),
-            label: const Text('Edit Tweet'),
-          ),
-        ),
-        const SizedBox(width: 10),
-        Expanded(
-          child: OutlinedButton.icon(
-            key: const ValueKey('edit-tweet-highlight'),
-            onPressed: _busy ? null : () => _editTweet(ss, focusText: true),
-            icon: const Icon(Icons.highlight_rounded, size: 18),
-            label: const Text('Highlight text'),
-          ),
-        ),
-      ]),
-    );
-  }
 
   /// **Edit Tweet**: reopens the Tweet editor with this project's saved tweet (text, photos, counts, style, mode, highlights), no link
   /// re-paste. "Save changes" updates THIS project in place (the tweet card is re-rendered at 2160 px and replaced; your photo / video,
@@ -875,16 +912,6 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     }
   }
 
-  Future<void> _openPanel(EditorSession ss, InspectorPanel panel) async {
-    await showInspector(context, state: widget.state, session: ss, onChanged: _changed, onPickMedia: _pickMedia, panel: panel, onSubtitles: () => _openSubtitles(ss),
-        onGraphics: () async { await showNewsGraphicsSheet(context, ss, _changed, () => _timelineMs(ss)); _changed(); },
-        onVoiceover: () => _recordVoiceover(ss),
-        onExportReel: ss.document['kind'] != 'video' ? () => _exportReel(ss) : null);
-    _syncHead(ss);
-    await _syncMusic(ss);
-    _changed();
-  }
-
   Future<void> _openSubtitles(EditorSession ss) async {
     await showSubtitlesSheet(context, ss, _changed, SubtitleHooks(
       timelineMs: () => _timelineMs(ss),
@@ -939,7 +966,19 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     if (name != null && ss.set('/name', name)) _changed();
   }
 
+  bool _hasClip(EditorSession ss) {
+    final clip = widget.state.engine.getPref('clip:${ss.document['id']}');
+    return clip is String && clip.isNotEmpty;
+  }
+
   Widget _stage(EditorSession ss, DesignKind kind) {
+    if (kind == DesignKind.video && _video == null && !_clipMissing(ss) && !_hasClip(ss)) {
+      return EditorEmptyStage(
+        onPickVideo: () { _pickMedia(); },
+        onPasteX: () { _pasteX(ss); },
+        onUsePhoto: () { _switchMedia(ss, DesignKind.photoGraphic); },
+      );
+    }
     return LayoutBuilder(builder: (context, c) {
       final layout = ss.layout();
       final frame = layout['frame'] as Map<String, dynamic>;
@@ -1086,11 +1125,6 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
                 Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
                   FilledButton.tonalIcon(onPressed: _pickMedia, icon: const Icon(Icons.add_photo_alternate_outlined), label: const Text('Choose photo')),
                   TextButton.icon(key: const ValueKey('use-video-instead'), onPressed: () => _switchMedia(ss, DesignKind.video), icon: const Icon(Icons.video_library_outlined, size: 18), label: const Text('Use a video instead')),
-                ])),
-              if (isVideo && v == null && !_clipMissing(ss))
-                Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
-                  FilledButton.tonalIcon(onPressed: _pickMedia, icon: const Icon(Icons.video_library_outlined), label: const Text('Choose video')),
-                  TextButton.icon(key: const ValueKey('use-photo-instead'), onPressed: () => _switchMedia(ss, DesignKind.photoGraphic), icon: const Icon(Icons.add_photo_alternate_outlined, size: 18), label: const Text('Use a photo instead')),
                 ])),
               if (isVideo && _clipMissing(ss))
                 Positioned(
@@ -1408,97 +1442,60 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     _changed();
   }
 
-  Widget _playDock(EditorSession ss) {
+  Widget _transport() {
+    final v = _video;
+    return EditorTransportBar(
+      playing: _playing,
+      soundOn: _soundOn,
+      enabled: v != null,
+      position: _pos,
+      duration: v?.duration ?? 0,
+      onPlay: () { _togglePlay(); },
+      onToggleSound: () { _toggleSound(); },
+    );
+  }
+
+  Widget _timeline(EditorSession ss) {
     final v = _video;
     final dur = v?.duration ?? 0;
+    if (v == null || dur <= 0) return const SizedBox.shrink();
     final (start, end) = _trim(ss);
-    final segsAll = _segs(ss);
-    final editSec = _multi(ss) ? totalMs(segsAll) / 1000 : end - start;
-    final limited = dur > 0 && outputSeconds(editSec, _speed(ss)) > maxExportSeconds;
-    final fit = (ss.document['canvas']['background'] as Map)['fit'] == 'contain' ? 'Fit' : 'Fill';
-    return Container(
-      padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
-      decoration: const BoxDecoration(color: Pro.bg, border: Border(top: Pro.hairline)),
+    return Padding(
+      key: const ValueKey('editor-timeline'),
+      padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
       child: Column(children: [
-        Row(children: [
-          Material(
-            color: Pro.text,
-            shape: const CircleBorder(),
-            child: InkWell(
-              customBorder: const CircleBorder(),
-              onTap: v == null ? null : _togglePlay,
-              child: SizedBox(width: 38, height: 38, child: Icon(_playing ? Icons.pause_rounded : Icons.play_arrow_rounded, size: 22, color: Pro.bg, semanticLabel: _playing ? 'Pause' : 'Play')),
-            ),
-          ),
-          const SizedBox(width: 12),
-          ValueListenableBuilder<double>(
-            valueListenable: _pos,
-            builder: (context, p, child) => Text.rich(
-              TextSpan(children: [
-                TextSpan(text: clock(p), style: Pro.timecode),
-                TextSpan(text: '  /  ${clock(dur)}', style: Pro.timecode.copyWith(color: Pro.text2)),
-              ]),
-              key: const ValueKey('timecode'),
-            ),
-          ),
-          const Spacer(),
-          ProIconButton(icon: _soundOn ? Icons.volume_up_outlined : Icons.volume_off_outlined, tooltip: _soundOn ? 'Mute' : 'Unmute', onTap: v == null ? null : _toggleSound),
-          const SizedBox(width: 8),
-          ProPill(
-            key: const ValueKey('fit-pill'),
-            dense: true,
-            label: fit,
-            icon: fit == 'Fit' ? Icons.fit_screen_outlined : Icons.crop_free,
-            on: false,
-            onTap: () {
-              if (ss.set('/canvas/background/fit', fit == 'Fit' ? 'cover' : 'contain')) _changed();
-            },
-          ),
-        ]),
-        if (dur > 0) ...[
-          const SizedBox(height: 12),
-          TrimBar(
-            duration: dur,
-            start: start,
-            end: end,
-            position: _pos,
-            film: _film,
-            onTrimStart: ss.beginGroup,
-            onTrim: (a, b) {
-              if (_multi(ss)) {
-                final l = _segs(ss);
-                final i = _seg.clamp(0, l.length - 1);
-                ss.set('/video/segments/$i', l[i].copyWith(startMs: (a * 10).round() * 100, endMs: (b * 10).round() * 100).toJson());
-              } else {
-                ss.set('/video/trimStart', (a * 10).round() / 10);
-                ss.set('/video/trimEnd', (b * 10).round() / 10);
-              }
-              _video?.seek(a);
-              _pos.value = a;
-              _changed();
-            },
-            onTrimEnd: (a) {
-              ss.endGroup();
-              _video?.seek(a);
-              _pos.value = a;
-            },
-            onSeek: (x) {
-              _pos.value = x;
-              _video?.seek(x);
-            },
-          ),
-          const SizedBox(height: 8),
-          Row(children: [
-            Text('IN ${clock(start, tenths: true)}', style: Pro.mono.copyWith(fontSize: 11)),
-            const SizedBox(width: 12),
-            Text('OUT ${clock(end, tenths: true)}', style: Pro.mono.copyWith(fontSize: 11)),
-            const Spacer(),
-            Text(limited ? 'Export keeps 03:00' : 'MAX 03:00', style: Pro.mono.copyWith(fontSize: 11, color: limited ? Pro.accent : Pro.text3)),
-          ]),
-          const SizedBox(height: 8),
-          _clipsRow(ss),
-        ] else if (v == null)
-          const Padding(padding: EdgeInsets.only(top: 8), child: Align(alignment: Alignment.centerLeft, child: Text('Choose a clip in Media to trim and play it here.', style: Pro.caption))),
+        TrimBar(
+          duration: dur,
+          start: start,
+          end: end,
+          position: _pos,
+          film: _film,
+          onTrimStart: ss.beginGroup,
+          onTrim: (a, b) {
+            if (_multi(ss)) {
+              final l = _segs(ss);
+              final i = _seg.clamp(0, l.length - 1);
+              ss.set('/video/segments/$i', l[i].copyWith(startMs: (a * 10).round() * 100, endMs: (b * 10).round() * 100).toJson());
+            } else {
+              ss.set('/video/trimStart', (a * 10).round() / 10);
+              ss.set('/video/trimEnd', (b * 10).round() / 10);
+            }
+            _video?.seek(a);
+            _pos.value = a;
+            _changed();
+          },
+          onTrimEnd: (a) {
+            ss.endGroup();
+            _video?.seek(a);
+            _pos.value = a;
+          },
+          onSeek: (x) {
+            _pos.value = x;
+            _video?.seek(x);
+          },
+        ),
+        const SizedBox(height: 6),
+        const EditorCaptionTrack(),
       ]),
     );
   }
@@ -1581,43 +1578,262 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
   }
 
   Widget _dock(EditorSession ss, DesignKind kind) {
-    const items = [
-      (InspectorPanel.media, Icons.perm_media_outlined, 'Media', 'media-button'),
-      (InspectorPanel.text, Icons.text_fields_rounded, 'Text', 'tool-text'),
-      (InspectorPanel.layout, Icons.dashboard_outlined, 'Layout', 'tool-layout'),
-      (InspectorPanel.style, Icons.tune_rounded, 'Style', 'tool-settings'),
-      (InspectorPanel.brand, Icons.verified_outlined, 'Brand', 'tool-brand'),
-      (InspectorPanel.social, Icons.alternate_email_rounded, 'Social', 'tool-social'),
+    final video = kind == DesignKind.video;
+    final tools = <EditorTool>[
+      if (_hasTweet(ss)) EditorTool(id: 'edit-tweet', icon: Icons.alternate_email_rounded, label: 'Tweet', onTap: () => _editTweet(ss)),
+      if (_hasTweet(ss)) EditorTool(id: 'edit-tweet-highlight', icon: Icons.highlight_rounded, label: 'Highlight', onTap: () => _editTweet(ss, focusText: true)),
+      EditorTool(id: 'media-button', icon: Icons.add_box_outlined, label: 'Import', onTap: () => _openTool(_DockTool.import)),
+      EditorTool(id: 'tool-text', icon: Icons.text_fields_rounded, label: 'Text', onTap: () => _openTool(_DockTool.text)),
+      EditorTool(id: 'tool-settings', icon: Icons.palette_outlined, label: 'Style', onTap: () => _openTool(_DockTool.style)),
+      if (video) EditorTool(id: 'tool-trim', icon: Icons.content_cut_rounded, label: 'Trim', onTap: () => _openTool(_DockTool.trim)),
+      EditorTool(id: 'tool-templates', icon: Icons.dashboard_customize_outlined, label: 'Templates', onTap: () => _openTool(_DockTool.templates)),
+      if (video) EditorTool(id: 'tool-audio', icon: Icons.graphic_eq_rounded, label: 'Audio', onTap: () => _openTool(_DockTool.audio)),
+      EditorTool(id: 'tool-layout', icon: Icons.aspect_ratio_rounded, label: 'Layout', onTap: () => _openTool(_DockTool.layout)),
+      EditorTool(id: 'tool-brand', icon: Icons.verified_outlined, label: 'Brand', onTap: () => _openTool(_DockTool.brand)),
+      EditorTool(id: 'tool-social', icon: Icons.alternate_email_rounded, label: 'Social', onTap: () => _openTool(_DockTool.social)),
+      EditorTool(id: 'tool-more', icon: Icons.more_horiz_rounded, label: 'More', onTap: () => _openTool(_DockTool.more)),
     ];
-    return Container(
-      decoration: const BoxDecoration(color: Pro.surface, border: Border(top: Pro.hairline)),
-      padding: const EdgeInsets.fromLTRB(6, 8, 6, 8),
-      child: Row(children: [
-        for (final (panel, icon, label, key) in items)
-          Expanded(
-            child: InkWell(
-              key: ValueKey(key),
-              borderRadius: Pro.r12,
-              onTap: () {
-                HapticFeedback.lightImpact();
-                if (panel == InspectorPanel.media && kind != DesignKind.captionCard && _video == null && (ss.document['canvas']['background'] as Map)['assetId'] == null) {
-                  _pickMedia();
-                } else {
-                  _openPanel(ss, panel);
-                }
-              },
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                child: Column(mainAxisSize: MainAxisSize.min, children: [
-                  Icon(icon, size: 22, color: Pro.text2),
-                  const SizedBox(height: 5),
-                  Text(label, style: const TextStyle(fontFamily: Pro.font, fontSize: 11, fontWeight: FontWeight.w700, color: Pro.text2)),
-                ]),
+    return EditorToolDock(tools: tools);
+  }
+
+  Widget _trayChild(EditorSession ss, DesignKind kind, _DockTool tool) {
+    final panel = _panelFor(tool);
+    if (panel != null) {
+      return Column(children: [
+        if (tool == _DockTool.import) _importShortcuts(ss, kind),
+        Expanded(child: _inlineInspector(ss, panel)),
+      ]);
+    }
+    return switch (tool) {
+      _DockTool.trim => _trimTray(ss),
+      _DockTool.templates => _templatesTray(ss),
+      _DockTool.audio => _audioTray(ss),
+      _DockTool.more => _moreTray(ss),
+      _ => const SizedBox.shrink(),
+    };
+  }
+
+  Widget _inlineInspector(EditorSession ss, InspectorPanel panel) {
+    return Inspector(
+      key: ValueKey('inline-${panel.name}'),
+      state: widget.state,
+      session: ss,
+      inline: true,
+      onClose: () => setState(() => _tool = null),
+      onChanged: () {
+        _changed();
+        _syncMusic(ss);
+      },
+      onPickMedia: _pickMedia,
+      panel: panel,
+      onSubtitles: () => _openSubtitles(ss),
+      onGraphics: () async {
+        await showNewsGraphicsSheet(context, ss, _changed, () => _timelineMs(ss));
+        _changed();
+      },
+      onVoiceover: () => _recordVoiceover(ss),
+      onExportReel: ss.document['kind'] != 'video' ? () => _exportReel(ss) : null,
+    );
+  }
+
+  Widget _importShortcuts(EditorSession ss, DesignKind kind) {
+    final video = kind == DesignKind.video;
+    final card = kind == DesignKind.captionCard;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 4),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        if (!card)
+          Row(children: [
+            Expanded(
+              child: FilledButton.icon(
+                style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(44)),
+                onPressed: () { _pickMedia(); },
+                icon: Icon(video ? Icons.video_library_outlined : Icons.photo_library_outlined, size: 18),
+                label: Text(video ? 'Pick Video' : 'Pick Photo'),
               ),
             ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: OutlinedButton.icon(
+                key: const ValueKey('tray-paste-x'),
+                style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(44), foregroundColor: Pro.text),
+                onPressed: () => _pasteX(ss),
+                icon: const Icon(Icons.alternate_email_rounded, size: 18),
+                label: const Text('X Link'),
+              ),
+            ),
+          ])
+        else
+          const Text('Text cards stay transparent. Paste a link to fill the headline, or switch to a photo or video from More.', style: Pro.caption),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton.icon(
+            key: const ValueKey('tray-paste-link'),
+            onPressed: () => _pasteAnyLink(ss),
+            icon: const Icon(Icons.link_rounded, size: 18),
+            label: const Text('Paste any link'),
           ),
+        ),
       ]),
     );
+  }
+
+  /// X / Twitter: download the video when the post has one and use the post text as the headline.
+  Future<void> _pasteX(EditorSession ss) async {
+    final kind = DesignKind.fromId('${ss.document['kind']}');
+    final r = await showXLinkSheet(
+      context,
+      outPath: () async => '${await postImageOutPath()}.png',
+      allowPhotoCard: kind == DesignKind.photoGraphic,
+      allowVideo: true,
+    );
+    if (r == null || !mounted) return;
+    final cur = widget.state.session;
+    if (cur == null) return;
+    if (r.video != null) {
+      if (cur.document['kind'] == 'video') {
+        widget.state.applyPostImport(cur, title: r.title, credit: r.credit, quote: r.quote, clearHeadline: r.clearHeadline, tweet: r.tweet);
+        _syncHead(cur);
+        await _pickMedia(preset: r.video);
+      } else {
+        widget.state.startFromTweetVideo(r);
+      }
+      return;
+    }
+    widget.state.applyPostImport(cur, title: r.title, credit: r.credit, imagePath: r.imagePath, quote: r.quote, clearHeadline: r.clearHeadline, tweet: r.tweet);
+    _syncHead(cur);
+    _changed();
+  }
+
+  Future<void> _pasteAnyLink(EditorSession ss) async {
+    final r = await showPostImportSheet(context, applyToCurrent: true);
+    if (r == null || !mounted || widget.state.session == null) return;
+    commitPostImport(widget.state, r, applyToCurrent: r.video == null);
+    final cur = s;
+    if (cur != null) _syncHead(cur);
+    _changed();
+  }
+
+  Widget _trimTray(EditorSession ss) {
+    final v = _video;
+    if (v == null || v.duration <= 0) {
+      return const Padding(padding: EdgeInsets.all(20), child: Text('Pick a video, then drag the handles on the filmstrip to trim.', style: Pro.caption));
+    }
+    final (start, end) = _trim(ss);
+    final segsAll = _segs(ss);
+    final editSec = _multi(ss) ? totalMs(segsAll) / 1000 : end - start;
+    final limited = outputSeconds(editSec, _speed(ss)) > maxExportSeconds;
+    return ListView(padding: const EdgeInsets.fromLTRB(16, 12, 16, 16), children: [
+      const Text('Drag the handles on the filmstrip above to set in and out. Drag the strip to scrub.', style: Pro.caption),
+      const SizedBox(height: 12),
+      Row(children: [
+        Text('IN ${clock(start, tenths: true)}', style: Pro.mono.copyWith(fontSize: 12)),
+        const SizedBox(width: 12),
+        Text('OUT ${clock(end, tenths: true)}', style: Pro.mono.copyWith(fontSize: 12)),
+        const Spacer(),
+        Text(limited ? 'Export keeps 03:00' : 'MAX 03:00', style: Pro.mono.copyWith(fontSize: 11, color: limited ? Pro.accent : Pro.text3)),
+      ]),
+      const SizedBox(height: 14),
+      _clipsRow(ss),
+    ]);
+  }
+
+  Widget _audioTray(EditorSession ss) {
+    if (ss.document['kind'] != 'video' || ss.document['video'] is! Map) {
+      return const Padding(padding: EdgeInsets.all(20), child: Text('Audio mixing belongs to a video project. Import a clip, then set volume, music and a voiceover here.', style: Pro.caption));
+    }
+    void rebuild() {
+      if (mounted) setState(() {});
+    }
+    void changed() {
+      _changed();
+      _syncMusic(ss);
+    }
+    return ListView(padding: const EdgeInsets.only(bottom: 12), children: [
+      ...speedAndAudioSections(context, ss, changed, rebuild),
+      ...wave2dAudioSections(context, ss, changed, rebuild, onRecord: () => _recordVoiceover(ss)),
+      waveformSection(ss, changed, rebuild, isVideo: true),
+    ]);
+  }
+
+  Widget _templatesTray(EditorSession ss) {
+    final saved = widget.state.engine.listTemplates();
+    final builtIn = starterTemplates(widget.state.engine);
+    void apply(Map<String, dynamic> t) {
+      HapticFeedback.selectionClick();
+      ss.applyTemplate(jsonEncode(t));
+      _syncHead(ss);
+      _changed();
+    }
+    return ListView(padding: const EdgeInsets.fromLTRB(8, 4, 8, 12), children: [
+      ListTile(
+        key: const ValueKey('tray-save-template'),
+        leading: const Icon(Icons.bookmark_add_outlined),
+        title: const Text('Save as template'),
+        subtitle: const Text('Reuse this look. The clip and trim stay with this edit.'),
+        onTap: () async {
+          await _saveTemplate(ss);
+          if (mounted) setState(() {});
+        },
+      ),
+      const Padding(
+        padding: EdgeInsets.fromLTRB(16, 4, 16, 8),
+        child: Text('Applying a template keeps your photo, clip, trim and headline.', key: ValueKey('tray-universal-note'), style: Pro.caption),
+      ),
+      const Padding(padding: EdgeInsets.fromLTRB(16, 8, 16, 0), child: Text('Built-in', style: Pro.bodyStrong)),
+      for (final t in builtIn)
+        ListTile(
+          key: ValueKey('tray-${t['id']}'),
+          title: Text('${t['name']}'),
+          subtitle: const Text(universalBadge),
+          onTap: () => apply(t),
+        ),
+      const Padding(padding: EdgeInsets.fromLTRB(16, 8, 16, 0), child: Text('Saved', style: Pro.bodyStrong)),
+      if (saved.isEmpty) const Padding(padding: EdgeInsets.all(16), child: Text('No saved templates yet', style: Pro.caption)),
+      for (final t in saved)
+        ListTile(
+          key: ValueKey('tray-${t['id']}'),
+          title: Text('${t['name']}'),
+          subtitle: const Text(universalBadge),
+          trailing: IconButton(
+            tooltip: 'Template options',
+            icon: const Icon(Icons.more_vert),
+            onPressed: () async {
+              await showTemplateActions(context, widget.state, t);
+              if (mounted) setState(() {});
+            },
+          ),
+          onTap: () => apply(t),
+        ),
+    ]);
+  }
+
+  Widget _moreTray(EditorSession ss) {
+    final kind = '${ss.document['kind']}';
+    return ListView(padding: const EdgeInsets.only(bottom: 8), children: [
+      ListTile(
+        key: const ValueKey('tool-account'),
+        leading: const Icon(Icons.person_outline_rounded),
+        title: const Text('Account & sign-in'),
+        subtitle: const Text('Google and Supabase sync'),
+        onTap: () => widget.state.selectTab(AppTab.account),
+      ),
+      if (_hasTweet(ss)) ListTile(leading: const Icon(Icons.alternate_email_rounded), title: const Text('Edit Tweet'), onTap: () => _editTweet(ss)),
+      ListTile(leading: const Icon(Icons.history_rounded), title: const Text('Version history'), onTap: () => _menu(ss, 'versions')),
+      if (kind != 'caption-card') ListTile(leading: const Icon(Icons.movie_filter_outlined), title: const Text('Intro / outro stingers'), onTap: () => _menu(ss, 'stingers')),
+      if (kind != 'caption-card') ListTile(leading: const Icon(Icons.category_outlined), title: const Text('Add shape / arrow'), onTap: () => _menu(ss, 'add-shape')),
+      if (kind != 'caption-card') ListTile(leading: const Icon(Icons.text_fields_rounded), title: const Text('Edit text layers'), onTap: () => _menu(ss, 'text-layers')),
+      if (kind == 'photo-graphic') ListTile(leading: const Icon(Icons.grid_view_rounded), title: const Text('Photo collage'), onTap: () => _menu(ss, 'collage')),
+      if (kind != 'video') ListTile(leading: const Icon(Icons.movie_outlined), title: const Text('Switch to video'), onTap: () => _menu(ss, 'switch-video')),
+      if (kind != 'photo-graphic') ListTile(leading: const Icon(Icons.image_outlined), title: const Text('Switch to photo'), onTap: () => _menu(ss, 'switch-photo')),
+      ListTile(leading: const Icon(Icons.tag_rounded), title: const Text('Post caption & hashtags'), onTap: () => _menu(ss, 'post-caption')),
+      ListTile(leading: const Icon(Icons.sell_outlined), title: const Text('Manage tags / folder'), onTap: () => _menu(ss, 'tags')),
+      ListTile(leading: const Icon(Icons.image_outlined), title: const Text('Cover frame'), onTap: () => _menu(ss, 'cover')),
+      ListTile(leading: const Icon(Icons.bookmark_add_outlined), title: const Text('Save as template'), onTap: () => _menu(ss, 'save-template')),
+      ListTile(leading: const Icon(Icons.drive_file_rename_outline_rounded), title: const Text('Rename'), onTap: () => _menu(ss, 'rename')),
+      ListTile(leading: const Icon(Icons.file_open_outlined), title: const Text('Open design'), onTap: () => _menu(ss, 'open')),
+      ListTile(leading: const Icon(Icons.download_rounded), title: const Text('Download design'), onTap: () => _menu(ss, 'download')),
+    ]);
   }
 
   Future<void> _saveTemplate(EditorSession ss) async {
