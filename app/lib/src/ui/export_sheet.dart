@@ -3,6 +3,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../crop.dart';
 import '../engine/engine.dart';
 import '../media.dart';
 import '../phase2.dart';
@@ -213,7 +214,8 @@ class _ExportSheetState extends State<_ExportSheet> {
     final layout = widget.session.layout();
     final fw = (layout['frame']['width'] as num?)?.toDouble() ?? 9;
     final fh = (layout['frame']['height'] as num?)?.toDouble() ?? 16;
-    final aspect = fh <= 0 ? 9 / 16 : fw / fh;
+    final crop = MediaCrop.of(widget.session.document);
+    final aspect = fh <= 0 ? 9 / 16 : (crop.isActive ? (fw * crop.width) / (fh * crop.height) : fw / fh);
     final progress = ValueNotifier<double>(0);
     final status = ValueNotifier<String>(_mp4 ? 'Exporting video… Keep Chameleon Studio open' : 'Exporting… Keep Chameleon Studio open');
     final done = ValueNotifier<bool>(false);
@@ -315,8 +317,10 @@ class _ExportSheetState extends State<_ExportSheet> {
     if (end <= start) end = ((v?['sourceDuration'] as num?) ?? 0).toDouble();
     final dur = _reel ? _motion.durationSec.toDouble() : (end - start).clamp(0.0, 180.0);
     final plan = presetPlan(_chosen, fw, fh, dur);
-    final outW = _mp4 ? plan.width : fw.round(), outH = _mp4 ? plan.height : fh.round();
-    final aspect = doc['kind'] == 'caption-card' ? 'Card' : '${doc['canvas']['aspectRatio'] ?? '9/16'}'.replaceAll('/', ':');
+    final crop = MediaCrop.of(doc);
+    final cropped = croppedExportSize(_mp4 ? plan.width : fw.round(), _mp4 ? plan.height : fh.round(), crop);
+    final outW = cropped.width, outH = cropped.height;
+    final aspect = crop.isActive ? '$outW:$outH' : (doc['kind'] == 'caption-card' ? 'Card' : '${doc['canvas']['aspectRatio'] ?? '9/16'}'.replaceAll('/', ':'));
     final count = _batchOn ? _ratios.length : 1;
     return PopScope(
       canPop: !_busy,

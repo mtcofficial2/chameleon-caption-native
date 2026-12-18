@@ -115,6 +115,10 @@ class VideoExporter(
     private val timedLayers: List<TimedLayer> = emptyList(),
     /** v2.2.3 Wave 3D: branded intro / outro stinger cards (null = off). */
     private val stinger: StingerParams? = null,
+    /** v2.4.0: freeform crop of the composed canvas. Output size is already cropped; origW/origH are the uncropped canvas. */
+    private val crop: FrameCrop = FrameCrop.identity,
+    private val origW: Int = 0,
+    private val origH: Int = 0,
 ) {
     private val introUs: Long = stinger?.introUs ?: 0L
     private var stingerGl: StingerGl? = null
@@ -125,6 +129,10 @@ class VideoExporter(
     private var waveBmp: Bitmap? = null
     private val w = outW and 1.inv()
     private val h = outH and 1.inv()
+    private val fitW = if (crop.active && origW > 1) origW else w
+    private val fitH = if (crop.active && origH > 1) origH else h
+    private fun cx(x: Float) = if (crop.active) crop.mapX(x) else x
+    private fun cy(y: Float) = if (crop.active) crop.mapY(y) else y
 
     private var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
     private var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
@@ -513,7 +521,7 @@ class VideoExporter(
         GLES20.glUniform1i(GLES20.glGetUniformLocation(overlayProgram, "uTex"), 0)
         GLES20.glUniform1f(GLES20.glGetUniformLocation(overlayProgram, "uAlpha"), alpha)
         val o = dy * 2f
-        drawQuad(overlayProgram, fb(-1f, -1f - o, 1f, -1f - o, -1f, 1f - o, 1f, 1f - o), fb(0f, 1f, 1f, 1f, 0f, 0f, 1f, 0f))
+        drawQuad(overlayProgram, fb(cx(-1f), cy(-1f - o), cx(1f), cy(-1f - o), cx(-1f), cy(1f - o), cx(1f), cy(1f - o)), fb(0f, 1f, 1f, 1f, 0f, 0f, 1f, 0f))
     }
 
     private fun updateSubtitle(outUs: Long) {
@@ -548,11 +556,11 @@ class VideoExporter(
         val baseW = (if (rotated) srcH else srcW).toFloat(); val baseH = (if (rotated) srcW else srcH).toFloat()
         val userSwap = bgRotation == 90 || bgRotation == 270
         val dispW = if (userSwap) baseH else baseW; val dispH = if (userSwap) baseW else baseH
-        val s = if (fitCover) max(w / dispW, h / dispH) else min(w / dispW, h / dispH)
+        val s = if (fitCover) max(fitW / dispW, fitH / dispH) else min(fitW / dispW, fitH / dispH)
         val dw = dispW * s; val dh = dispH * s
-        val ox = (w - dw) * (if (fitCover) focusX else 0.5f); val oy = (h - dh) * (if (fitCover) focusY else 0.5f)
-        val l = ox / w * 2 - 1; val r = (ox + dw) / w * 2 - 1
-        val t = 1 - oy / h * 2; val b = 1 - (oy + dh) / h * 2
+        val ox = (fitW - dw) * (if (fitCover) focusX else 0.5f); val oy = (fitH - dh) * (if (fitCover) focusY else 0.5f)
+        val l = cx(ox / fitW * 2 - 1); val r = cx((ox + dw) / fitW * 2 - 1)
+        val t = cy(1 - oy / fitH * 2); val b = cy(1 - (oy + dh) / fitH * 2)
         val pos = fb(l, b, r, b, l, t, r, t)
         val corners = arrayOf(floatArrayOf(0f, 0f), floatArrayOf(1f, 0f), floatArrayOf(0f, 1f), floatArrayOf(1f, 1f))
         val order = when (rotation) { 90 -> intArrayOf(1, 3, 0, 2); 180 -> intArrayOf(3, 2, 1, 0); 270 -> intArrayOf(2, 0, 3, 1); else -> intArrayOf(0, 1, 2, 3) }
@@ -563,9 +571,9 @@ class VideoExporter(
         GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(program, "uSt"), 1, false, st, 0)
         GLES20.glDisable(GLES20.GL_BLEND)
         if (!fitCover && blurBg) {
-            val cs = max(w / dispW, h / dispH); val cw = dispW * cs; val ch = dispH * cs
-            val cl = (w - cw) / 2 / w * 2 - 1; val cr = ((w - cw) / 2 + cw) / w * 2 - 1
-            val ct = 1 - (h - ch) / 2 / h * 2; val cb = 1 - ((h - ch) / 2 + ch) / h * 2
+            val cs = max(fitW / dispW, fitH / dispH); val cw = dispW * cs; val ch = dispH * cs
+            val cl = cx((fitW - cw) / 2 / fitW * 2 - 1); val cr = cx(((fitW - cw) / 2 + cw) / fitW * 2 - 1)
+            val ct = cy(1 - (fitH - ch) / 2 / fitH * 2); val cb = cy(1 - ((fitH - ch) / 2 + ch) / fitH * 2)
             GLES20.glUseProgram(blurProgram)
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0); GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTex)
             GLES20.glUniform1i(GLES20.glGetUniformLocation(blurProgram, "uTex"), 0)

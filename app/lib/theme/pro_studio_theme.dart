@@ -4,12 +4,12 @@ import 'package:flutter/material.dart';
 /// One place for every colour, radius, hairline and type style the native UI uses.
 abstract final class Pro {
   // Surfaces
-  static const bg = Color(0xFF0A0B0D);
-  static const surface = Color(0xFF131519);
+  static const bg = Color(0xFF09090D);
+  static const surface = Color(0xFF13131B);
   static const control = Color(0xFF1B1E24);
   static const controlHi = Color(0xFF22262E);
-  static const line = Color(0xFF262A33);
-  static const lineStrong = Color(0xFF353A45);
+  static const line = Color(0x14FFFFFF);
+  static const lineStrong = Color(0x29FFFFFF);
   // Text
   static const text = Color(0xFFF5F7FA);
   static const text2 = Color(0xFF8B93A1);
@@ -182,13 +182,13 @@ ThemeData proStudioTheme() {
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
     ),
     sliderTheme: const SliderThemeData(
-      trackHeight: 2,
+      trackHeight: 3,
       activeTrackColor: Pro.accent,
-      inactiveTrackColor: Pro.line,
+      inactiveTrackColor: Pro.lineStrong,
       thumbColor: Pro.text,
       overlayColor: Color(0x1F4F8CFF),
-      thumbShape: RoundSliderThumbShape(enabledThumbRadius: 7, elevation: 0, pressedElevation: 0),
-      overlayShape: RoundSliderOverlayShape(overlayRadius: 16),
+      thumbShape: RoundSliderThumbShape(enabledThumbRadius: 10, elevation: 0, pressedElevation: 0),
+      overlayShape: RoundSliderOverlayShape(overlayRadius: 22),
       showValueIndicator: ShowValueIndicator.never,
     ),
     switchTheme: SwitchThemeData(

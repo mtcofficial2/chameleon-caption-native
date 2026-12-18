@@ -45,7 +45,8 @@ enum InspectorPanel {
   layout('Layout'),
   style('Frame & Style'),
   brand('Brand'),
-  social('Social');
+  social('Social'),
+  scale('Scale & Date');
 
   const InspectorPanel(this.title);
   final String title;
@@ -60,7 +61,9 @@ Future<void> showInspector(BuildContext context, {required AppState state, requi
 }
 
 class Inspector extends StatefulWidget {
-  const Inspector({super.key, required this.state, required this.session, required this.onChanged, required this.onPickMedia, this.panel = InspectorPanel.text, this.onSubtitles, this.onGraphics, this.onExportReel, this.onVoiceover, this.inline = false, this.onClose});
+  const Inspector({super.key, required this.state, required this.session, required this.onChanged, required this.onPickMedia, this.panel = InspectorPanel.text, this.onSubtitles, this.onGraphics, this.onExportReel, this.onVoiceover, this.inline = false, this.onClose, this.includeAudio = true});
+  /// Media hub hides sound controls so every audio action lives in the Sound hub.
+  final bool includeAudio;
   /// When true, the panel is an in-editor tray (the parent draws Done). [onClose] replaces popping the route.
   final bool inline;
   final VoidCallback? onClose;
@@ -192,8 +195,10 @@ class _InspectorState extends State<Inspector> {
       InspectorPanel.style => _style(),
       InspectorPanel.brand => _brand(),
       InspectorPanel.social => _social(),
+      InspectorPanel.scale => _scale(),
     };
-    return Column(mainAxisSize: MainAxisSize.min, children: [
+    final list = ListView(key: ValueKey('panel-${widget.panel.name}'), shrinkWrap: !widget.inline, padding: const EdgeInsets.only(bottom: 24), children: children);
+    return Column(mainAxisSize: widget.inline ? MainAxisSize.max : MainAxisSize.min, children: [
       if (!widget.inline)
         ProSheetHeader(
           title: widget.panel.title,
@@ -203,7 +208,7 @@ class _InspectorState extends State<Inspector> {
             ProIconButton(icon: Icons.redo_rounded, tooltip: 'Redo', onTap: s.canRedo ? () { s.redo(); _done(); } : null),
           ]),
         ),
-      Flexible(child: ListView(key: ValueKey('panel-${widget.panel.name}'), shrinkWrap: !widget.inline, padding: const EdgeInsets.only(bottom: 24), children: children)),
+      if (widget.inline) Expanded(child: list) else Flexible(child: list),
     ]);
   }
 
@@ -233,9 +238,9 @@ class _InspectorState extends State<Inspector> {
       if (!isCard) BgTransformSection(session: s, onChanged: widget.onChanged, refresh: () { if (mounted) setState(() {}); }, isVideo: isVideo),
       ...wave2cMediaSections(context, s, widget.onChanged, () { if (mounted) setState(() {}); },
           onExportReel: widget.onExportReel == null ? null : () { _dismiss(); widget.onExportReel!(); }),
-      if (isVideo && video != null) ...speedAndAudioSections(context, s, widget.onChanged, () { if (mounted) setState(() {}); }),
-            if (isVideo && video != null) ...wave2dAudioSections(context, s, widget.onChanged, () { if (mounted) setState(() {}); }, onRecord: widget.onVoiceover),
-            if (!isCard) waveformSection(s, widget.onChanged, () { if (mounted) setState(() {}); }, isVideo: isVideo),
+      if (widget.includeAudio && isVideo && video != null) ...speedAndAudioSections(context, s, widget.onChanged, () { if (mounted) setState(() {}); }),
+            if (widget.includeAudio && isVideo && video != null) ...wave2dAudioSections(context, s, widget.onChanged, () { if (mounted) setState(() {}); }, onRecord: widget.onVoiceover),
+            if (widget.includeAudio && !isCard) waveformSection(s, widget.onChanged, () { if (mounted) setState(() {}); }, isVideo: isVideo),
       if (kind == 'photo-graphic' && bg['type'] == 'image')
         ProSection(label: 'Photo', child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           ProToggle(label: 'Darken behind caption', value: bg['scrim'] == true, onChanged: (b) => put('/canvas/background/scrim', b)),
@@ -656,6 +661,44 @@ class _InspectorState extends State<Inspector> {
     ];
   }
 
+  // ---------------------------------------------------------------- Scale & Date (Caption hub)
+  List<Widget> _scale() {
+    final head = block('headline');
+    final headRange = isCard ? (26.0, 80.0) : (32.0, 108.0);
+    final pubRange = isCard ? (36.0, 96.0) : (44.0, 132.0);
+    return [
+      ProSection(first: true, label: 'Card & text scale', child: Column(children: [
+        slider('Caption scale', scaleOf('captionScale') * 100, 45, 125, '%', (p) => put('/overlay/captionScale', p / 100)),
+        slider('Publisher scale', scaleOf('publisherScale') * 100, 50, 130, '%', (p) => put('/overlay/publisherScale', p / 100)),
+        slider('Headline scale', scaleOf('headlineScale') * 100, 50, 130, '%', (p) => put('/overlay/headlineScale', p / 100)),
+        if (head != null && head['font']['size'] is num)
+          slider('Headline size', (head['font']['size'] as num).toDouble(), headRange.$1, headRange.$2, ' px', (p) => put('/blocks/${idx('headline')}/font/size', p)),
+        if (block('masthead') case final mast? when mast['font']['size'] is num)
+          slider('Publication size', (mast['font']['size'] as num).toDouble(), pubRange.$1, pubRange.$2, ' px', (p) => put('/blocks/${idx('masthead')}/font/size', p)),
+      ])),
+      if (!isCard)
+        ProSection(label: 'Caption placement', child: Column(children: [
+          slider('Caption width', ((overlay['widthPercent'] as num?) ?? 92).toDouble(), 40, 100, '%', (p) => put('/overlay/widthPercent', p.round())),
+          slider('Caption position', ((overlay['topPercent'] as num?) ?? 60).toDouble(), isVideo ? 8 : 2, isVideo ? 78 : 45, '%', (p) => put('/overlay/topPercent', p.round())),
+        ])),
+      if (isVideo && video != null) ..._dateBadgeSection(),
+    ];
+  }
+
+  List<Widget> _dateBadgeSection() {
+    final v = video!;
+    final date = DateTime.tryParse('${v['date'] ?? ''}') ?? DateTime.now();
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    final shown = v['autoDate'] != false ? DateTime.now() : date;
+    return [
+      ProSection(label: 'Date badge', trailing: Switch(value: v['showDate'] == true, onChanged: (b) => put('/video/showDate', b)), child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        ProToggle(key: const ValueKey('auto-date-toggle'), label: 'Automatic date (today)', value: v['autoDate'] != false, onChanged: (b) => put('/video/autoDate', b)),
+        const SizedBox(height: 8),
+        Text('${shown.day} ${months[shown.month - 1]} ${shown.year}', style: Pro.bodyStrong),
+      ])),
+    ];
+  }
+
   // ---------------------------------------------------------------- Layout
   List<Widget> _layout() => [
         ProSection(first: true, label: 'Name', child: input('Design name', doc['name'] as String, (t) => put('/name', t), maxLength: 80)),
@@ -927,6 +970,7 @@ class _InspectorState extends State<Inspector> {
         ProToggle(label: 'Show footer handle', value: v['showBug'] == true, onChanged: (b) => put('/video/showBug', b)),
         input('Footer mark', '${v['footerText'] ?? ''}', (t) => put('/video/footerText', t), maxLength: 40),
       ])),
+      ..._social(),
     ];
   }
 
@@ -1166,7 +1210,7 @@ class _InspectorState extends State<Inspector> {
     final c = _card;
     final style = '${c['highlightStyle']}' == 'text' ? 'text' : 'marker';
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      Row(children: [
+      Wrap(spacing: 10, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
         OutlinedButton.icon(
           key: const ValueKey('highlight-selection'),
           onPressed: () {
@@ -1180,15 +1224,12 @@ class _InspectorState extends State<Inspector> {
           icon: const Icon(Icons.highlight_rounded, size: 18),
           label: const Text('Highlight selection'),
         ),
-        const SizedBox(width: 10),
-        Expanded(
-          child: SegmentedButton<String>(
-            key: const ValueKey('highlight-style'),
-            showSelectedIcon: false,
-            segments: const [ButtonSegment(value: 'marker', label: Text('Marker')), ButtonSegment(value: 'text', label: Text('Text'))],
-            selected: {style},
-            onSelectionChanged: (v) => _cardSet({'highlightStyle': v.first}),
-          ),
+        SegmentedButton<String>(
+          key: const ValueKey('highlight-style'),
+          showSelectedIcon: false,
+          segments: const [ButtonSegment(value: 'marker', label: Text('Marker')), ButtonSegment(value: 'text', label: Text('Text'))],
+          selected: {style},
+          onSelectionChanged: (v) => _cardSet({'highlightStyle': v.first}),
         ),
       ]),
       const SizedBox(height: 8),

@@ -25,8 +25,9 @@ enum _Drag { none, inHandle, outHandle, playhead }
 
 class _TrimBarState extends State<TrimBar> {
   _Drag _drag = _Drag.none;
-  static const _handle = 14.0;
+  static const _handle = 18.0;
   static const _h = 52.0;
+  static const _hit = 44.0;
 
   double _t(double x, double w) => ((x - _handle) / (w - _handle * 2)).clamp(0.0, 1.0) * widget.duration;
   double _x(double t, double w) => _handle + (widget.duration <= 0 ? 0 : t / widget.duration) * (w - _handle * 2);
@@ -42,9 +43,9 @@ class _TrimBarState extends State<TrimBar> {
         onHorizontalDragStart: (d) {
           final x = d.localPosition.dx;
           final ds = (x - (xs - _handle / 2)).abs(), de = (x - (xe + _handle / 2)).abs();
-          if (ds < 26 && ds <= de) {
+          if (ds < _hit && ds <= de) {
             _drag = _Drag.inHandle;
-          } else if (de < 26) {
+          } else if (de < _hit) {
             _drag = _Drag.outHandle;
           } else {
             _drag = _Drag.playhead;

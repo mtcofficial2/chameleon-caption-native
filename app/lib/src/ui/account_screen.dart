@@ -131,8 +131,8 @@ class _AccountScreenState extends State<AccountScreen> with WidgetsBindingObserv
           child: Row(children: [
             Icon(icon, size: 20, color: color ?? Pro.text2),
             const SizedBox(width: 14),
-            Expanded(child: Text(label, style: Pro.body.copyWith(color: color ?? Pro.text))),
-            if (trailing != null) trailing else if (onTap != null) const Icon(Icons.chevron_right_rounded, size: 20, color: Pro.text3),
+            Expanded(child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: Pro.body.copyWith(color: color ?? Pro.text))),
+            if (trailing != null) Flexible(child: trailing) else if (onTap != null) const Icon(Icons.chevron_right_rounded, size: 20, color: Pro.text3),
           ]),
         ),
       );
@@ -184,16 +184,16 @@ class _AccountScreenState extends State<AccountScreen> with WidgetsBindingObserv
             _row(
               Icons.sync_rounded,
               a.signedIn ? (a.message.isEmpty ? 'Sync status' : a.message) : 'Sign in to sync',
-              trailing: TextButton.icon(
+              trailing: IconButton(
                 key: const ValueKey('sync-now'),
+                tooltip: 'Sync Now',
                 onPressed: !a.signedIn || !enabled || a.state == SyncState.syncing ? null : () async { HapticFeedback.selectionClick(); _snack(await a.sync()); st.refresh(); },
-                icon: a.state == SyncState.syncing ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.refresh_rounded, size: 16),
-                label: const Text('Sync Now'),
+                icon: a.state == SyncState.syncing ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.refresh_rounded, size: 20),
               ),
             ),
             _row(Icons.folder_outlined, 'Designs', trailing: Text('$designs', style: Pro.mono)),
             _row(Icons.dashboard_outlined, 'Templates', trailing: Text('$templates', style: Pro.mono)),
-            _row(Icons.photo_outlined, 'Media', trailing: const Text('Photos · video stays local', style: Pro.caption)),
+            _row(Icons.photo_outlined, 'Media', trailing: const Text('Photos stay local', style: Pro.caption, overflow: TextOverflow.ellipsis)),
           ]),
           Padding(padding: const EdgeInsets.fromLTRB(4, 10, 4, 0), child: Text('${SyncCopy.photo(signedIn: a.signedIn)} ${SyncCopy.video}', style: Pro.caption)),
           if (!a.signedIn) ...[
@@ -217,23 +217,23 @@ class _AccountScreenState extends State<AccountScreen> with WidgetsBindingObserv
               ),
             ),
             const SizedBox(height: 12),
-            Row(children: [
-              Expanded(
-                child: FilledButton(
-                  key: const ValueKey('email-sign-in'),
-                  onPressed: a.busy ? null : () async { _googleTapped = false; _snack(await a.signInWithPassword(_email.text, _password.text)); },
-                  child: Text(a.busy && !_googleTapped ? 'Please wait…' : 'Sign in'),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: OutlinedButton(
-                  key: const ValueKey('email-sign-up'),
-                  onPressed: a.busy ? null : () async { _googleTapped = false; _snack(await a.signUpWithPassword(_email.text, _password.text)); },
-                  child: const Text('Create account'),
-                ),
-              ),
-            ]),
+            LayoutBuilder(builder: (context, box) {
+              final stacked = box.maxWidth < 340;
+              final signIn = FilledButton(
+                key: const ValueKey('email-sign-in'),
+                onPressed: a.busy ? null : () async { _googleTapped = false; _snack(await a.signInWithPassword(_email.text, _password.text)); },
+                child: Text(a.busy && !_googleTapped ? 'Please wait…' : 'Sign in'),
+              );
+              final signUp = OutlinedButton(
+                key: const ValueKey('email-sign-up'),
+                onPressed: a.busy ? null : () async { _googleTapped = false; _snack(await a.signUpWithPassword(_email.text, _password.text)); },
+                child: const Text('Create account'),
+              );
+              if (stacked) {
+                return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [signIn, const SizedBox(height: 8), signUp]);
+              }
+              return Row(children: [Expanded(child: signIn), const SizedBox(width: 10), Expanded(child: signUp)]);
+            }),
             Align(
               child: TextButton(
                 onPressed: a.busy ? null : () async { _googleTapped = false; _snack(await a.sendMagicLink(_email.text)); },

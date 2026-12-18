@@ -108,7 +108,7 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
           ),
           const SizedBox(height: 10),
           SizedBox(
-            height: 34,
+            height: 44,
             child: ListView.separated(
               scrollDirection: Axis.horizontal,
               itemCount: templateFilters.length,
@@ -196,7 +196,7 @@ class _TemplateCard extends StatelessWidget {
                 child: Stack(fit: StackFit.expand, children: [
                   preview,
                   if (badge != null) Positioned(top: 0, left: 0, child: ProBadge(badge!)),
-                  const Positioned(bottom: 0, left: 0, child: _UniversalChip()),
+                  const Positioned(bottom: 0, left: 0, right: 0, child: Align(alignment: Alignment.centerLeft, child: _UniversalChip())),
                 ]),
               ),
             ),
@@ -210,7 +210,14 @@ class _TemplateCard extends StatelessWidget {
                     Text(subtitle, maxLines: 1, overflow: TextOverflow.ellipsis, style: Pro.caption.copyWith(fontSize: 11)),
                   ]),
                 ),
-                if (onMore != null) IconButton(tooltip: 'Template options', visualDensity: VisualDensity.compact, icon: const Icon(Icons.more_vert_rounded, size: 18, color: Pro.text2), onPressed: onMore),
+                if (onMore != null)
+                  IconButton(
+                    tooltip: 'Template options',
+                    visualDensity: VisualDensity.compact,
+                    constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+                    icon: const Icon(Icons.more_vert_rounded, size: 18, color: Pro.text2),
+                    onPressed: onMore,
+                  ),
               ]),
             ),
           ]),
@@ -226,13 +233,17 @@ class _UniversalChip extends StatelessWidget {
         key: const ValueKey('universal-badge'),
         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
         decoration: BoxDecoration(color: Pro.surface.withValues(alpha: 0.9), borderRadius: BorderRadius.circular(6), border: Border.all(color: Pro.line)),
-        child: const Row(mainAxisSize: MainAxisSize.min, children: [
-          Icon(Icons.photo_outlined, size: 10, color: Pro.text2),
-          SizedBox(width: 2),
-          Icon(Icons.videocam_outlined, size: 11, color: Pro.text2),
-          SizedBox(width: 3),
-          Text(universalBadge, style: TextStyle(fontFamily: Pro.font, fontSize: 9, fontWeight: FontWeight.w700, color: Pro.text2)),
-        ]),
+        child: const FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            Icon(Icons.photo_outlined, size: 10, color: Pro.text2),
+            SizedBox(width: 2),
+            Icon(Icons.videocam_outlined, size: 11, color: Pro.text2),
+            SizedBox(width: 3),
+            Text(universalBadge, style: TextStyle(fontFamily: Pro.font, fontSize: 9, fontWeight: FontWeight.w700, color: Pro.text2)),
+          ]),
+        ),
       );
 }
 

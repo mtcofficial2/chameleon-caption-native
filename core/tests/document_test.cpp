@@ -57,6 +57,26 @@ TEST(Document, VideoSettingsAutoDateAndTrimCap) {
   EXPECT_TRUE(t.limited);
   EXPECT_DOUBLE_EQ(t.end - t.start, 180.0);
 }
+TEST(Document, FreeformCropClampsAndOmitsIdentity) {
+  Json d = createDocument(Kind::Video, "2026-12-12");
+  EXPECT_FALSE(d["canvas"].contains("crop"));
+  d["canvas"]["crop"] = Json{{"left", -0.2}, {"top", 0.1}, {"right", 1.4}, {"bottom", 0.12}};
+  auto v = validateDesign(d);
+  ASSERT_TRUE(v.ok) << v.error;
+  ASSERT_TRUE(v.doc["canvas"].contains("crop"));
+  EXPECT_GE(v.doc["canvas"]["crop"]["left"].get<double>(), 0.0);
+  EXPECT_LE(v.doc["canvas"]["crop"]["right"].get<double>(), 1.0);
+  EXPECT_GE(v.doc["canvas"]["crop"]["bottom"].get<double>() - v.doc["canvas"]["crop"]["top"].get<double>(), 0.08 - 1e-9);
+  d["canvas"]["crop"] = Json{{"left", 0}, {"top", 0}, {"right", 1}, {"bottom", 1}};
+  auto id = validateDesign(d);
+  ASSERT_TRUE(id.ok);
+  EXPECT_FALSE(id.doc["canvas"].contains("crop"));
+  Json card = Json::parse(kWebCaptionCard);
+  card["canvas"]["crop"] = Json{{"left", 0.1}, {"top", 0.1}, {"right", 0.9}, {"bottom", 0.9}};
+  auto c = validateDesign(card);
+  ASSERT_TRUE(c.ok);
+  EXPECT_FALSE(c.doc["canvas"].contains("crop"));
+}
 TEST(Document, FontCatalogLabelsAreAccurate) {
   bool sawFigtree = false;
   for (auto& f : fontCatalog()) {

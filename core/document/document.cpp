@@ -418,6 +418,34 @@ Json readVideoSettings(const Json& row, const std::string& today) {
   return o;
 }
 
+// v2.4.0: freeform crop of the photo / video canvas. Identity crops are omitted so old files round-trip.
+Json readCanvasCrop(const Json& canvas) {
+  const Json& row = at(canvas, "crop");
+  if (!row.is_object()) return Json();
+  auto unitOr = [&](const char* k, double def) {
+    const Json& v = at(row, k);
+    if (v.is_number() && std::isfinite(v.get<double>())) return std::clamp(v.get<double>(), 0.0, 1.0);
+    return def;
+  };
+  double l = unitOr("left", 0), t = unitOr("top", 0), r = unitOr("right", 1), b = unitOr("bottom", 1);
+  constexpr double kMin = 0.08;
+  if (r < l) std::swap(l, r);
+  if (b < t) std::swap(t, b);
+  if (r - l < kMin) {
+    const double mid = (l + r) / 2;
+    l = std::clamp(mid - kMin / 2, 0.0, 1.0 - kMin);
+    r = l + kMin;
+  }
+  if (b - t < kMin) {
+    const double mid = (t + b) / 2;
+    t = std::clamp(mid - kMin / 2, 0.0, 1.0 - kMin);
+    b = t + kMin;
+  }
+  if (l <= 1e-6 && t <= 1e-6 && r >= 1.0 - 1e-6 && b >= 1.0 - 1e-6) return Json();
+  auto q = [](double v) { return num(std::round(v * 10000) / 10000); };
+  return Json{{"left", q(l)}, {"top", q(t)}, {"right", q(r)}, {"bottom", q(b)}};
+}
+
 Json readVoiceoverClips(const Json& value, double fallbackVolume) {
   Json out = Json::array();
   if (!value.is_array()) return out;
@@ -883,6 +911,10 @@ ValidationResult validateDesign(const Json& value) {
   c["mode"] = mode; c["width"] = num(*width); c["height"] = mode == "fixed" ? num(*height) : Json(nullptr);
   c["aspectRatio"] = at(canvas, "aspectRatio").is_null() ? Json(nullptr) : (text(at(canvas, "aspectRatio"), 16) ? Json(*text(at(canvas, "aspectRatio"), 16)) : Json(nullptr));
   c["background"] = *background;
+  if (kind != "caption-card") {
+    Json crop = readCanvasCrop(canvas);
+    if (!crop.is_null() && crop.is_object()) c["crop"] = crop;
+  }
   doc["canvas"] = c;
   Json o;
   o["widthPercent"] = num(*widthPercent); o["topPercent"] = num(*topPercent);

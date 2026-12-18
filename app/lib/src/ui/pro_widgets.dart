@@ -108,7 +108,7 @@ class ProPill extends StatelessWidget {
                   onTap!();
                 },
           child: Container(
-            constraints: BoxConstraints(minHeight: dense ? 32 : 40),
+            constraints: BoxConstraints(minHeight: dense ? 40 : 44),
             padding: EdgeInsets.symmetric(horizontal: dense ? 12 : 14),
             child: Row(mainAxisSize: MainAxisSize.min, mainAxisAlignment: MainAxisAlignment.center, children: [
               if (icon != null) ...[Icon(icon, size: 16, color: on ? Pro.accent : Pro.text2), const SizedBox(width: 6)],
@@ -136,13 +136,19 @@ class ProSlider extends StatelessWidget {
             Text(format(value), style: Pro.timecode.copyWith(fontSize: 12.5)),
           ]),
           SizedBox(
-            height: 32,
+            height: 44,
             child: Slider(
               min: min,
               max: max,
               value: value.clamp(min, max),
-              onChangeStart: onStart == null ? null : (_) => onStart!(),
-              onChangeEnd: onEnd == null ? null : (_) => onEnd!(),
+              onChangeStart: (_) {
+                HapticFeedback.selectionClick();
+                onStart?.call();
+              },
+              onChangeEnd: (_) {
+                HapticFeedback.selectionClick();
+                onEnd?.call();
+              },
               onChanged: onChanged,
             ),
           ),

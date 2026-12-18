@@ -61,10 +61,10 @@ void main() {
   });
 
   test('Pro Studio tokens match the approved design system', () {
-    expect(Pro.bg, const Color(0xFF0A0B0D));
-    expect(Pro.surface, const Color(0xFF131519));
+    expect(Pro.bg, const Color(0xFF09090D));
+    expect(Pro.surface, const Color(0xFF13131B));
     expect(Pro.control, const Color(0xFF1B1E24));
-    expect(Pro.line, const Color(0xFF262A33));
+    expect(Pro.line, const Color(0x14FFFFFF));
     expect(Pro.text, const Color(0xFFF5F7FA));
     expect(Pro.text2, const Color(0xFF8B93A1));
     expect(Pro.accent, const Color(0xFF4F8CFF));

@@ -151,22 +151,34 @@ class MainActivity : FlutterActivity() {
         val path = a["path"] as String
         val seconds = (a["seconds"] as Number).toDouble()
         val outW = (a["width"] as Number).toInt(); val outH = (a["height"] as Number).toInt()
+        val crop = FrameCrop.of(a)
+        val orig = FrameCrop.origSize(a, outW, outH)
+        val canvasW = if (crop.active) orig.first else outW
+        val canvasH = if (crop.active) orig.second else outH
         val mmr = MediaMetadataRetriever()
         val frame = try {
             MediaSources.attach(mmr, path, "video clip")
             mmr.getFrameAtTime((seconds * 1_000_000).toLong(), MediaMetadataRetriever.OPTION_CLOSEST) ?: throw IllegalStateException("No frame at that time")
         } finally { mmr.release() }.let { bgTransformBitmap(it, ((a["bgRotation"] as Number?) ?: 0).toInt(), a["bgFlipH"] == true, a["bgFlipV"] == true) }
-        val out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
-        val c = Canvas(out)
+        val composed = Bitmap.createBitmap(canvasW, canvasH, Bitmap.Config.ARGB_8888)
+        val c = Canvas(composed)
         c.drawColor(android.graphics.Color.BLACK)
         val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
         val cover = a["fit"] != "contain"
         val fx = ((a["focusX"] as Number?) ?: 0.5).toFloat(); val fy = ((a["focusY"] as Number?) ?: 0.5).toFloat()
-        val s = if (cover) maxOf(outW.toFloat() / frame.width, outH.toFloat() / frame.height) else minOf(outW.toFloat() / frame.width, outH.toFloat() / frame.height)
+        val s = if (cover) maxOf(canvasW.toFloat() / frame.width, canvasH.toFloat() / frame.height) else minOf(canvasW.toFloat() / frame.width, canvasH.toFloat() / frame.height)
         val dw = frame.width * s; val dh = frame.height * s
-        val dx = if (cover) (outW - dw) * fx else (outW - dw) / 2; val dy = if (cover) (outH - dh) * fy else (outH - dh) / 2
+        val dx = if (cover) (canvasW - dw) * fx else (canvasW - dw) / 2; val dy = if (cover) (canvasH - dh) * fy else (canvasH - dh) / 2
         c.drawBitmap(frame, null, RectF(dx, dy, dx + dw, dy + dh), paint)
-        (a["overlay"] as String?)?.let { op -> BitmapFactory.decodeFile(op)?.let { ov -> c.drawBitmap(ov, null, RectF(0f, 0f, outW.toFloat(), outH.toFloat()), paint) } }
+        (a["overlay"] as String?)?.let { op -> BitmapFactory.decodeFile(op)?.let { ov -> c.drawBitmap(ov, null, RectF(0f, 0f, canvasW.toFloat(), canvasH.toFloat()), paint) } }
+        val out = if (!crop.active) composed else {
+            val x = (crop.left * canvasW).toInt().coerceIn(0, canvasW - 1)
+            val y = (crop.top * canvasH).toInt().coerceIn(0, canvasH - 1)
+            val cw = ((crop.right * canvasW).toInt() - x).coerceIn(1, canvasW - x)
+            val ch = ((crop.bottom * canvasH).toInt() - y).coerceIn(1, canvasH - y)
+            val cut = Bitmap.createBitmap(composed, x, y, cw, ch)
+            if (cut.width == outW && cut.height == outH) cut else Bitmap.createScaledBitmap(cut, outW, outH, true)
+        }
         val tmp = File(cacheDir, stamp("cover", ".png"))
         FileOutputStream(tmp).use { out.compress(Bitmap.CompressFormat.PNG, 100, it) }
         return savePng(tmp.absolutePath, a["name"] as String)
@@ -354,6 +366,9 @@ class MainActivity : FlutterActivity() {
                                     timedLayers = TimedLayer.list(a["timedLayers"] as List<*>?),
                                     stinger = StingerParams.from(a),
                                     freezes = (a["freezeFrames"] as List<*>?)?.mapNotNull { f -> (f as? Map<*, *>)?.let { Freeze(((it["atMs"] as Number?) ?: 0).toLong(), ((it["durationMs"] as Number?) ?: 2500).toLong().coerceIn(1000, 5000), (it["callout"] as String?) ?: "") } } ?: emptyList(),
+                                    crop = FrameCrop.of(a),
+                                    origW = FrameCrop.origSize(a, (a["width"] as Number).toInt(), (a["height"] as Number).toInt()).first,
+                                    origH = FrameCrop.origSize(a, (a["width"] as Number).toInt(), (a["height"] as Number).toInt()).second,
                                 ).run()
                                 val name = (a["name"] as String?)?.takeIf { it.isNotBlank() } ?: ("chameleon_" + System.currentTimeMillis() + ".mp4")
                                 val saved = saveVideo(out, name)
@@ -394,6 +409,9 @@ class MainActivity : FlutterActivity() {
                                     waveform = WaveformParams.of(a["waveform"] as Map<*, *>?),
                                     timedLayers = TimedLayer.list(a["timedLayers"] as List<*>?),
                                     stinger = StingerParams.from(a),
+                                    crop = FrameCrop.of(a),
+                                    origW = FrameCrop.origSize(a, (a["width"] as Number).toInt(), (a["height"] as Number).toInt()).first,
+                                    origH = FrameCrop.origSize(a, (a["width"] as Number).toInt(), (a["height"] as Number).toInt()).second,
                                 ).run()
                                 val name = (a["name"] as String?)?.takeIf { it.isNotBlank() } ?: ("chameleon_reel_" + System.currentTimeMillis() + ".mp4")
                                 val saved = saveVideo(out, name)

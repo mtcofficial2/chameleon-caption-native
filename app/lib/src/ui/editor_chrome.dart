@@ -7,15 +7,14 @@ import 'package:flutter/services.dart';
 import 'pro_widgets.dart';
 import 'theme.dart';
 
-/// Cinema surfaces for the mobile editor. Slightly deeper than the shared Pro tokens so the
-/// live stage reads as a dark room, while sheets and home keep the approved Pro palette.
+/// Cinema surfaces for the mobile editor. Deep obsidian canvas with elevated trays.
 abstract final class Cinema {
-  static const bg = Color(0xFF0B0B0F);
-  static const surface = Color(0xFF141419);
-  static const elevated = Color(0xFF1C1C24);
-  static const stage = Color(0xFF101014);
-  static const line = Color(0xFF2A2A32);
-  static const lineStrong = Color(0xFF3A3A44);
+  static const bg = Color(0xFF09090D);
+  static const surface = Color(0xFF13131B);
+  static const elevated = Color(0xFF1A1A24);
+  static const stage = Color(0xFF0E0E14);
+  static const line = Color(0x14FFFFFF);
+  static const lineStrong = Color(0x29FFFFFF);
   static const label = Color(0xFFC9CED8);
 }
 
@@ -208,10 +207,11 @@ class EditorCaptionTrack extends StatelessWidget {
   }
 }
 
-/// Horizontal icon dock. One row, scrollable, large hit targets.
+/// Thumb-friendly hub dock. Six destinations share the width so nothing is hunted by scrolling.
 class EditorToolDock extends StatelessWidget {
-  const EditorToolDock({super.key, required this.tools});
+  const EditorToolDock({super.key, required this.tools, this.selectedId});
   final List<EditorTool> tools;
+  final String? selectedId;
 
   @override
   Widget build(BuildContext context) {
@@ -219,31 +219,171 @@ class EditorToolDock extends StatelessWidget {
       key: const ValueKey('editor-dock'),
       decoration: const BoxDecoration(color: Cinema.surface, border: Border(top: BorderSide(color: Cinema.line))),
       child: SizedBox(
-        height: 76,
-        child: ListView.builder(
-          scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.symmetric(horizontal: 4),
-          itemCount: tools.length,
-          itemBuilder: (context, i) {
-            final t = tools[i];
-            return InkWell(
-              key: ValueKey(t.id),
-              onTap: () {
-                HapticFeedback.selectionClick();
-                t.onTap();
-              },
-              borderRadius: BorderRadius.circular(12),
-              child: SizedBox(
-                width: 76,
-                child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-                  Icon(t.icon, size: 24, color: Pro.text),
-                  const SizedBox(height: 4),
-                  Text(t.label, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontFamily: Pro.font, fontSize: 11, fontWeight: FontWeight.w700, color: Cinema.label)),
-                ]),
+        height: 78,
+        child: Row(
+          children: [
+            for (final t in tools)
+              Expanded(
+                child: InkWell(
+                  key: ValueKey(t.id),
+                  onTap: () {
+                    HapticFeedback.selectionClick();
+                    t.onTap();
+                  },
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                    child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+                      Icon(t.icon, size: 22, color: selectedId == t.id ? Pro.accent : Pro.text),
+                      const SizedBox(height: 4),
+                      Text(t.label, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontFamily: Pro.font, fontSize: 11, fontWeight: FontWeight.w700, color: selectedId == t.id ? Pro.accent : Cinema.label)),
+                    ]),
+                  ),
+                ),
               ),
-            );
-          },
+          ],
         ),
+      ),
+    );
+  }
+}
+
+/// Segmented sub-pills inside a hub tray.
+class EditorSubPills extends StatelessWidget {
+  const EditorSubPills({super.key, required this.items, required this.selected, required this.onSelect});
+  final List<(String id, String label)> items;
+  final String selected;
+  final ValueChanged<String> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+      child: DecoratedBox(
+        decoration: BoxDecoration(color: Cinema.elevated, borderRadius: BorderRadius.circular(12), border: Border.all(color: Cinema.line)),
+        child: Row(children: [
+          for (final item in items)
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.all(3),
+                child: Material(
+                  color: selected == item.$1 ? Pro.accentSoft : Colors.transparent,
+                  borderRadius: BorderRadius.circular(10),
+                  child: InkWell(
+                    key: ValueKey('hub-pill-${item.$1}'),
+                    borderRadius: BorderRadius.circular(10),
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      onSelect(item.$1);
+                    },
+                    child: SizedBox(
+                      height: 40,
+                      child: Center(
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 2),
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(item.$2, maxLines: 1, style: TextStyle(fontFamily: Pro.font, fontSize: 12, fontWeight: FontWeight.w700, color: selected == item.$1 ? Pro.text : Pro.text2)),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ]),
+      ),
+    );
+  }
+}
+
+/// Voiceover lane directly under the filmstrip.
+class EditorVoiceoverLane extends StatelessWidget {
+  const EditorVoiceoverLane({super.key, required this.hasTrack, this.label = 'Voiceover', this.onTap});
+  final bool hasTrack;
+  final String label;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap == null
+          ? null
+          : () {
+              HapticFeedback.selectionClick();
+              onTap!();
+            },
+      child: SizedBox(
+      key: const ValueKey('voiceover-lane'),
+      height: 28,
+      child: Row(children: [
+        SizedBox(width: 52, child: Text(label, style: const TextStyle(fontFamily: Pro.font, fontSize: 10, fontWeight: FontWeight.w700, color: Pro.text3, letterSpacing: 0.2))),
+        Expanded(
+          child: DecoratedBox(
+            decoration: BoxDecoration(color: Cinema.elevated, borderRadius: BorderRadius.circular(4), border: Border.all(color: Cinema.line)),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: FractionallySizedBox(
+                widthFactor: hasTrack ? 1 : 0.18,
+                child: Container(
+                  height: 8,
+                  margin: const EdgeInsets.symmetric(horizontal: 1, vertical: 1),
+                  decoration: BoxDecoration(color: hasTrack ? const Color(0xFF3DD68C) : Pro.text3.withOpacity(0.45), borderRadius: BorderRadius.circular(3)),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ]),
+    ),
+    );
+  }
+}
+
+/// Keyboard-aware caption bar, CapCut-style, sitting above the IME.
+class EditorCaptionInputBar extends StatelessWidget {
+  const EditorCaptionInputBar({
+    super.key,
+    required this.publisher,
+    required this.headline,
+    required this.onPublisher,
+    required this.onHeadline,
+    required this.onDone,
+  });
+  final TextEditingController publisher;
+  final TextEditingController headline;
+  final ValueChanged<String> onPublisher;
+  final ValueChanged<String> onHeadline;
+  final VoidCallback onDone;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      key: const ValueKey('caption-keyboard-bar'),
+      color: Cinema.surface,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          TextField(
+            key: const ValueKey('keyboard-publisher'),
+            controller: publisher,
+            textInputAction: TextInputAction.next,
+            decoration: const InputDecoration(labelText: 'Publisher', isDense: true),
+            onChanged: onPublisher,
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            key: const ValueKey('keyboard-headline'),
+            controller: headline,
+            autofocus: true,
+            minLines: 1,
+            maxLines: 3,
+            textInputAction: TextInputAction.done,
+            decoration: const InputDecoration(labelText: 'Headline', isDense: true),
+            onChanged: onHeadline,
+            onSubmitted: (_) => onDone(),
+          ),
+        ]),
       ),
     );
   }
@@ -261,8 +401,10 @@ class EditorToolTray extends StatelessWidget {
     return Material(
       key: const ValueKey('editor-tool-tray'),
       color: Cinema.surface,
+      borderRadius: const BorderRadius.vertical(top: Radius.circular(18)),
       child: DecoratedBox(
         decoration: const BoxDecoration(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
           border: Border(top: BorderSide(color: Cinema.line)),
           boxShadow: [BoxShadow(color: Color(0x66000000), blurRadius: 18, offset: Offset(0, -6))],
         ),

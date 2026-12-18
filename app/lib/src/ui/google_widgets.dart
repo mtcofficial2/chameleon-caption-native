@@ -71,8 +71,12 @@ class GoogleSignInButton extends StatelessWidget {
               else
                 const GoogleGMark(size: 20),
               const SizedBox(width: 12),
-              Text(loading ? 'Waiting for Google…' : 'Continue with Google',
-                  style: const TextStyle(fontFamily: Pro.font, fontSize: 15, fontWeight: FontWeight.w700, color: Color(0xFFE3E3E3), letterSpacing: 0.1)),
+              Flexible(
+                child: Text(loading ? 'Waiting for Google…' : 'Continue with Google',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontFamily: Pro.font, fontSize: 15, fontWeight: FontWeight.w700, color: Color(0xFFE3E3E3), letterSpacing: 0.1)),
+              ),
               if (loading && onCancel != null) ...[
                 const SizedBox(width: 10),
                 GestureDetector(

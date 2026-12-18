@@ -60,12 +60,11 @@ void main() {
             child: EditorCaptionTrack(),
           ),
           EditorToolDock(tools: [
-            EditorTool(id: 'media-button', icon: Icons.add_box_outlined, label: 'Import', onTap: () => opened = 'import'),
-            EditorTool(id: 'tool-text', icon: Icons.text_fields_rounded, label: 'Text', onTap: () => opened = 'text'),
-            EditorTool(id: 'tool-settings', icon: Icons.palette_outlined, label: 'Style', onTap: () => opened = 'style'),
-            EditorTool(id: 'tool-trim', icon: Icons.content_cut_rounded, label: 'Trim', onTap: () => opened = 'trim'),
+            EditorTool(id: 'media-button', icon: Icons.perm_media_outlined, label: 'Media', onTap: () => opened = 'media'),
+            EditorTool(id: 'tool-edit', icon: Icons.content_cut_rounded, label: 'Edit', onTap: () => opened = 'edit'),
+            EditorTool(id: 'tool-sound', icon: Icons.graphic_eq_rounded, label: 'Sound', onTap: () => opened = 'sound'),
+            EditorTool(id: 'tool-caption', icon: Icons.text_fields_rounded, label: 'Caption', onTap: () => opened = 'caption'),
             EditorTool(id: 'tool-templates', icon: Icons.dashboard_customize_outlined, label: 'Templates', onTap: () => opened = 'templates'),
-            EditorTool(id: 'tool-audio', icon: Icons.graphic_eq_rounded, label: 'Audio', onTap: () => opened = 'audio'),
             EditorTool(id: 'tool-more', icon: Icons.more_horiz_rounded, label: 'More', onTap: () => opened = 'more'),
           ]),
         ]),
@@ -91,18 +90,17 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('transport-mute')));
     expect(opened, 'mute');
 
-    expect(find.text('Import'), findsOneWidget);
-    expect(find.text('Style'), findsOneWidget);
-    expect(find.text('Trim'), findsOneWidget);
+    expect(find.text('Media'), findsOneWidget);
+    expect(find.text('Edit'), findsOneWidget);
+    expect(find.text('Sound'), findsOneWidget);
+    expect(find.descendant(of: find.byKey(const ValueKey('editor-dock')), matching: find.text('Caption')), findsOneWidget);
     expect(tester.getSize(find.byKey(const ValueKey('media-button'))).width, greaterThanOrEqualTo(48));
-    expect(tester.getSize(find.byKey(const ValueKey('tool-text'))).height, greaterThanOrEqualTo(48));
-    await tester.tap(find.byKey(const ValueKey('tool-text')));
-    expect(opened, 'text');
+    expect(tester.getSize(find.byKey(const ValueKey('tool-caption'))).height, greaterThanOrEqualTo(48));
+    await tester.tap(find.byKey(const ValueKey('tool-caption')));
+    expect(opened, 'caption');
 
-    await tester.drag(find.byKey(const ValueKey('editor-dock')), const Offset(-140, 0));
-    await tester.pumpAndSettle();
     expect(find.text('Templates'), findsOneWidget);
-    expect(find.text('Audio'), findsOneWidget);
+    expect(find.text('More'), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('tool-more')));
     expect(opened, 'more');
   });
