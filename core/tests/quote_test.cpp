@@ -124,7 +124,8 @@ TEST_F(Quote, TextOnlyCardsAreUnchanged) {
   for (auto& bl : a.blocks) EXPECT_FALSE(bl.hasQuote);
   Json empty = videoDoc("", false);
   Layout e = computeLayout(empty, defaultShaper());
-  EXPECT_EQ(headline(e).lines.at(0).text.substr(0, 4), "Your");  // placeholder still shows without a quote
+  EXPECT_TRUE(headline(e).lines.at(0).text.empty());  // blank headline keeps the box, no placeholder copy
+  EXPECT_GT(headline(e).h, 20.f);
   Renderer r(2);
   Bitmap x, y;
   r.renderFull(plain, "2026-12-12", 0.5f, x);

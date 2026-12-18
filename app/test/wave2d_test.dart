@@ -42,6 +42,17 @@ void main() {
       expect(v.toExport(2.0), {'path': '/vo.wav', 'startOutMs': 1500, 'durationMs': 4000, 'volume': 2.0, 'originalVolume': 0.3});
       expect(Voiceover.recorded('/a.wav', -5, 1200), {'voiceoverPath': '/a.wav', 'voiceoverStartMs': 0, 'voiceoverDurationMs': 1200});
       expect(Voiceover.cleared['voiceoverPath'], isNull);
+      expect(Voiceover.cleared['voiceoverClips'], isEmpty);
+    });
+    test('clip list export keeps every take and the original-under gain', () {
+      final a = VoiceoverClip.recorded('/a.wav', 0, 1000, id: 'a');
+      final b = VoiceoverClip.recorded('/b.wav', 2000, 800, id: 'b', volume: 0.5);
+      final track = VoiceoverTrack(clips: [a, b], originalVolume: 0.2);
+      expect(track.coversTimeline(400, 1), isTrue);
+      expect(track.coversTimeline(1500, 1), isFalse);
+      final patch = track.toPatch();
+      expect((patch['voiceoverClips'] as List), hasLength(2));
+      expect(patch['voiceoverPath'], '/a.wav');
     });
     test('no path means no voiceover (older files)', () {
       final v = Voiceover.of({'voiceoverStartMs': 3000});

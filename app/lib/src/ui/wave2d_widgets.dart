@@ -10,6 +10,7 @@ import '../phase3.dart';
 import '../wave2d.dart';
 import 'pro_widgets.dart';
 import 'theme.dart';
+import 'voiceover_track.dart';
 
 /// Native voiceover recorder (VoiceoverRecorder.kt) + preview levels (C++ waveform analyzer via AudioDsp.kt).
 class VoiceoverService {
@@ -27,17 +28,46 @@ class VoiceoverService {
   static Future<void> delete(String path) => _ch.invokeMethod('delete', {'path': path});
   static Future<void> preview(String path) => _ch.invokeMethod('preview', {'path': path});
   static Future<void> stopPreview() => _ch.invokeMethod('stopPreview');
+  /// Keep every recorded take in sync with the editor playhead (preview playback + scrub).
+  static Future<void> syncPreview({
+    required List<Map<String, Object?>> clips,
+    required int timelineMs,
+    required bool playing,
+    required double speed,
+    required bool muted,
+  }) =>
+      _ch.invokeMethod('syncPreview', {'clips': clips, 'timelineMs': timelineMs, 'playing': playing, 'speed': speed, 'muted': muted});
+  static Future<void> stopSync() => _ch.invokeMethod('stopSync');
   static Future<Float32List?> envelope(List<Map<String, Object?>> segments, {int fps = waveformPreviewFps}) =>
       _ch.invokeMethod<Float32List>('waveformEnvelope', {'segments': segments, 'fps': fps});
 }
 
 Map<String, dynamic> _video(EditorSession s) => (s.document['video'] as Map?)?.cast<String, dynamic>() ?? <String, dynamic>{};
 
+void applyVoiceoverTrack(EditorSession s, VoiceoverTrack track) {
+  track.toPatch().forEach((k, v) => s.set('/video/$k', v));
+  s.set('/video/originalVolume', track.originalVolume);
+  s.set('/video/voiceoverVolume', track.volume);
+}
+
 /// Audio sections added by Phase D (video): auto-duck, voiceover, cleanup. [onRecord] opens the recorder.
-List<Widget> wave2dAudioSections(BuildContext context, EditorSession s, VoidCallback changed, VoidCallback rebuild, {VoidCallback? onRecord}) {
+List<Widget> wave2dAudioSections(
+  BuildContext context,
+  EditorSession s,
+  VoidCallback changed,
+  VoidCallback rebuild, {
+  VoidCallback? onRecord,
+  VoidCallback? onStopRecord,
+  bool recording = false,
+  int recordingMs = 0,
+  List<double> recordingLevels = const [],
+  String? selectedId,
+  VoidCallback? onKeep,
+}) {
   final v = _video(s);
   final duck = AutoDuck.of(v);
-  final vo = Voiceover.of(v);
+  final track = VoiceoverTrack.of(v);
+  final selected = track.byId(selectedId) ?? (track.clips.length == 1 ? track.clips.first : null);
   final speed = snapSpeed(v['playbackSpeed']);
   final hasMusic = (v['bgAudioPath'] as String?)?.isNotEmpty == true;
   void put(String p, Object? x) {
@@ -45,7 +75,23 @@ List<Widget> wave2dAudioSections(BuildContext context, EditorSession s, VoidCall
     rebuild();
   }
 
+  void write(VoiceoverTrack next) {
+    s.beginGroup();
+    applyVoiceoverTrack(s, next);
+    s.endGroup();
+    changed();
+    rebuild();
+  }
+
   return [
+    VoiceoverRecordBar(
+      recording: recording,
+      elapsedMs: recordingMs,
+      levels: recordingLevels,
+      hasClips: track.hasTrack,
+      onRecord: onRecord ?? () {},
+      onStop: onStopRecord ?? () {},
+    ),
     ProSection(
       label: 'Background music · Auto-duck',
       trailing: Text(duck.enabled ? '${duck.level.db} dB' : 'Off', style: Pro.mono.copyWith(fontSize: 11)),
@@ -65,60 +111,66 @@ List<Widget> wave2dAudioSections(BuildContext context, EditorSession s, VoidCall
     ),
     ProSection(
       label: 'Voiceover',
-      trailing: Text(vo.hasTrack ? '${clock(vo.durationMs / 1000)} at ${clock(vo.startMs / 1000)}' : 'None', style: Pro.mono.copyWith(fontSize: 11)),
+      trailing: Text(track.hasTrack ? '${track.clips.length} take${track.clips.length == 1 ? '' : 's'}' : 'None', style: Pro.mono.copyWith(fontSize: 11)),
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        Row(children: [
-          Expanded(
-            child: FilledButton.icon(
-              key: const ValueKey('record-voiceover'),
-              onPressed: onRecord,
-              icon: const Icon(Icons.mic_rounded, size: 18),
-              label: Text(vo.hasTrack ? 'Re-record' : 'Record Voiceover'),
+        if (selected != null) ...[
+          Text('Selected · ${clock(selected.startMs / 1000)} · ${clock(selected.playDurationMs / 1000)}', key: const ValueKey('vo-selected-label'), style: Pro.caption),
+          const SizedBox(height: 8),
+          Row(children: [
+            Expanded(
+              child: OutlinedButton.icon(
+                key: const ValueKey('delete-voiceover'),
+                onPressed: () {
+                  write(track.removing(selected.id));
+                  VoiceoverService.delete(selected.path).catchError((Object _) {});
+                },
+                icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                label: const Text('Delete'),
+              ),
             ),
-          ),
-          if (vo.hasTrack) ...[
             const SizedBox(width: 8),
-            IconButton(key: const ValueKey('play-voiceover'), tooltip: 'Listen', onPressed: () => VoiceoverService.preview(vo.path!).catchError((Object _) {}), icon: const Icon(Icons.play_arrow_rounded)),
-            IconButton(
-              key: const ValueKey('delete-voiceover'),
-              tooltip: 'Delete voiceover',
-              onPressed: () {
-                final p = vo.path!;
-                s.beginGroup();
-                Voiceover.cleared.forEach((k, x) => s.set('/video/$k', x));
-                s.endGroup();
-                VoiceoverService.delete(p).catchError((Object _) {});
-                changed();
-                rebuild();
-              },
-              icon: const Icon(Icons.delete_outline_rounded),
+            Expanded(
+              child: FilledButton(
+                key: const ValueKey('keep-voiceover'),
+                onPressed: onKeep,
+                child: const Text('Keep'),
+              ),
             ),
-          ],
-        ]),
-        if (vo.hasTrack) ...[
+          ]),
           ProSlider(
             label: 'Voiceover volume',
-            value: vo.volume * 100,
+            value: selected.volume * 100,
             min: 0,
             max: 200,
             format: (x) => '${x.round()}%',
             onStart: s.beginGroup,
             onEnd: s.endGroup,
-            onChanged: (x) => put('/video/voiceoverVolume', (x / 5).round() * 5 / 100),
+            onChanged: (x) {
+              applyVoiceoverTrack(s, track.replacing(selected.copyWith(volume: (x / 5).round() * 5 / 100)));
+              changed();
+              rebuild();
+            },
           ),
-          ProSlider(
-            label: 'Original clip under voiceover',
-            value: vo.originalVolume * 100,
-            min: 0,
-            max: 100,
-            format: (x) => '${x.round()}%',
-            onStart: s.beginGroup,
-            onEnd: s.endGroup,
-            onChanged: (x) => put('/video/originalVolume', (x / 5).round() * 5 / 100),
-          ),
-          Text('Plays from ${clock(vo.startMs / 1000)} to ${clock(vo.endTimelineMs(speed) / 1000)} of the edit.', style: Pro.caption),
+          Text('Drag the pill on the Audio track to move it. Drag the ends to trim.', style: Pro.caption),
         ] else
-          const Padding(padding: EdgeInsets.only(top: 6), child: Text('3-2-1 countdown, then the video plays quietly while you speak. Recorded and mixed on this phone.', style: Pro.caption)),
+          const Padding(padding: EdgeInsets.only(bottom: 6), child: Text('Tap Record, speak over the video, then Stop. The take lands on the Audio track under the filmstrip.', style: Pro.caption)),
+        ProSlider(
+          label: 'Original clip under voiceover',
+          value: track.originalVolume * 100,
+          min: 0,
+          max: 100,
+          format: (x) => '${x.round()}%',
+          onStart: s.beginGroup,
+          onEnd: s.endGroup,
+          onChanged: (x) => put('/video/originalVolume', (x / 5).round() * 5 / 100),
+        ),
+        if (track.hasTrack)
+          Text(
+            selected == null
+                ? 'Tap a take on the Audio track to delete, trim or change its volume.'
+                : 'Plays from ${clock(selected.startMs / 1000)} to ${clock(selected.endTimelineMs(speed) / 1000)} of the edit.',
+            style: Pro.caption,
+          ),
       ]),
     ),
     ProSection(

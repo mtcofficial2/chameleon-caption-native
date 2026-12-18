@@ -218,7 +218,7 @@ Layout computeLayout(const Json& doc, TextShaper& shaper) {
     if (role == "headline") { text = stripHighlights(text, hl); bl.hlColor = hlColor; bl.hlStyle = hlStyle; }
     const bool q = quote && role == "headline";
     const bool hasText = text.find_first_not_of(" \t\r\n") != std::string::npos;
-    if (role == "headline" && text.empty() && !q) { text = "Your headline goes here"; hl.clear(); }
+    // Empty headline keeps the white box (one blank line) and never paints placeholder copy into preview or export.
     float avail = bl.w - 2 * bl.padX;
     const std::vector<uint8_t>* flags = hl.empty() ? nullptr : &hl;
     auto lines = wrapText(shaper, text, bl.family, bl.weight, size, bl.tracking, avail, flags);
@@ -226,7 +226,12 @@ Layout computeLayout(const Json& doc, TextShaper& shaper) {
       size = std::max(mn, size - 2);
       lines = wrapText(shaper, text, bl.family, bl.weight, size, bl.tracking, avail, flags);
     }
-    if (static_cast<int>(lines.size()) > maxLines) lines.resize(static_cast<size_t>(maxLines));
+    // Publisher + headline stay fully visible: keep shrinking instead of dropping lines or adding an ellipsis.
+    while ((role == "headline" || role == "masthead") && static_cast<int>(lines.size()) > maxLines && size > 6) {
+      size = std::max(6.f, size - 1);
+      lines = wrapText(shaper, text, bl.family, bl.weight, size, bl.tracking, avail, flags);
+    }
+    if (static_cast<int>(lines.size()) > maxLines && role != "headline" && role != "masthead") lines.resize(static_cast<size_t>(maxLines));
     if (q && !hasText) lines.clear();  // quote-only: the screenshot is the headline
     bl.fontSize = size;
     bl.lineHeight = std::round(size * f["leading"].get<float>());

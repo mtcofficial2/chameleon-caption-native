@@ -406,6 +406,9 @@ void main() {
       expect(used!.secondsPerSlide, 5);
       expect(used!.transition, SlideshowTransition.dipToBlack);
       expect(usedAudio, '/music/bed.mp3');
+      expect(find.byKey(const ValueKey('export-progress-screen')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('export-progress-done')));
+      await _settle(tester);
       expect(find.text('Saved carousel video'), findsOneWidget);
     }, skip: skip != null);
 

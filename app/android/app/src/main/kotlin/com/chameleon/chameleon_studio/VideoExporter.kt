@@ -103,6 +103,7 @@ class VideoExporter(
     private val freezes: List<Freeze> = emptyList(),
     /** Wave 2 Phase D: voiceover, auto-duck, one-tap cleanup, waveform overlay. */
     private val voiceover: VoiceoverParams? = null,
+    private val voiceovers: List<VoiceoverParams> = emptyList(),
     private val autoDuck: Boolean = false,
     private val duckDb: Double = -12.0,
     private val audioCleanup: Boolean = false,
@@ -153,7 +154,7 @@ class VideoExporter(
 
     private fun clipLabel(i: Int) = if (segments.size > 1) "video clip " + (i + 1) else "video clip"
 
-    private val passthrough: Boolean get() = segments.size == 1 && freezes.isEmpty() && speed == 1.0 && abs(clipVolume - 1.0) < 1e-6 && segments.all { abs(it.volume - 1.0) < 1e-6 } && fadeInSec <= 0 && fadeOutSec <= 0 && bgAudio.isNullOrEmpty() && voiceover == null && !audioCleanup && waveform == null
+    private val passthrough: Boolean get() = segments.size == 1 && freezes.isEmpty() && speed == 1.0 && abs(clipVolume - 1.0) < 1e-6 && segments.all { abs(it.volume - 1.0) < 1e-6 } && fadeInSec <= 0 && fadeOutSec <= 0 && bgAudio.isNullOrEmpty() && voiceover == null && voiceovers.isEmpty() && !audioCleanup && waveform == null
 
     private fun rotationOf(path: String): Int = runCatching {
         val m = MediaSources.openRetriever(path, "video clip")
@@ -195,9 +196,10 @@ class VideoExporter(
                 }
             } else {
                 // the voiceover was recorded in output time from the playhead; freezes before it push it later
-                val vo = voiceover?.let { p -> p.copy(startOutUs = p.startOutUs + freezeList.filter { it.atMs * 1000.0 / speed < p.startOutUs }.sumOf { it.durationMs * 1000 }) }
+                fun shift(p: VoiceoverParams) = p.copy(startOutUs = p.startOutUs + freezeList.filter { it.atMs * 1000.0 / speed < p.startOutUs }.sumOf { it.durationMs * 1000 })
+                val vos = (if (voiceovers.isNotEmpty()) voiceovers else listOfNotNull(voiceover)).map(::shift)
                 val r = AudioMixer(segments, speed, clipVolume, fadeInSec, fadeOutSec, bgAudio, bgVolume, cancelled, freezeList.map { (it.atMs * 1000.0 / speed).roundToLong() to it.durationMs * 1000 },
-                    voiceover = vo, autoDuck = autoDuck, duckDb = duckDb, cleanup = audioCleanup, waveform = waveform != null) { p -> progress(p * 0.15) }.run()
+                    voiceover = vos.firstOrNull(), voiceovers = vos, autoDuck = autoDuck, duckDb = duckDb, cleanup = audioCleanup, waveform = waveform != null) { p -> progress(p * 0.15) }.run()
                 if (r != null) { audioFormat = r.format; packets = r.packets; waveBars = r.bars }
             }
         }
@@ -710,7 +712,9 @@ class VideoExporter(
 }
 
 /** Voiceover track: WAV recorded in output time, starting at [startOutUs] of the exported video. */
-data class VoiceoverParams(val path: String, val startOutUs: Long, val durationUs: Long, val volume: Double, val originalVolume: Double)
+data class VoiceoverParams(val path: String, val startOutUs: Long, val durationUs: Long, val volume: Double, val originalVolume: Double, val inUs: Long = 0, val outUs: Long = 0) {
+    val playUs: Long get() = if (outUs > inUs) outUs - inUs else durationUs
+}
 
 /**
  * PCM mixer (Wave 2 Phase D): two passes at 44.1 kHz stereo.
@@ -733,6 +737,7 @@ class AudioMixer(
     /** Freeze points (output µs of the un-frozen edit, hold µs): the clip pauses (silence) while the music continues. */
     private val freezes: List<Pair<Long, Long>> = emptyList(),
     private val voiceover: VoiceoverParams? = null,
+    private val voiceovers: List<VoiceoverParams> = emptyList(),
     private val autoDuck: Boolean = false,
     private val duckDb: Double = -12.0,
     private val cleanup: Boolean = false,
@@ -756,16 +761,22 @@ class AudioMixer(
         val voBuf = FloatArray(chunk * 2)
         val speech = FloatArray(chunk * 2)
         val bytes = ByteBuffer.allocate(chunk * 8).order(ByteOrder.nativeOrder())
-        val vo = voiceover?.takeIf { v -> MediaSources.present(v.path)?.let { File(it).isFile && File(it).length() > 0 } == true }
-        val voStart = vo?.let { it.startOutUs * RATE / 1_000_000 } ?: Long.MAX_VALUE
-        val voEnd = vo?.let { voStart + max(1L, it.durationUs * RATE / 1_000_000) } ?: Long.MIN_VALUE
+        val voList = (if (voiceovers.isNotEmpty()) voiceovers else listOfNotNull(voiceover)).filter { v -> MediaSources.present(v.path)?.let { File(it).isFile && File(it).length() > 0 } == true }
+        val vo = voList.firstOrNull()
         var lufs = -100.0
         // ---------------- pass 1: speech bus
         try {
             val cleaner = if (cleanup) AudioDsp.cleanerCreate(2, RATE) else 0L
             val meter = if (cleanup) AudioDsp.loudnessCreate(2, RATE) else 0L
-            val voSrc = vo?.let { runCatching { PcmSource.open(it.path, 0, Long.MAX_VALUE, 1.0, false, "voiceover") }
-                .onFailure { e -> Log.w("ChameleonExport", "voiceover unreadable, skipped", e) }.getOrNull() }
+            data class VoPlay(val p: VoiceoverParams, val src: PcmSource, val start: Long, val end: Long)
+            val plays = voList.mapNotNull { p ->
+                runCatching {
+                    val src = PcmSource.open(p.path, p.inUs, if (p.outUs > p.inUs) p.outUs else Long.MAX_VALUE, 1.0, false, "voiceover")
+                    val start = p.startOutUs * RATE / 1_000_000
+                    VoPlay(p, src, start, start + max(1L, p.playUs * RATE / 1_000_000))
+                }.onFailure { e -> Log.w("ChameleonExport", "voiceover unreadable, skipped", e) }.getOrNull()
+            }
+            val voSrc = plays.firstOrNull()?.src
             val ch = java.io.FileOutputStream(spool).channel
             var written = 0L
             var clipWritten = 0L
@@ -773,20 +784,27 @@ class AudioMixer(
             var segGain = 1.0
             fun emit(n: Int, clipLive: Boolean) {
                 for (i in 0 until n * 2) voBuf[i] = 0f
-                if (voSrc != null && written + n > voStart) {
-                    val skip = max(0L, voStart - written).toInt()
-                    val got = voSrc.read(voBuf.also { }, n - skip)
-                    if (skip > 0) { System.arraycopy(voBuf, 0, voBuf, skip * 2, got * 2); for (i in 0 until skip * 2) voBuf[i] = 0f }
-                    for (i in (skip + got) * 2 until n * 2) voBuf[i] = 0f
+                val tmp = FloatArray(n * 2)
+                var anyVo = false
+                var origGain = 1.0
+                for (play in plays) {
+                    if (written + n <= play.start || written >= play.end) continue
+                    anyVo = true
+                    origGain = play.p.originalVolume
+                    for (i in tmp.indices) tmp[i] = 0f
+                    val skip = max(0L, play.start - written).toInt()
+                    val room = min(n - skip, max(0L, play.end - max(written, play.start)).toInt())
+                    val got = if (room > 0) play.src.read(tmp, room) else 0
+                    if (skip > 0) { System.arraycopy(tmp, 0, tmp, skip * 2, got * 2); for (i in 0 until skip * 2) tmp[i] = 0f }
+                    for (i in (skip + got) * 2 until n * 2) tmp[i] = 0f
+                    val vg = play.p.volume.toFloat()
+                    for (i in 0 until n * 2) voBuf[i] += tmp[i] * vg
                 }
                 for (f in 0 until n) {
-                    val pos = written + f
-                    val inVo = pos in voStart until voEnd
-                    val g = clipVolume * segGain * (if (inVo) vo!!.originalVolume else 1.0)
-                    val vg = vo?.volume ?: 0.0
+                    val g = clipVolume * segGain * (if (anyVo) origGain else 1.0)
                     for (c in 0 until 2) {
                         val cl = if (clipLive) clipBuf[f * 2 + c] * g else 0.0
-                        speech[f * 2 + c] = (cl + voBuf[f * 2 + c] * vg).toFloat()
+                        speech[f * 2 + c] = (cl + voBuf[f * 2 + c]).toFloat()
                     }
                 }
                 if (cleaner != 0L) { AudioDsp.cleanerProcess(cleaner, speech, 2, n); AudioDsp.loudnessAdd(meter, speech, 2, n) }
@@ -825,7 +843,7 @@ class AudioMixer(
                 freezeHolds()
                 if (meter != 0L) lufs = AudioDsp.loudnessLufs(meter)
             } finally {
-                ch.close(); voSrc?.release()
+                ch.close(); plays.forEach { runCatching { it.src.release() } }; if (plays.isEmpty()) voSrc?.release()
                 if (cleaner != 0L) AudioDsp.free(cleaner)
                 if (meter != 0L) AudioDsp.free(meter)
             }

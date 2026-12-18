@@ -228,6 +228,9 @@ void main() {
       await tester.ensureVisible(find.byKey(const ValueKey('export-save')));
       await tester.tap(find.byKey(const ValueKey('export-save')));
       await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('export-progress-screen')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('export-progress-done')));
+      await tester.pumpAndSettle();
       expect(reelCalls, 1);
       expect(pngCalls, 0);
       expect(exported!.toJson(), {'style': 'zoomInOut', 'durationSec': 8});
@@ -237,6 +240,8 @@ void main() {
       expect(find.byKey(const ValueKey('reel-section')), findsNothing);
       await tester.ensureVisible(find.byKey(const ValueKey('export-save')));
       await tester.tap(find.byKey(const ValueKey('export-save')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('export-progress-done')));
       await tester.pumpAndSettle();
       expect(pngCalls, 1);
       expect(reelCalls, 1);

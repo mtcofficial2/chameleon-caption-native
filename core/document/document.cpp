@@ -238,6 +238,7 @@ Json defaultVideoSettings(const std::string& today) {
   // Wave 2 Phase D: auto-duck music under speech, in-app voiceover, one-tap audio cleanup.
   v["autoDuck"] = false; v["duckDb"] = static_cast<int>(kDuckDbDefault);
   v["voiceoverPath"] = nullptr; v["voiceoverStartMs"] = 0; v["voiceoverDurationMs"] = 0; v["voiceoverVolume"] = 1; v["originalVolume"] = 1;
+  v["voiceoverClips"] = Json::array();
   v["audioCleanup"] = false;
   return v;
 }
@@ -380,22 +381,78 @@ Json readVideoSettings(const Json& row, const std::string& today) {
   o["autoDuck"] = at(row, "autoDuck").is_boolean() && at(row, "autoDuck").get<bool>();
   o["duckDb"] = static_cast<int>(kDuckDbDefault);
   if (at(row, "duckDb").is_number()) for (double x : kDuckLevels) if (std::abs(at(row, "duckDb").get<double>() - x) < 1e-9) o["duckDb"] = static_cast<int>(x);
-  auto vop = str("voiceoverPath");
-  bool hasVo = vop && notBlank(*vop);
-  o["voiceoverPath"] = hasVo ? Json(*text(Json(*vop), kMaxMediaPath)) : Json(nullptr);
   auto clampNum = [&](const char* k, double lo, double hi) -> std::optional<double> {
     const Json& x = at(row, k);
     if (x.is_number() && std::isfinite(x.get<double>())) return std::clamp(x.get<double>(), lo, hi);
     return std::nullopt;
   };
-  auto vst = clampNum("voiceoverStartMs", 0, 1e9), vdu = clampNum("voiceoverDurationMs", 0, 1e9);
-  o["voiceoverStartMs"] = hasVo && vst ? static_cast<int64_t>(std::round(*vst)) : 0;
-  o["voiceoverDurationMs"] = hasVo && vdu ? static_cast<int64_t>(std::round(*vdu)) : 0;
   auto vov = clampNum("voiceoverVolume", 0, kVoiceoverVolumeMax), ogv = clampNum("originalVolume", 0, 1);
   o["voiceoverVolume"] = vov ? num(std::round(*vov * 100) / 100) : Json(1);
   o["originalVolume"] = ogv ? num(std::round(*ogv * 100) / 100) : Json(1);
+  Json clips = readVoiceoverClips(at(row, "voiceoverClips"), o["voiceoverVolume"].get<double>());
+  auto vop = str("voiceoverPath");
+  bool hasVo = vop && notBlank(*vop);
+  auto vst = clampNum("voiceoverStartMs", 0, 1e9), vdu = clampNum("voiceoverDurationMs", 0, 1e9);
+  if (clips.empty() && hasVo) {
+    Json one;
+    one["id"] = "vo_legacy";
+    one["path"] = *text(Json(*vop), kMaxMediaPath);
+    one["startMs"] = vst ? static_cast<int64_t>(std::round(*vst)) : 0;
+    one["durationMs"] = vdu ? static_cast<int64_t>(std::round(*vdu)) : 0;
+    one["inMs"] = 0;
+    one["outMs"] = one["durationMs"];
+    one["volume"] = o["voiceoverVolume"];
+    clips = readVoiceoverClips(Json::array({one}), o["voiceoverVolume"].get<double>());
+  }
+  o["voiceoverClips"] = clips;
+  if (!clips.empty()) {
+    o["voiceoverPath"] = clips[0]["path"];
+    o["voiceoverStartMs"] = clips[0]["startMs"];
+    o["voiceoverDurationMs"] = clips[0]["outMs"].get<int64_t>() - clips[0]["inMs"].get<int64_t>();
+  } else {
+    o["voiceoverPath"] = nullptr;
+    o["voiceoverStartMs"] = 0;
+    o["voiceoverDurationMs"] = 0;
+  }
   o["audioCleanup"] = at(row, "audioCleanup").is_boolean() && at(row, "audioCleanup").get<bool>();
   return o;
+}
+
+Json readVoiceoverClips(const Json& value, double fallbackVolume) {
+  Json out = Json::array();
+  if (!value.is_array()) return out;
+  std::vector<Json> clips;
+  for (auto& c : value) {
+    if (clips.size() >= kMaxVoiceoverClips) break;
+    if (!c.is_object()) continue;
+    auto path = text(at(c, "path"), kMaxMediaPath);
+    if (!path || !notBlank(*path)) continue;
+    auto durN = numberIn(at(c, "durationMs"), 0, 1e9);
+    int64_t duration = durN ? static_cast<int64_t>(std::round(*durN)) : 0;
+    auto inN = numberIn(at(c, "inMs"), 0, 1e9), outN = numberIn(at(c, "outMs"), 0, 1e9), stN = numberIn(at(c, "startMs"), 0, 1e9);
+    int64_t inn = inN ? static_cast<int64_t>(std::round(*inN)) : 0;
+    int64_t outt = outN ? static_cast<int64_t>(std::round(*outN)) : duration;
+    inn = std::clamp(inn, int64_t{0}, duration);
+    outt = std::clamp(outt, int64_t{0}, duration);
+    if (outt - inn < kMinVoiceoverMs) {
+      if (duration < kMinVoiceoverMs) continue;
+      inn = 0;
+      outt = duration;
+    }
+    double vol = fallbackVolume;
+    if (auto vn = numberIn(at(c, "volume"), 0, kVoiceoverVolumeMax)) vol = std::round(*vn * 100) / 100;
+    auto id = text(at(c, "id"), 40);
+    clips.push_back(Json{{"id", id && notBlank(*id) ? *id : "vo" + std::to_string(clips.size() + 1)},
+                         {"path", *path},
+                         {"startMs", stN ? static_cast<int64_t>(std::round(*stN)) : 0},
+                         {"durationMs", duration},
+                         {"inMs", inn},
+                         {"outMs", outt},
+                         {"volume", num(vol)}});
+  }
+  std::stable_sort(clips.begin(), clips.end(), [](const Json& a, const Json& b) { return a["startMs"].get<int64_t>() < b["startMs"].get<int64_t>(); });
+  for (auto& c : clips) out.push_back(c);
+  return out;
 }
 
 // ---------- Wave 2 Phase C ----------
@@ -882,9 +939,9 @@ Json createDocument(Kind kind, const std::string& today) {
     canvas["background"] = Json{{"type", "transparent"}};
     overlay["widthPercent"] = 100; overlay["topPercent"] = 0; overlay["radius"] = 16; overlay["shadow"] = nullptr;
     exp["format"] = "png"; exp["pixelRatio"] = 2; exp["filename"] = "chameleon-caption.png";
-    blocks.push_back(block("mast", "masthead", BRAND, "center", "#ffffff", BLUE, "sans", 700, 60, 18, PUB_T, PUB_L, 2));
-    blocks.push_back(block("head", "headline", "", "left", "#161310", "#ffffff", "serif", 700, 48, 24, HEAD_T, HEAD_L, 8));
-    blocks.push_back(block("foot", "footer", FOOTER, "center", "#ffffff", BLUE, "sans", 600, "auto", 15, FOOT_T, FOOT_L, 2));
+    blocks.push_back(block("mast", "masthead", BRAND, "center", "#ffffff", BLUE, "oxygen", 700, 60, 18, PUB_T, PUB_L, 2));
+    blocks.push_back(block("head", "headline", "", "left", "#161310", "#ffffff", "oxygen", 700, 48, 24, HEAD_T, HEAD_L, 8));
+    blocks.push_back(block("foot", "footer", FOOTER, "center", "#ffffff", BLUE, "oxygen", 700, "auto", 15, FOOT_T, FOOT_L, 2));
   } else {
     canvas["mode"] = "fixed"; canvas["width"] = 1080; canvas["height"] = heightForAspect("9/16"); canvas["aspectRatio"] = "9/16";
     Json bg; bool video = kind == Kind::Video;
@@ -895,11 +952,11 @@ Json createDocument(Kind kind, const std::string& today) {
     if (video) overlay["shadow"] = nullptr;
     else { Json sh; sh["color"] = "rgba(0,0,0,0.28)"; sh["blur"] = 24; sh["offsetY"] = 8; overlay["shadow"] = sh; }
     exp["format"] = video ? "mp4" : "png"; exp["pixelRatio"] = 1; exp["filename"] = video ? "chameleon-video.mp4" : "chameleon-news-caption.png";
-    blocks.push_back(block("mast", "masthead", BRAND, "center", "#ffffff", BLUE, "sans", 700, 84, 22, PUB_T, PUB_L, 2));
-    blocks.push_back(block("head", "headline", "", "left", "#161310", "#ffffff", "serif", 700, 68, 32, HEAD_T, HEAD_L, video ? 6 : 8));
-    blocks.push_back(block("foot", "footer", FOOTER, "center", "#ffffff", BLUE, "sans", 600, "auto", 15, FOOT_T, FOOT_L, 2));
+    blocks.push_back(block("mast", "masthead", BRAND, "center", "#ffffff", BLUE, "oxygen", 700, 84, 22, PUB_T, PUB_L, 2));
+    blocks.push_back(block("head", "headline", "", "left", "#161310", "#ffffff", "oxygen", 700, 68, 32, HEAD_T, HEAD_L, video ? 6 : 8));
+    blocks.push_back(block("foot", "footer", FOOTER, "center", "#ffffff", BLUE, "oxygen", 700, "auto", 15, FOOT_T, FOOT_L, 2));
     blocks.push_back(block("tag", "tagline", video ? "" : "NEWS-STYLE GRAPHIC \xE2\x80\xA2 Verify claims before sharing", "center",
-                           "rgba(255,255,255,0.9)", "transparent", "sans", 400, "auto", 14, 0, 1.2, 2));
+                           "rgba(255,255,255,0.9)", "transparent", "oxygen", 400, "auto", 14, 0, 1.2, 2));
   }
   d["canvas"] = canvas; d["overlay"] = overlay; d["export"] = exp;
   if (kind == Kind::Video) d["video"] = defaultVideoSettings(today);

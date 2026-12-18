@@ -49,6 +49,7 @@ import '../wave3c.dart';
 import 'wave3c_widgets.dart';
 import '../wave3d.dart';
 import 'wave3d_widgets.dart';
+import 'voiceover_track.dart';
 
 /// Pixel size the live editor preview is rendered at: the stage's on-screen size x devicePixelRatio (1 canvas pixel per device pixel), but never below
 /// 1080 px wide (supersampled, so captions and photos stay razor-sharp even on low-DPI screens) and never above 1440 x 2560 so editing stays fast.
@@ -112,6 +113,12 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
   String? _loadedPath;
   bool _switching = false;
   String? _musicPath;
+  String? _voSelected;
+  bool _voRecording = false;
+  int _voStartMs = 0, _voMs = 0;
+  final _voLevels = <double>[];
+  StreamSubscription<(double, int)>? _voSub;
+  final _voPeaks = <String, List<double>>{};
 
   EditorSession? get s => widget.state.session;
 
@@ -195,8 +202,11 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
         await NativeVideo.musicOpen(p);
       }
       await NativeVideo.musicVolume(((_vid(ss)['bgAudioVolume'] as num?) ?? 0.25).toDouble());
-      await _video?.setVolume(_soundOn ? ((_vid(ss)['clipVolume'] as num?) ?? 1).toDouble() : 0);
+      final track = VoiceoverTrack.of(_vid(ss));
+      final duck = track.coversTimeline(_timelineMs(ss), _speed(ss)) ? track.originalVolume : 1.0;
+      await _video?.setVolume(_soundOn ? ((_vid(ss)['clipVolume'] as num?) ?? 1).toDouble() * duck : 0);
       await _video?.setSpeed(_speed(ss));
+      await _syncVoPreview(ss);
     } on Object {
       // preview-only
     }
@@ -227,8 +237,51 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     return key == _envKey ? _env : null;
   }
 
-  /// Record Voiceover: mic permission now (never at launch) -> 3-2-1 -> video plays ducked while recording -> Stop.
+  Future<void> _syncVoPreview(EditorSession ss, {bool? playing}) async {
+    final track = VoiceoverTrack.of(_vid(ss));
+    try {
+      await VoiceoverService.syncPreview(
+        clips: [
+          for (final c in track.clips)
+            {'id': c.id, 'path': c.path, 'startMs': c.startMs, 'durationMs': c.durationMs, 'inMs': c.inMs, 'outMs': c.outMs, 'volume': c.volume},
+        ],
+        timelineMs: _timelineMs(ss),
+        playing: playing ?? _playing,
+        speed: _speed(ss),
+        muted: !_soundOn || _voRecording,
+      );
+    } on Object {
+      // preview-only
+    }
+  }
+
+  void _writeVo(EditorSession ss, VoiceoverTrack track) {
+    ss.beginGroup();
+    applyVoiceoverTrack(ss, track);
+    ss.endGroup();
+    _changed();
+    _syncMusic(ss);
+  }
+
+  Future<void> _loadVoPeaks(VoiceoverTrack track) async {
+    for (final c in track.clips) {
+      if (_voPeaks.containsKey(c.id)) continue;
+      try {
+        final bytes = await File(c.path).readAsBytes();
+        _voPeaks[c.id] = wavPeaks(bytes);
+      } on Object {
+        _voPeaks[c.id] = const [];
+      }
+    }
+    if (mounted) setState(() {});
+  }
+
+  /// Record Voiceover: mic permission now (never at launch) -> video plays ducked while recording -> Stop.
   Future<void> _recordVoiceover(EditorSession ss) async {
+    if (_voRecording) {
+      await _stopVoiceover(ss);
+      return;
+    }
     try {
       if (!await VoiceoverService.requestPermission()) {
         _flash('Allow the microphone to record a voiceover.');
@@ -239,24 +292,53 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
       return;
     }
     if (!mounted) return;
-    var startMs = _timelineMs(ss);
-    final old = Voiceover.of(_vid(ss));
-    final r = await showVoiceoverRecorder(context, onStart: () async {
-      startMs = _timelineMs(ss);
-      await _video?.setVolume(0.12);
-      await NativeVideo.musicVolume(0.05).catchError((Object _) {});
-      if (!_playing) await _togglePlay();
-    }, onStop: () async {
-      if (_playing) await _togglePlay();
-      await _syncMusic(ss);
+    _voStartMs = _timelineMs(ss);
+    _voMs = 0;
+    _voLevels.clear();
+    try {
+      await VoiceoverService.start();
+    } on Object catch (e) {
+      _flash('Could not start recording: $e');
+      return;
+    }
+    _voSub?.cancel();
+    _voSub = VoiceoverService.levels().listen((e) {
+      if (!mounted) return;
+      setState(() {
+        _voLevels.add(e.$1);
+        if (_voLevels.length > 80) _voLevels.removeAt(0);
+        _voMs = e.$2;
+      });
     });
+    await _video?.setVolume(0.12);
+    await NativeVideo.musicVolume(0.05).catchError((Object _) {});
+    if (!_playing) await _togglePlay();
+    if (mounted) setState(() => _voRecording = true);
+  }
+
+  Future<void> _stopVoiceover(EditorSession ss) async {
+    _voSub?.cancel();
+    _voSub = null;
+    Map<String, dynamic>? r;
+    try {
+      r = await VoiceoverService.stop();
+    } on Object catch (e) {
+      _flash('Could not save the recording: $e');
+    }
+    if (_playing) await _togglePlay();
+    await _syncMusic(ss);
+    if (mounted) setState(() => _voRecording = false);
     if (r == null || r['path'] == null) return;
-    ss.beginGroup();
-    Voiceover.recorded(r['path'] as String, startMs, ((r['durationMs'] as num?) ?? 0).toInt()).forEach((k, v) => ss.set('/video/$k', v));
-    ss.endGroup();
-    if (old.hasTrack && old.path != r['path']) VoiceoverService.delete(old.path!).catchError((Object _) {});
-    _changed();
-    _flash('Voiceover added at ${clock(startMs / 1000)}');
+    final clip = VoiceoverClip.recorded(r['path'] as String, _voStartMs, ((r['durationMs'] as num?) ?? _voMs).toInt(), volume: VoiceoverTrack.of(_vid(ss)).volume);
+    if (!clip.hasAudio) {
+      VoiceoverService.delete(clip.path).catchError((Object _) {});
+      _flash('That take was too short. Hold Record a little longer.');
+      return;
+    }
+    _writeVo(ss, VoiceoverTrack.of(_vid(ss)).adding(clip));
+    _voSelected = clip.id;
+    await _loadVoPeaks(VoiceoverTrack.of(_vid(ss)));
+    _flash('Voiceover added at ${clock(_voStartMs / 1000)}');
   }
 
   void _splitAtPlayhead(EditorSession ss) {
@@ -298,6 +380,8 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     _pos.removeListener(_syncTimedPreview);
     widget.state.pendingShare.removeListener(_askShare);
     NativeVideo.musicClose().catchError((Object _) {});
+    VoiceoverService.stopSync().catchError((Object _) {});
+    _voSub?.cancel();
     _ticker.dispose();
     _save?.cancel();
     _warm?.cancel();
@@ -339,6 +423,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     _musicPath = null;
     NativeVideo.musicClose().catchError((Object _) {});
     _restoreAssets(ss);
+    _loadVoPeaks(VoiceoverTrack.of(_vid(ss)));
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       _requestPreview();
@@ -433,6 +518,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
       NativeVideo.musicPause().catchError((Object _) {});
       _poll?.cancel();
       setState(() => _playing = false);
+      await _syncVoPreview(ss, playing: false);
       return;
     }
     final (start, end) = _trim(ss);
@@ -444,6 +530,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     await v.play();
     if (_musicPath != null) NativeVideo.musicPlay(_timelineMs(ss)).catchError((Object _) {});
     setState(() => _playing = true);
+    await _syncVoPreview(ss, playing: true);
     _poll?.cancel();
     _poll = Timer.periodic(const Duration(milliseconds: 100), (_) async {
       if (_switching) return;
@@ -451,6 +538,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
       if (vv == null) return;
       final (p, playing) = await vv.state();
       _pos.value = p;
+      await _syncVoPreview(ss, playing: true);
       final (st, en) = _trim(ss);
       if (p >= en) {
         if (_multi(ss)) {
@@ -477,6 +565,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     _soundOn = !_soundOn;
     await _video?.setMuted(!_soundOn);
     if (_soundOn && s != null) await _syncMusic(s!);
+    if (s != null) await _syncVoPreview(s!);
     setState(() {});
   }
 
@@ -663,7 +752,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
         final dur = _video?.duration ?? 0;
         final showPlay = !keyboard && kind == DesignKind.video && _video != null;
         final showTimeline = showPlay && dur > 0;
-        final reserve = 48.0 + (showPlay ? 56 : 0) + (showTimeline ? 92 : 0);
+        final reserve = 48.0 + (showPlay ? 56 : 0) + (showTimeline ? 132 : 0);
         final maxTray = math.max(150.0, box.maxHeight - reserve - 110);
         final trayH = math.min(box.maxHeight * (keyboard ? 0.55 : 0.34), maxTray);
         return Column(children: [
@@ -928,7 +1017,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     if (!mounted) return;
     setState(() => _busy = true);
     try {
-      await showExportSheet(context, session: ss, onChanged: _changed, actions: ExportActions(
+      await showExportSheet(context, session: ss, onChanged: _changed, preview: _frame, actions: ExportActions(
         single: (mp4, preset) => mp4 && kind == DesignKind.video ? _exportVideo(ss, preset: preset) : _exportPng(ss),
         reel: kind == DesignKind.video ? null : (preset, audio) => _renderReel(ss, preset: preset, audio: audio),
         pickMusic: kind == DesignKind.video ? null : () async => (await MediaService.pickAudio())?['path'] as String?,
@@ -1492,9 +1581,34 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
           onSeek: (x) {
             _pos.value = x;
             _video?.seek(x);
+            _syncVoPreview(ss, playing: false);
           },
         ),
         const SizedBox(height: 6),
+        EditorVoiceoverTrack(
+          duration: dur,
+          clips: VoiceoverTrack.of(_vid(ss)).clips,
+          speed: _speed(ss),
+          multi: _multi(ss),
+          trimStart: start,
+          segIndex: _seg,
+          segs: [for (final g in _segs(ss)) (startMs: g.startMs, endMs: g.endMs)],
+          selectedId: _voSelected,
+          peaks: _voPeaks,
+          recordingStartMs: _voRecording ? _voStartMs : null,
+          recordingMs: _voMs,
+          recordingLevels: List.of(_voLevels),
+          onSelect: (id) {
+            setState(() {
+              _voSelected = id;
+              if (id != null) _tool = _DockTool.audio;
+            });
+          },
+          onMove: (clip, startMs) => _writeVo(ss, VoiceoverTrack.of(_vid(ss)).replacing(moveVoiceover(clip, startMs))),
+          onTrimStart: (clip, startMs) => _writeVo(ss, VoiceoverTrack.of(_vid(ss)).replacing(trimVoiceoverStart(clip, startMs, _speed(ss)))),
+          onTrimEnd: (clip, endMs) => _writeVo(ss, VoiceoverTrack.of(_vid(ss)).replacing(trimVoiceoverEnd(clip, endMs, _speed(ss)))),
+        ),
+        const SizedBox(height: 4),
         const EditorCaptionTrack(),
       ]),
     );
@@ -1751,7 +1865,22 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     }
     return ListView(padding: const EdgeInsets.only(bottom: 12), children: [
       ...speedAndAudioSections(context, ss, changed, rebuild),
-      ...wave2dAudioSections(context, ss, changed, rebuild, onRecord: () => _recordVoiceover(ss)),
+      ...wave2dAudioSections(
+        context,
+        ss,
+        changed,
+        rebuild,
+        onRecord: () => _recordVoiceover(ss),
+        onStopRecord: () => _stopVoiceover(ss),
+        recording: _voRecording,
+        recordingMs: _voMs,
+        recordingLevels: List.of(_voLevels),
+        selectedId: _voSelected,
+        onKeep: () => setState(() {
+          _voSelected = null;
+          _tool = null;
+        }),
+      ),
       waveformSection(ss, changed, rebuild, isVideo: true),
     ]);
   }
