@@ -4,8 +4,8 @@ import 'package:flutter/material.dart';
 /// One place for every colour, radius, hairline and type style the native UI uses.
 abstract final class Pro {
   // Surfaces
-  static const bg = Color(0xFF0A0B0D);
-  static const surface = Color(0xFF131519);
+  static const bg = Color(0xFF09090D);
+  static const surface = Color(0xFF13131B);
   static const control = Color(0xFF1B1E24);
   static const controlHi = Color(0xFF22262E);
   static const line = Color(0xFF262A33);

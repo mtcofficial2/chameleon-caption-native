@@ -312,10 +312,17 @@ class PhotoVideoExporter(
     private val timedLayers: List<TimedLayer> = emptyList(),
     /** v2.2.3 Wave 3D: branded intro / outro stinger cards (null = off). */
     private val stinger: StingerParams? = null,
+    private val crop: FrameCrop = FrameCrop.identity,
+    private val origW: Int = 0,
+    private val origH: Int = 0,
 ) {
     private val introUs: Long = stinger?.introUs ?: 0L
     private val w = outW and 1.inv()
     private val h = outH and 1.inv()
+    private val fitW = if (crop.active && origW > 1) origW else w
+    private val fitH = if (crop.active && origH > 1) origH else h
+    private fun cx(x: Float) = if (crop.active) crop.mapX(x) else x
+    private fun cy(y: Float) = if (crop.active) crop.mapY(y) else y
     private var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
     private var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
     private var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
@@ -426,7 +433,7 @@ class PhotoVideoExporter(
                 GLES20.glUniform1i(GLES20.glGetUniformLocation(imgProg, "uTex"), 0)
                 GLES20.glUniform1f(GLES20.glGetUniformLocation(imgProg, "uAlpha"), alpha)
                 val o = dy * 2f
-                GlUtil.drawQuad(imgProg, GlUtil.fb(-1f, -1f - o, 1f, -1f - o, -1f, 1f - o, 1f, 1f - o), GlUtil.fb(0f, 1f, 1f, 1f, 0f, 0f, 1f, 0f))
+                GlUtil.drawQuad(imgProg, GlUtil.fb(cx(-1f), cy(-1f - o), cx(1f), cy(-1f - o), cx(-1f), cy(1f - o), cx(1f), cy(1f - o)), GlUtil.fb(0f, 1f, 1f, 1f, 0f, 0f, 1f, 0f))
             }
             sg?.setup()
             sg?.let { g ->  // v2.2.3: intro stinger before the photo motion
@@ -445,13 +452,13 @@ class PhotoVideoExporter(
                 val (k, dx, dy) = Wave2c.kenBurns(style, if (frames > 1) i / (frames - 1.0) else 0.0)
                 post.bindTarget()
                 GLES20.glClearColor(0f, 0f, 0f, 1f); GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
-                val s0 = if (fitCover) max(w / pw, h / ph) else min(w / pw, h / ph)
+                val s0 = if (fitCover) max(fitW / pw, fitH / ph) else min(fitW / pw, fitH / ph)
                 val s = s0 * k.toFloat()
                 val dw = pw * s; val dh = ph * s
-                val ox = (w - dw) * (if (fitCover) focusX else 0.5f) + dx.toFloat() * w
-                val oy = (h - dh) * (if (fitCover) focusY else 0.5f) + dy.toFloat() * h
-                val l = ox / w * 2 - 1; val r = (ox + dw) / w * 2 - 1
-                val t = 1 - oy / h * 2; val b = 1 - (oy + dh) / h * 2
+                val ox = (fitW - dw) * (if (fitCover) focusX else 0.5f) + dx.toFloat() * fitW
+                val oy = (fitH - dh) * (if (fitCover) focusY else 0.5f) + dy.toFloat() * fitH
+                val l = cx(ox / fitW * 2 - 1); val r = cx((ox + dw) / fitW * 2 - 1)
+                val t = cy(1 - oy / fitH * 2); val b = cy(1 - (oy + dh) / fitH * 2)
                 GLES20.glDisable(GLES20.GL_BLEND)
                 GLES20.glUseProgram(imgProg)
                 GLES20.glActiveTexture(GLES20.GL_TEXTURE0); GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, photoTex)

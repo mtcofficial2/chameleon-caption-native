@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../crop.dart';
 import '../engine/engine.dart';
 import '../media.dart';
 import '../phase2.dart';
@@ -270,8 +271,10 @@ class _ExportSheetState extends State<_ExportSheet> {
     if (end <= start) end = ((v?['sourceDuration'] as num?) ?? 0).toDouble();
     final dur = _reel ? _motion.durationSec.toDouble() : (end - start).clamp(0.0, 180.0);
     final plan = presetPlan(_chosen, fw, fh, dur);
-    final outW = _mp4 ? plan.width : fw.round(), outH = _mp4 ? plan.height : fh.round();
-    final aspect = doc['kind'] == 'caption-card' ? 'Card' : '${doc['canvas']['aspectRatio'] ?? '9/16'}'.replaceAll('/', ':');
+    final crop = MediaCrop.of(doc);
+    final cropped = croppedExportSize(_mp4 ? plan.width : fw.round(), _mp4 ? plan.height : fh.round(), crop);
+    final outW = cropped.width, outH = cropped.height;
+    final aspect = crop.isActive ? '$outW:$outH' : (doc['kind'] == 'caption-card' ? 'Card' : '${doc['canvas']['aspectRatio'] ?? '9/16'}'.replaceAll('/', ':'));
     final count = _batchOn ? _ratios.length : 1;
     return PopScope(
       canPop: !_busy,
