@@ -44,6 +44,15 @@ object AudioDsp {
     @JvmStatic external fun waveformCreate(rate: Int, bars: Int): Long
     @JvmStatic external fun waveformWindow(h: Long): Int
     @JvmStatic external fun waveformFrame(h: Long, mono: FloatArray, n: Int, out: FloatArray)
+    @JvmStatic external fun resampleCreate(srcRate: Int, srcCh: Int, dstRate: Int, dstCh: Int, speed: Double): Long
+    @JvmStatic external fun resampleFree(h: Long)
+    @JvmStatic external fun resamplePushI16(h: Long, buf: ShortArray, frames: Int, channels: Int)
+    @JvmStatic external fun resamplePushF32(h: Long, buf: FloatArray, frames: Int)
+    @JvmStatic external fun resamplePullF32(h: Long, out: FloatArray, maxFrames: Int): Int
+    @JvmStatic external fun resampleNeedsMore(h: Long): Boolean
+    @JvmStatic external fun nativeResampleMixPcm(src: ShortArray, srcFrames: Int, srcCh: Int, srcRate: Int, dst: ShortArray, dstFrames: Int, dstCh: Int, dstRate: Int, speed: Double, pos: DoubleArray): Int
+    @JvmStatic external fun nativeProcessAudioBlock(input: FloatArray, out: ShortArray, frames: Int, channels: Int, gain: Float, t0: Double, totalSec: Double, fadeIn: Double, fadeOut: Double)
+    @JvmStatic external fun nativeMixStereoF32(clip: FloatArray?, voice: FloatArray?, music: FloatArray?, out: FloatArray, frames: Int, clipGain: Float, voiceGain: Float, musicGain: Float)
 
     const val TARGET_LUFS = -16.0
     const val CEILING_DB = -1.0

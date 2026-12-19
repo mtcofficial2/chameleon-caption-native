@@ -33,6 +33,11 @@ struct Layout {
 struct SnapResult { double x, y; std::vector<std::string> guides; };
 
 Layout computeLayout(const Json& doc, TextShaper& shaper);
+// Cached computeLayout keyed by (docRevision, reqW, reqH). anim clock is ignored: layout uses the full masthead text.
+Layout cachedLayout(const Json& doc, TextShaper& shaper, uint64_t docRevision, int reqW, int reqH);
+uint64_t layoutCacheHits();
+uint64_t layoutCacheMisses();
+void resetLayoutCacheStats();
 Json layoutToJson(const Layout& l);
 Json layoutToJsonFor(const Json& doc, const Layout& l, TextShaper& shaper);  // + "style" and "stickers"
 std::vector<LineBox> wrapText(TextShaper& s, const std::string& text, const std::string& family, int weight, float size, float tracking, float maxW,

@@ -363,17 +363,25 @@ class FfiSession implements EditorSession {
     return Isolate.run(() => _renderLayersInIsolate(r, d, w, hh));
   }
 
+  static final void Function(Pointer<Void>, double) _setTimeMs =
+      openCoreLibrary().lookupFunction<Void Function(Pointer<Void>, Double), void Function(Pointer<Void>, double)>('cc_document_set_time_ms');
+  static final void Function(Pointer<Void>, double) _setAnimMs =
+      openCoreLibrary().lookupFunction<Void Function(Pointer<Void>, Double), void Function(Pointer<Void>, double)>('cc_document_set_anim_ms');
+  static final int Function(Pointer<Void>, double) _animStateKey =
+      openCoreLibrary().lookupFunction<Uint64 Function(Pointer<Void>, Double), int Function(Pointer<Void>, double)>('cc_overlay_anim_state_key');
+
   /// v2.2.2: live-preview playhead (edit-timeline ms) for timed stickers; null shows every sticker.
   void setPlayheadMs(int? ms) {
-    final f = openCoreLibrary().lookupFunction<Void Function(Pointer<Void>, Double), void Function(Pointer<Void>, double)>('cc_document_set_time_ms');
-    f(h, ms == null ? -1.0 : ms.toDouble());
+    _setTimeMs(h, ms == null ? -1.0 : ms.toDouble());
   }
 
   /// v2.5.2: caption-card animation clock (ms) for the BREAKING pill blink and publisher typing. Null uses the sticker playhead / poster frame.
   void setAnimMs(int? ms) {
-    final f = openCoreLibrary().lookupFunction<Void Function(Pointer<Void>, Double), void Function(Pointer<Void>, double)>('cc_document_set_anim_ms');
-    f(h, ms == null ? -1.0 : ms.toDouble());
+    _setAnimMs(h, ms == null ? -1.0 : ms.toDouble());
   }
+
+  /// Packed discrete caption-motion state (pill blink + typed chars + caret) at [ms].
+  int overlayAnimStateKey(int ms) => _animStateKey(h, ms.toDouble());
 
   /// v2.2.2: transparent full-frame PNG with only the stickers [ids] (a timed MP4 layer).
   Future<String?> exportStickersPng(List<String> ids, String path) async {

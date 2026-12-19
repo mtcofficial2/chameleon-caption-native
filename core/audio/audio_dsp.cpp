@@ -367,4 +367,178 @@ void cleanupPcm16(std::vector<int16_t>& pcm, int channels, int rate, const Clean
   for (size_t i = 0; i < f.size(); ++i) pcm[i] = toS(f[i]);
 }
 
+// ------------------------------------------------------------------ v2.5.5 export resample / mix / fade / limiter
+namespace {
+float lerp(float a, float b, float t) { return a + (b - a) * t; }
+int16_t sat16(float v) {
+  if (!std::isfinite(v)) return 0;
+  int s = static_cast<int>(std::lrintf(v * 32767.0f));
+  return static_cast<int16_t>(std::clamp(s, -32768, 32767));
+}
+}  // namespace
+
+double fadeGainAt(double t, double total, double fadeIn, double fadeOut) {
+  double g = 1.0;
+  if (fadeIn > 0 && t < fadeIn) g = std::min(g, std::clamp(t / fadeIn, 0.0, 1.0));
+  if (fadeOut > 0 && t > total - fadeOut) g = std::min(g, std::clamp((total - t) / fadeOut, 0.0, 1.0));
+  return g;
+}
+
+float softLimitSample(float x) {
+  const float a = std::fabs(x);
+  if (a <= 0.8f) return x;
+  const float e = std::exp(2.f * (a - 0.8f) / 0.2f);
+  const float y = 0.8f + 0.2f * (e - 1.f) / (e + 1.f);
+  return x < 0 ? -y : y;
+}
+
+void LinearResampler::reset(int inRate, int inCh, int outRate, int outCh, double playSpeed) {
+  srcRate = std::max(1, inRate);
+  srcCh = std::clamp(inCh, 1, 8);
+  dstRate = std::max(1, outRate);
+  dstCh = std::clamp(outCh, 1, 8);
+  speed = std::isfinite(playSpeed) && playSpeed > 0 ? playSpeed : 1.0;
+  pos = 0;
+  src.clear();
+  srcFrames = 0;
+}
+
+void LinearResampler::pushFloat(const float* interleaved, int frames) {
+  if (!interleaved || frames <= 0) return;
+  src.reserve(src.size() + static_cast<size_t>(frames) * dstCh);
+  for (int i = 0; i < frames; ++i) {
+    const float l = interleaved[i * srcCh];
+    const float r = srcCh > 1 ? interleaved[i * srcCh + 1] : l;
+    if (dstCh == 1) src.push_back(l);
+    else { src.push_back(l); src.push_back(r); for (int c = 2; c < dstCh; ++c) src.push_back(interleaved[i * srcCh + std::min(c, srcCh - 1)]); }
+  }
+  srcFrames += frames;
+}
+
+void LinearResampler::pushI16(const int16_t* interleaved, int frames, int channels) {
+  if (!interleaved || frames <= 0) return;
+  const int ch = std::clamp(channels > 0 ? channels : srcCh, 1, 8);
+  src.reserve(src.size() + static_cast<size_t>(frames) * dstCh);
+  for (int i = 0; i < frames; ++i) {
+    const float l = interleaved[i * ch] / 32768.0f;
+    const float r = ch > 1 ? interleaved[i * ch + 1] / 32768.0f : l;
+    if (dstCh == 1) src.push_back(l);
+    else { src.push_back(l); src.push_back(r); for (int c = 2; c < dstCh; ++c) src.push_back((ch > c ? interleaved[i * ch + c] : interleaved[i * ch]) / 32768.0f); }
+  }
+  srcFrames += frames;
+}
+
+bool LinearResampler::needsMore() const {
+  const int i = static_cast<int>(pos);
+  return i + 1 >= srcFrames;
+}
+
+int LinearResampler::pullFloat(float* out, int maxFrames) {
+  if (!out || maxFrames <= 0) return 0;
+  const double step = static_cast<double>(srcRate) / static_cast<double>(dstRate) * speed;
+  int n = 0;
+  while (n < maxFrames) {
+    const int i = static_cast<int>(pos);
+    if (i + 1 >= srcFrames) break;
+    const float f = static_cast<float>(pos - i);
+    for (int c = 0; c < dstCh; ++c)
+      out[n * dstCh + c] = lerp(src[static_cast<size_t>(i * dstCh + c)], src[static_cast<size_t>((i + 1) * dstCh + c)], f);
+    ++n;
+    pos += step;
+  }
+  const int drop = std::min(static_cast<int>(pos), srcFrames);
+  if (drop > 0) {
+    src.erase(src.begin(), src.begin() + static_cast<std::ptrdiff_t>(drop * dstCh));
+    srcFrames -= drop;
+    pos -= drop;
+  }
+  return n;
+}
+
+int LinearResampler::pullI16(int16_t* out, int maxFrames) {
+  if (!out || maxFrames <= 0) return 0;
+  std::vector<float> tmp(static_cast<size_t>(maxFrames) * dstCh);
+  const int n = pullFloat(tmp.data(), maxFrames);
+  for (int i = 0; i < n * dstCh; ++i) out[i] = sat16(tmp[static_cast<size_t>(i)]);
+  return n;
+}
+
+int resampleLinearF32(const float* src, int srcFrames, int channels, double srcRate, float* dst, int dstFrames,
+                      double dstRate, double speed, double* pos) {
+  if (!src || !dst || srcFrames <= 0 || dstFrames <= 0 || channels <= 0 || !pos) return 0;
+  const int ch = std::clamp(channels, 1, 8);
+  const double step = (srcRate > 0 && dstRate > 0) ? srcRate / dstRate * (speed > 0 ? speed : 1.0) : 1.0;
+  int n = 0;
+  while (n < dstFrames) {
+    const int i = static_cast<int>(*pos);
+    if (i + 1 >= srcFrames) break;
+    const float f = static_cast<float>(*pos - i);
+    for (int c = 0; c < ch; ++c) dst[n * ch + c] = lerp(src[i * ch + c], src[(i + 1) * ch + c], f);
+    ++n;
+    *pos += step;
+  }
+  return n;
+}
+
+int resampleLinearI16(const int16_t* src, int srcFrames, int srcCh, double srcRate, int16_t* dst, int dstFrames,
+                      int dstCh, double dstRate, double speed, double* pos) {
+  if (!src || !dst || srcFrames <= 0 || dstFrames <= 0 || !pos) return 0;
+  const int inCh = std::clamp(srcCh, 1, 8), outCh = std::clamp(dstCh, 1, 8);
+  std::vector<float> in(static_cast<size_t>(srcFrames) * outCh), out(static_cast<size_t>(dstFrames) * outCh);
+  for (int i = 0; i < srcFrames; ++i) {
+    const float l = src[i * inCh] / 32768.0f;
+    const float r = inCh > 1 ? src[i * inCh + 1] / 32768.0f : l;
+    if (outCh == 1) in[static_cast<size_t>(i)] = l;
+    else { in[static_cast<size_t>(i * outCh)] = l; in[static_cast<size_t>(i * outCh + 1)] = r; }
+    for (int c = 2; c < outCh; ++c) in[static_cast<size_t>(i * outCh + c)] = (inCh > c ? src[i * inCh + c] : src[i * inCh]) / 32768.0f;
+  }
+  const int n = resampleLinearF32(in.data(), srcFrames, outCh, srcRate, out.data(), dstFrames, dstRate, speed, pos);
+  for (int i = 0; i < n * outCh; ++i) dst[i] = sat16(out[static_cast<size_t>(i)]);
+  return n;
+}
+
+void mixStereoF32(const float* clip, const float* voice, const float* music, float* out, int frames,
+                  float clipGain, float voiceGain, float musicGain) {
+  if (!out || frames <= 0) return;
+  const int n = frames * 2;
+  for (int i = 0; i < n; ++i) {
+    const float c = clip ? clip[i] * clipGain : 0.f;
+    const float v = voice ? voice[i] * voiceGain : 0.f;
+    const float m = music ? music[i] * musicGain : 0.f;
+    out[i] = c + v + m;
+  }
+}
+
+void mixStereoI16(const int16_t* clip, const int16_t* voice, const int16_t* music, int16_t* out, int frames,
+                  float clipGain, float voiceGain, float musicGain) {
+  if (!out || frames <= 0) return;
+  const int n = frames * 2;
+  for (int i = 0; i < n; ++i) {
+    const float c = clip ? (clip[i] / 32768.0f) * clipGain : 0.f;
+    const float v = voice ? (voice[i] / 32768.0f) * voiceGain : 0.f;
+    const float m = music ? (music[i] / 32768.0f) * musicGain : 0.f;
+    out[i] = sat16(softLimitSample(c + v + m));
+  }
+}
+
+void processAudioBlockF32(const float* in, int16_t* out, int frames, int channels, float gain,
+                          double t0, double totalSec, double fadeIn, double fadeOut) {
+  if (!in || !out || frames <= 0) return;
+  const int ch = std::clamp(channels, 1, 8);
+  const double dt = 1.0 / 44100.0;
+  for (int f = 0; f < frames; ++f) {
+    const float fade = static_cast<float>(fadeGainAt(t0 + f * dt, totalSec, fadeIn, fadeOut) * gain);
+    for (int c = 0; c < ch; ++c) out[f * ch + c] = sat16(softLimitSample(in[f * ch + c] * fade));
+  }
+}
+
+void processAudioBlockI16(const int16_t* in, int16_t* out, int frames, int channels, float gain,
+                          double t0, double totalSec, double fadeIn, double fadeOut) {
+  if (!in || !out || frames <= 0) return;
+  const int ch = std::clamp(channels, 1, 8);
+  std::vector<float> tmp(static_cast<size_t>(frames) * ch);
+  for (int i = 0; i < frames * ch; ++i) tmp[static_cast<size_t>(i)] = in[i] / 32768.0f;
+  processAudioBlockF32(tmp.data(), out, frames, ch, gain, t0, totalSec, fadeIn, fadeOut);
+}
+
 }  // namespace cc::audio

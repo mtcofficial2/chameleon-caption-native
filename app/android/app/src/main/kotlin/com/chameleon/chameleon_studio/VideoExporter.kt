@@ -34,6 +34,8 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.max
@@ -130,6 +132,12 @@ class VideoExporter(
     private var waveBars: FloatArray? = null
     private var waveTex = 0
     private var waveBmp: Bitmap? = null
+    private var waveFrame = -1
+    private var tickOff = Double.NaN
+    private val quadPos = ByteBuffer.allocateDirect(8 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+    private val quadUv = ByteBuffer.allocateDirect(8 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+    private val videoPos = ByteBuffer.allocateDirect(8 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+    private val videoUv = ByteBuffer.allocateDirect(8 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
     private val w = outW and 1.inv()
     private val h = outH and 1.inv()
     private val fitW = if (crop.active && origW > 1) origW else w
@@ -166,6 +174,7 @@ class VideoExporter(
     private fun clipLabel(i: Int) = if (segments.size > 1) "video clip " + (i + 1) else "video clip"
 
     private val passthrough: Boolean get() = segments.size == 1 && freezes.isEmpty() && speed == 1.0 && abs(clipVolume - 1.0) < 1e-6 && segments.all { abs(it.volume - 1.0) < 1e-6 } && fadeInSec <= 0 && fadeOutSec <= 0 && bgAudio.isNullOrEmpty() && voiceover == null && voiceovers.isEmpty() && !audioCleanup && waveform == null
+    // Zero-copy AAC remux whenever the clip is otherwise untouched. Waveform / cleanup / freezes still need the PCM mixer.
 
     private fun rotationOf(path: String): Int = runCatching {
         val m = MediaSources.openRetriever(path, "video clip")
@@ -191,11 +200,13 @@ class VideoExporter(
         val totalOutUs = (baseOutUs + freezeList.sumOf { it.durationMs * 1000 }).coerceAtLeast(1)
         val tMs = transitionMs.toDouble().coerceIn(200.0, 800.0)
 
-        // ---- audio first (encoded packets kept in memory: <= 3 min of AAC is a few MB)
+        // ---- audio: passthrough is prepared up front; mixed audio runs on a worker in parallel with video
         var audioFormat: MediaFormat? = null
         var passEx: MediaExtractor? = null
         var packets: List<AudioMixer.Packet> = emptyList()
         val pass = passthrough && clipAudioIsAacOrAbsent(segments[0].path)
+        val audioPool = Executors.newSingleThreadExecutor()
+        var audioJob: Future<AudioMixer.Result?>? = null
         if (withAudio) {
             if (pass) {
                 // a clip whose audio can't be opened still exports (silent) instead of aborting
@@ -209,12 +220,18 @@ class VideoExporter(
                 // the voiceover was recorded in output time from the playhead; freezes before it push it later
                 fun shift(p: VoiceoverParams) = p.copy(startOutUs = p.startOutUs + freezeList.filter { it.atMs * 1000.0 / speed < p.startOutUs }.sumOf { it.durationMs * 1000 })
                 val vos = (if (voiceovers.isNotEmpty()) voiceovers else listOfNotNull(voiceover)).map(::shift)
-                val r = AudioMixer(segments, speed, clipVolume, fadeInSec, fadeOutSec, bgAudio, bgVolume, cancelled, freezeList.map { (it.atMs * 1000.0 / speed).roundToLong() to it.durationMs * 1000 },
-                    voiceover = vos.firstOrNull(), voiceovers = vos, autoDuck = autoDuck, duckDb = duckDb, cleanup = audioCleanup, waveform = waveform != null) { p -> progress(p * 0.15) }.run()
-                if (r != null) { audioFormat = r.format; packets = r.packets; waveBars = r.bars }
+                audioJob = audioPool.submit<AudioMixer.Result?> {
+                    AudioMixer(segments, speed, clipVolume, fadeInSec, fadeOutSec, bgAudio, bgVolume, cancelled, freezeList.map { (it.atMs * 1000.0 / speed).roundToLong() to it.durationMs * 1000 },
+                        voiceover = vos.firstOrNull(), voiceovers = vos, autoDuck = autoDuck, duckDb = duckDb, cleanup = audioCleanup, waveform = waveform != null) { }.run()
+                }
+                if (waveform != null) {
+                    val r = audioJob.get()
+                    if (r != null) { audioFormat = r.format; packets = r.packets; waveBars = r.bars }
+                    audioJob = null
+                }
             }
         }
-        val vBase = if (withAudio && !pass) 0.15 else 0.0
+        val vBase = 0.0
 
         val outFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
@@ -224,7 +241,7 @@ class VideoExporter(
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
         }
         val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-        encoder.configure(outFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        configureFast(encoder, outFormat, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
         val encSurface = encoder.createInputSurface()
         encoder.start()
         setupEgl(encSurface)
@@ -248,22 +265,53 @@ class VideoExporter(
         var freezeShiftUs = 0L
         var nextFreeze = 0
 
+        val pendingVideo = ArrayList<Triple<ByteArray, Long, Int>>()
+        fun flushPendingVideo() {
+            if (!muxStarted || muxVideo < 0) return
+            val ai = MediaCodec.BufferInfo()
+            for (p in pendingVideo) {
+                ai.set(0, p.first.size, p.second, p.third)
+                muxer.writeSampleData(muxVideo, ByteBuffer.wrap(p.first), ai)
+            }
+            pendingVideo.clear()
+        }
+        var pendingVideoFormat: MediaFormat? = null
+        fun tryStartMux(videoFmt: MediaFormat? = pendingVideoFormat) {
+            if (muxStarted || videoFmt == null) return
+            if (withAudio && !pass && audioFormat == null && audioJob != null && !audioJob!!.isDone) return
+            if (audioJob != null && audioJob!!.isDone && audioFormat == null) {
+                val r = audioJob!!.get()
+                if (r != null) { audioFormat = r.format; packets = r.packets; waveBars = r.bars }
+                audioJob = null
+            }
+            muxVideo = muxer.addTrack(videoFmt)
+            val af = audioFormat
+            if (af != null) muxAudio = muxer.addTrack(af)
+            muxer.start(); muxStarted = true
+            flushPendingVideo()
+        }
         fun drain(endOfStream: Boolean) {
+            tryStartMux()
             var idle = 0  // v2.1.2: bounded EOS wait (~5 s) instead of spinning forever if the encoder never signals EOS
             while (true) {
                 val ex = encoder.dequeueOutputBuffer(info, if (endOfStream) 10_000 else 0)
                 if (ex == MediaCodec.INFO_TRY_AGAIN_LATER) { if (endOfStream && ++idle < 500) continue else break }
                 if (ex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                    muxVideo = muxer.addTrack(encoder.outputFormat)
-                    val af = audioFormat
-                    if (af != null) muxAudio = muxer.addTrack(af)
-                    muxer.start(); muxStarted = true
+                    pendingVideoFormat = encoder.outputFormat
+                    tryStartMux(pendingVideoFormat)
                     continue
                 }
                 if (ex < 0) continue
                 val out = encoder.getOutputBuffer(ex)!!
                 if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) info.size = 0
-                if (info.size > 0 && muxStarted) { out.position(info.offset); out.limit(info.offset + info.size); muxer.writeSampleData(muxVideo, out, info) }
+                if (info.size > 0) {
+                    out.position(info.offset); out.limit(info.offset + info.size)
+                    if (muxStarted) muxer.writeSampleData(muxVideo, out, info)
+                    else {
+                        val copy = ByteArray(info.size); out.get(copy)
+                        pendingVideo.add(Triple(copy, info.presentationTimeUs, info.flags))
+                    }
+                }
                 encoder.releaseOutputBuffer(ex, false)
                 if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) return
             }
@@ -296,7 +344,7 @@ class VideoExporter(
                 val srcH = inFormat.getInteger(MediaFormat.KEY_HEIGHT)
                 if (android.os.Build.VERSION.SDK_INT >= 23) inFormat.setInteger(MediaFormat.KEY_ROTATION, 0)
                 val decoder = MediaCodec.createDecoderByType(inFormat.getString(MediaFormat.KEY_MIME)!!)
-                decoder.configure(inFormat, decSurface, null, 0)
+                configureFast(decoder, inFormat, decSurface, 0)
                 decoder.start()
                 vEx.seekTo(seg.startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
                 var inputDone = false
@@ -320,8 +368,8 @@ class VideoExporter(
                             val pts = info.presentationTimeUs
                             val baseUs = offsetUs + ((pts - seg.startUs) / speed).roundToLong()
                             var outUs = baseUs + freezeShiftUs
-                            // fast speeds: keep at most ~60 fps
-                            val keep = info.size > 0 && pts >= seg.startUs && pts <= seg.endUs && (lastOutUs < 0 || outUs - lastOutUs >= 15_000)
+                            // drop excess source frames so a 60 fps clip still encodes at the configured 30 fps cadence
+                            val keep = info.size > 0 && pts >= seg.startUs && pts <= seg.endUs && (lastOutUs < 0 || outUs - lastOutUs >= 33_000)
                             decoder.releaseOutputBuffer(ox, keep)
                             if (keep) {
                                 synchronized(frameLock) {
@@ -385,6 +433,12 @@ class VideoExporter(
             }
             encoder.signalEndOfInputStream()
             drain(true)
+            if (audioJob != null) {
+                val r = audioJob!!.get()
+                if (r != null) { audioFormat = r.format; packets = r.packets; waveBars = r.bars }
+                audioJob = null
+            }
+            tryStartMux()
             if (!muxStarted) throw IllegalStateException("The video encoder produced no output on this phone")
             // audio: passthrough remux or the mixed AAC packets
             val pe = passEx
@@ -426,6 +480,7 @@ class VideoExporter(
             if (overlayCache == null && overlayTex != 0) runCatching { GLES20.glDeleteTextures(1, intArrayOf(overlayTex), 0) }
             overlayRaster?.close()
             releaseEgl(); encSurface.release()
+            audioPool.shutdownNow()
         }
         Log.i("ChameleonExport", "frames=" + frames + " out=" + w + "x" + h + " segments=" + segments.size + " speed=" + speed + " audio=" + (muxAudio >= 0) + " passthrough=" + pass)
         return mapOf("frames" to frames, "width" to w, "height" to h, "audio" to (muxAudio >= 0), "durationMs" to ((totalOutUs + introUs + (stinger?.outroUs ?: 0L)) / 1000))
@@ -509,7 +564,8 @@ class VideoExporter(
         }
     }
 
-    private fun fb(vararg v: Float): FloatBuffer = ByteBuffer.allocateDirect(v.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().apply { put(v); position(0) }
+    private fun fillFb(buf: FloatBuffer, vararg v: Float): FloatBuffer { buf.clear(); buf.put(v); buf.position(0); return buf }
+    private fun fb(buf: FloatBuffer, vararg v: Float): FloatBuffer = fillFb(buf, *v)
 
     private fun drawQuad(prog: Int, pos: FloatBuffer, uv: FloatBuffer) {
         val aPos = GLES20.glGetAttribLocation(prog, "aPos"); val aUv = GLES20.glGetAttribLocation(prog, "aUv")
@@ -527,7 +583,7 @@ class VideoExporter(
         GLES20.glUniform1i(GLES20.glGetUniformLocation(overlayProgram, "uTex"), 0)
         GLES20.glUniform1f(GLES20.glGetUniformLocation(overlayProgram, "uAlpha"), alpha)
         val o = dy * 2f
-        drawQuad(overlayProgram, fb(cx(-1f), cy(-1f - o), cx(1f), cy(-1f - o), cx(-1f), cy(1f - o), cx(1f), cy(1f - o)), fb(0f, 1f, 1f, 1f, 0f, 0f, 1f, 0f))
+        drawQuad(overlayProgram, fb(quadPos, cx(-1f), cy(-1f - o), cx(1f), cy(-1f - o), cx(-1f), cy(1f - o), cx(1f), cy(1f - o)), fb(quadUv, 0f, 1f, 1f, 1f, 0f, 0f, 1f, 0f))
     }
 
     private fun updateSubtitle(outUs: Long) {
@@ -567,10 +623,10 @@ class VideoExporter(
         val ox = (fitW - dw) * (if (fitCover) focusX else 0.5f); val oy = (fitH - dh) * (if (fitCover) focusY else 0.5f)
         val l = cx(ox / fitW * 2 - 1); val r = cx((ox + dw) / fitW * 2 - 1)
         val t = cy(1 - oy / fitH * 2); val b = cy(1 - (oy + dh) / fitH * 2)
-        val pos = fb(l, b, r, b, l, t, r, t)
+        val pos = fb(videoPos, l, b, r, b, l, t, r, t)
         val corners = arrayOf(floatArrayOf(0f, 0f), floatArrayOf(1f, 0f), floatArrayOf(0f, 1f), floatArrayOf(1f, 1f))
         val order = when (rotation) { 90 -> intArrayOf(1, 3, 0, 2); 180 -> intArrayOf(3, 2, 1, 0); 270 -> intArrayOf(2, 0, 3, 1); else -> intArrayOf(0, 1, 2, 3) }
-        val uv = fb(*IntArray(4) { userCorner(it) }.map { order[it] }.flatMap { corners[it].toList() }.toFloatArray())
+        val uv = fb(videoUv, *IntArray(4) { userCorner(it) }.map { order[it] }.flatMap { corners[it].toList() }.toFloatArray())
         GLES20.glUseProgram(program)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0); GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTex)
         GLES20.glUniform1i(GLES20.glGetUniformLocation(program, "uTex"), 0)
@@ -586,7 +642,7 @@ class VideoExporter(
             GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(blurProgram, "uSt"), 1, false, st, 0)
             val rad = (0.015f + 0.06f * blurRadius.toFloat().coerceIn(0f, 1f)) * min(w, h) / cs
             GLES20.glUniform2f(GLES20.glGetUniformLocation(blurProgram, "uR"), rad / srcW, rad / srcH)
-            drawQuad(blurProgram, fb(cl, cb, cr, cb, cl, ct, cr, ct), uv)
+            drawQuad(blurProgram, fb(quadPos, cl, cb, cr, cb, cl, ct, cr, ct), uv)
             GLES20.glUseProgram(program)
             GLES20.glUniform1i(GLES20.glGetUniformLocation(program, "uTex"), 0)
             GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(program, "uSt"), 1, false, st, 0)
@@ -641,17 +697,21 @@ class VideoExporter(
     private fun drawWaveform(outUs: Long) {
         val wp = waveform ?: return
         val sh = WaveformGraphics.stripH(wp, h)
-        val bmp = WaveformGraphics.render(wp, waveBars, AudioDsp.BARS, (outUs * AudioDsp.WAVE_FPS / 1_000_000).toInt(), w, sh, waveBmp)
-        waveBmp = bmp
-        if (waveTex == 0) waveTex = newTex2d() else GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, waveTex)
-        GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+        val frame = (outUs * AudioDsp.WAVE_FPS / 1_000_000).toInt()
+        if (frame != waveFrame || waveTex == 0) {
+            val bmp = WaveformGraphics.render(wp, waveBars, AudioDsp.BARS, frame, w, sh, waveBmp)
+            waveBmp = bmp
+            if (waveTex == 0) waveTex = newTex2d() else GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, waveTex)
+            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+            waveFrame = frame
+        }
         GLES20.glEnable(GLES20.GL_BLEND); GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
         GLES20.glUseProgram(overlayProgram)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0); GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, waveTex)
         GLES20.glUniform1i(GLES20.glGetUniformLocation(overlayProgram, "uTex"), 0)
         GLES20.glUniform1f(GLES20.glGetUniformLocation(overlayProgram, "uAlpha"), 1f)
         val top = 1f - WaveformGraphics.stripTop(wp, h) * 2f / h; val bot = top - sh * 2f / h
-        drawQuad(overlayProgram, fb(-1f, bot, 1f, bot, -1f, top, 1f, top), fb(0f, 1f, 1f, 1f, 0f, 0f, 1f, 0f))
+        drawQuad(overlayProgram, fb(quadPos, -1f, bot, 1f, bot, -1f, top, 1f, top), fb(quadUv, 0f, 1f, 1f, 1f, 0f, 0f, 1f, 0f))
     }
 
     private val tickerLoop: Double by lazy { ticker?.let { Wave2Graphics.loopPx(it, w, h) } ?: 0.0 }
@@ -660,17 +720,20 @@ class VideoExporter(
     private fun drawTicker(outUs: Long) {
         val t = ticker ?: return
         val off = Wave2Graphics.tickerOffset(outUs / 1e6, Wave2Graphics.tickerSpeedPx(t.speed, w), tickerLoop)
-        val bmp = Wave2Graphics.renderTicker(t, w, h, off, tickBmp)
-        tickBmp = bmp
-        if (tickTex == 0) tickTex = newTex2d() else GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tickTex)
-        GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+        if (tickTex == 0 || off != tickOff) {
+            val bmp = Wave2Graphics.renderTicker(t, w, h, off, tickBmp)
+            tickBmp = bmp
+            if (tickTex == 0) tickTex = newTex2d() else GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tickTex)
+            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+            tickOff = off
+        }
         GLES20.glEnable(GLES20.GL_BLEND); GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
         GLES20.glUseProgram(overlayProgram)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0); GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tickTex)
         GLES20.glUniform1i(GLES20.glGetUniformLocation(overlayProgram, "uTex"), 0)
         GLES20.glUniform1f(GLES20.glGetUniformLocation(overlayProgram, "uAlpha"), 1f)
         val top = -1f + bmp.height * 2f / h
-        drawQuad(overlayProgram, fb(-1f, -1f, 1f, -1f, -1f, top, 1f, top), fb(0f, 1f, 1f, 1f, 0f, 0f, 1f, 0f))
+        drawQuad(overlayProgram, fb(quadPos, -1f, -1f, 1f, -1f, -1f, top, 1f, top), fb(quadUv, 0f, 1f, 1f, 1f, 0f, 0f, 1f, 0f))
     }
 
     private fun drawLowerThirds(outUs: Long) {
@@ -693,6 +756,26 @@ class VideoExporter(
     companion object {
         const val ANIM_SECONDS = 0.65
         const val SLIDE_FRACTION = 0.06
+
+        fun configureFast(codec: MediaCodec, format: MediaFormat, surface: Surface?, flags: Int) {
+            if (android.os.Build.VERSION.SDK_INT >= 23) {
+                try {
+                    format.setInteger(MediaFormat.KEY_PRIORITY, 0)
+                    format.setInteger(MediaFormat.KEY_OPERATING_RATE, 240)
+                    codec.configure(format, surface, null, flags)
+                    return
+                } catch (_: Exception) {
+                    format.setInteger(MediaFormat.KEY_OPERATING_RATE, 120)
+                    try {
+                        codec.configure(format, surface, null, flags)
+                        return
+                    } catch (_: Exception) {
+                        // Device rejected realtime keys: configure with the original format values.
+                    }
+                }
+            }
+            codec.configure(format, surface, null, flags)
+        }
 
         /** (alpha, downward offset fraction) of the caption card; mirrors cardAnimAt in phase3.dart. */
         fun cardAnim(kind: String, seconds: Double): Pair<Double, Double> {
@@ -823,13 +906,8 @@ class AudioMixer(
                     val vg = play.p.volume.toFloat()
                     for (i in 0 until n * 2) voBuf[i] += tmp[i] * vg
                 }
-                for (f in 0 until n) {
-                    val g = clipVolume * segGain * (if (anyVo) origGain else 1.0)
-                    for (c in 0 until 2) {
-                        val cl = if (clipLive) clipBuf[f * 2 + c] * g else 0.0
-                        speech[f * 2 + c] = (cl + voBuf[f * 2 + c]).toFloat()
-                    }
-                }
+                val clipGain = (clipVolume * segGain * (if (anyVo) origGain else 1.0)).toFloat()
+                AudioDsp.nativeMixStereoF32(if (clipLive) clipBuf else null, voBuf, null, speech, n, clipGain, 1f, 0f)
                 if (cleaner != 0L) { AudioDsp.cleanerProcess(cleaner, speech, 2, n); AudioDsp.loudnessAdd(meter, speech, 2, n) }
                 bytes.clear(); bytes.asFloatBuffer().put(speech, 0, n * 2); bytes.limit(n * 8); bytes.position(0)
                 while (bytes.hasRemaining()) ch.write(bytes)
@@ -959,17 +1037,18 @@ class AudioMixer(
                 val bgot = bg?.read(bgBuf, n) ?: 0
                 for (i in bgot * 2 until n * 2) bgBuf[i] = 0f
                 for (f in 0 until n) {
-                    val t = (written + f).toDouble() / RATE
-                    val fade = fadeGain(t, totalSec, fadeIn, fadeOut)
-                    var mono = 0.0
-                    for (c in 0 until 2) {
-                        val v = softLimit((speech[f * 2 + c] + bgBuf[f * 2 + c] * bgVolume * gains[f]) * fade)
-                        mono += v * 0.5
-                        val s = (v * 32767).toInt().coerceIn(-32768, 32767)
-                        pcm[f * 4 + c * 2] = (s and 0xff).toByte(); pcm[f * 4 + c * 2 + 1] = (s shr 8 and 0xff).toByte()
-                    }
+                    val duck = gains[f] * bgVolume.toFloat()
+                    speech[f * 2] += bgBuf[f * 2] * duck
+                    speech[f * 2 + 1] += bgBuf[f * 2 + 1] * duck
+                }
+                val mixedShorts = ShortArray(n * 2)
+                AudioDsp.nativeProcessAudioBlock(speech, mixedShorts, n, 2, 1f, written.toDouble() / RATE, totalSec, fadeIn, fadeOut)
+                for (f in 0 until n) {
+                    val sl = mixedShorts[f * 2].toInt(); val sr = mixedShorts[f * 2 + 1].toInt()
+                    pcm[f * 4] = (sl and 0xff).toByte(); pcm[f * 4 + 1] = (sl shr 8 and 0xff).toByte()
+                    pcm[f * 4 + 2] = (sr and 0xff).toByte(); pcm[f * 4 + 3] = (sr shr 8 and 0xff).toByte()
                     if (bars != null) {
-                        ring[ringPos] = mono.toFloat(); ringPos = (ringPos + 1) % ring.size
+                        ring[ringPos] = ((sl + sr) / 2f) / 32767f; ringPos = (ringPos + 1) % ring.size
                         val pos = written + f
                         if (nextBarFrame < frameCount && pos >= nextBarFrame.toLong() * RATE / AudioDsp.WAVE_FPS) {
                             for (k in ring.indices) ordered[k] = ring[(ringPos + k) % ring.size]
@@ -1034,10 +1113,12 @@ class PcmStream(path: String, private val startUs: Long, private val endUs: Long
     private var inDone = false
     private var outDone = false
     // decoded source frames (stereo float) not yet consumed by the resampler
-    private var buf = FloatArray(1 shl 16)
+    private var buf = ShortArray(1 shl 16)
     private var bufFrames = 0
-    private var pos = 0.0  // fractional read position in source frames
+    private var resampler = 0L
     private val info = MediaCodec.BufferInfo()
+    private val nativeOut = FloatArray(4096 * 2)
+    private val pushChunk = ShortArray(4096 * 2)
 
     init {
         val t = (0 until ex.trackCount).firstOrNull { ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true }
@@ -1048,13 +1129,26 @@ class PcmStream(path: String, private val startUs: Long, private val endUs: Long
             srcRate = f.getInteger(MediaFormat.KEY_SAMPLE_RATE); srcCh = f.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
             dec = MediaCodec.createDecoderByType(f.getString(MediaFormat.KEY_MIME)!!)
             try { dec.configure(f, null, null, 0); dec.start() } catch (e: Exception) { dec.release(); throw e }
+            resampler = AudioDsp.resampleCreate(srcRate, 2, AudioMixer.RATE, 2, speed)
         } catch (e: Exception) { ex.release(); throw e }
         if (startUs > 0) ex.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
     }
 
-    private fun push(l: Float, r: Float) {
+    private fun push(l: Short, r: Short) {
         if ((bufFrames + 1) * 2 > buf.size) buf = buf.copyOf(buf.size * 2)
         buf[bufFrames * 2] = l; buf[bufFrames * 2 + 1] = r; bufFrames++
+    }
+
+    private fun flushPush() {
+        if (bufFrames <= 0 || resampler == 0L) return
+        var off = 0
+        while (off < bufFrames) {
+            val n = min(4096, bufFrames - off)
+            System.arraycopy(buf, off * 2, pushChunk, 0, n * 2)
+            AudioDsp.resamplePushI16(resampler, pushChunk, n, 2)
+            off += n
+        }
+        bufFrames = 0
     }
 
     private fun pump(): Boolean {
@@ -1076,6 +1170,8 @@ class PcmStream(path: String, private val startUs: Long, private val endUs: Long
             srcRate = f.getInteger(MediaFormat.KEY_SAMPLE_RATE); srcCh = f.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
             // v2.1.2: Codec2 decoders on Android 12+ may output float PCM; reading it as 16-bit gave loud noise
             pcmFloat = f.containsKey(MediaFormat.KEY_PCM_ENCODING) && f.getInteger(MediaFormat.KEY_PCM_ENCODING) == android.media.AudioFormat.ENCODING_PCM_FLOAT
+            if (resampler != 0L) AudioDsp.resampleFree(resampler)
+            resampler = AudioDsp.resampleCreate(srcRate, 2, AudioMixer.RATE, 2, speed)
         } else if (ox >= 0) {
             if (info.size > 0) {
                 val ob = dec.getOutputBuffer(ox)!!.order(ByteOrder.LITTLE_ENDIAN)
@@ -1087,8 +1183,8 @@ class PcmStream(path: String, private val startUs: Long, private val endUs: Long
                 for (i in 0 until frames) {
                     val tUs = info.presentationTimeUs + (i * frameUs).toLong()
                     if (!loop && (tUs < startUs || tUs > endUs)) continue
-                    val l = if (pcmFloat) fbuf.get(i * srcCh) else sb.get(i * srcCh) / 32768f
-                    val r = if (srcCh > 1) (if (pcmFloat) fbuf.get(i * srcCh + 1) else sb.get(i * srcCh + 1) / 32768f) else l
+                    val l = if (pcmFloat) (fbuf.get(i * srcCh) * 32767f).toInt().coerceIn(-32768, 32767).toShort() else sb.get(i * srcCh)
+                    val r = if (srcCh > 1) (if (pcmFloat) (fbuf.get(i * srcCh + 1) * 32767f).toInt().coerceIn(-32768, 32767).toShort() else sb.get(i * srcCh + 1)) else l
                     push(l, r)
                 }
             }
@@ -1100,28 +1196,33 @@ class PcmStream(path: String, private val startUs: Long, private val endUs: Long
 
     /** Fills [out] with up to [frames] stereo frames at 44.1 kHz; returns frames written (less at the end). */
     override fun read(out: FloatArray, frames: Int): Int {
-        val step = srcRate.toDouble() / AudioMixer.RATE * speed
         var n = 0
         var spins = 0
         while (n < frames) {
-            val i = pos.toInt()
-            if (i + 1 < bufFrames) {
-                val f = (pos - i).toFloat()
-                out[n * 2] = buf[i * 2] + (buf[i * 2 + 2] - buf[i * 2]) * f
-                out[n * 2 + 1] = buf[i * 2 + 1] + (buf[i * 2 + 3] - buf[i * 2 + 1]) * f
-                n++; pos += step
+            val want = min(frames - n, nativeOut.size / 2)
+            val got = if (resampler != 0L) AudioDsp.resamplePullF32(resampler, nativeOut, want) else 0
+            if (got > 0) {
+                System.arraycopy(nativeOut, 0, out, n * 2, got * 2)
+                n += got
                 continue
             }
-            // compact consumed frames, then decode more
-            val drop = min(i, bufFrames)
-            if (drop > 0) { System.arraycopy(buf, drop * 2, buf, 0, (bufFrames - drop) * 2); bufFrames -= drop; pos -= drop }
+            flushPush()
+            val pulled = if (resampler != 0L) AudioDsp.resamplePullF32(resampler, nativeOut, want) else 0
+            if (pulled > 0) {
+                System.arraycopy(nativeOut, 0, out, n * 2, pulled * 2)
+                n += pulled
+                continue
+            }
             if (!pump()) break
             if (++spins > 200000) break
         }
         return n
     }
 
-    override fun release() { runCatching { dec.stop() }; dec.release(); ex.release() }
+    override fun release() {
+        if (resampler != 0L) { AudioDsp.resampleFree(resampler); resampler = 0L }
+        runCatching { dec.stop() }; dec.release(); ex.release()
+    }
 }
 
 

@@ -160,6 +160,47 @@ TEST(AudioDsp, WaveformBarsNormalizedSilentVsLoud) {
   cc_audio_free(w);
 }
 
+TEST(AudioDsp, NativeResampleMixFadeLimiter) {
+  // 96 kHz stereo ramp resampled to 44.1 kHz stays continuous and shorter.
+  constexpr int srcRate = 96000, dstRate = 44100, srcFrames = 9600;
+  std::vector<int16_t> src(static_cast<size_t>(srcFrames) * 2);
+  for (int i = 0; i < srcFrames; ++i) {
+    src[static_cast<size_t>(i * 2)] = static_cast<int16_t>(i % 2000);
+    src[static_cast<size_t>(i * 2 + 1)] = static_cast<int16_t>(-(i % 2000));
+  }
+  LinearResampler rs;
+  rs.reset(srcRate, 2, dstRate, 2, 1.0);
+  rs.pushI16(src.data(), srcFrames, 2);
+  std::vector<float> out(8000 * 2);
+  const int got = rs.pullFloat(out.data(), 8000);
+  EXPECT_GT(got, 4000);
+  EXPECT_LT(got, 5000);
+  for (int i = 0; i < got * 2; ++i) ASSERT_TRUE(std::isfinite(out[static_cast<size_t>(i)]));
+
+  std::vector<float> clip(8, 0.25f), voice(8, 0.10f), music(8, 0.05f), mixed(8);
+  mixStereoF32(clip.data(), voice.data(), music.data(), mixed.data(), 4, 1.f, 0.5f, 2.f);
+  EXPECT_NEAR(mixed[0], 0.25f + 0.05f + 0.10f, 1e-6);
+
+  EXPECT_NEAR(fadeGainAt(0.0, 2.0, 0.5, 0.5), 0.0, 1e-12);
+  EXPECT_NEAR(fadeGainAt(0.25, 2.0, 0.5, 0.5), 0.5, 1e-12);
+  EXPECT_NEAR(fadeGainAt(1.0, 2.0, 0.5, 0.5), 1.0, 1e-12);
+  EXPECT_NEAR(fadeGainAt(1.75, 2.0, 0.5, 0.5), 0.5, 1e-12);
+  EXPECT_FLOAT_EQ(softLimitSample(0.5f), 0.5f);
+  EXPECT_LT(std::fabs(softLimitSample(1.4f)), 1.0f);
+  EXPECT_GT(std::fabs(softLimitSample(1.4f)), 0.8f);
+
+  std::vector<float> hot(8, 1.2f);
+  std::vector<int16_t> pcm(8);
+  processAudioBlockF32(hot.data(), pcm.data(), 4, 2, 1.f, 0.0, 1.0, 0.0, 0.0);
+  for (auto s : pcm) EXPECT_LE(std::abs(int(s)), 32767);
+
+  double pos = 0;
+  std::vector<int16_t> dst(2000 * 2);
+  const int n = resampleLinearI16(src.data(), srcFrames, 2, srcRate, dst.data(), 2000, 2, dstRate, 1.0, &pos);
+  EXPECT_GT(n, 0);
+  EXPECT_GT(pos, 0.0);
+}
+
 TEST(AudioDsp, CApiHandlesAreSafe) {
   cc_audio* c = cc_cleaner_create(2, kRate); cc_audio* l = cc_limiter_create(2, kRate, -1); cc_audio* m = cc_loudness_create(2, kRate);
   cc_audio* d = cc_ducker_create(kRate, -18);

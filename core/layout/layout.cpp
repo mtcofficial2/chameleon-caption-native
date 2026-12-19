@@ -1,7 +1,11 @@
 #include "layout/layout.hpp"
+#include "common/util.hpp"
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cmath>
+#include <mutex>
+#include <unordered_map>
 
 namespace cc {
 std::string stripHighlights(const std::string& text, std::vector<uint8_t>& flags) {
@@ -354,6 +358,45 @@ Layout computeLayout(const Json& doc, TextShaper& shaper) {
   for (auto& b : outside) { b.x = L.cardX; b.y = ty; ty += b.h; L.blocks.push_back(std::move(b)); }
   return L;
 }
+
+namespace {
+struct LayoutCacheKey {
+  uint64_t rev = 0;
+  int w = 0, h = 0;
+  bool operator==(const LayoutCacheKey& o) const { return rev == o.rev && w == o.w && h == o.h; }
+};
+struct LayoutCacheKeyHash {
+  size_t operator()(const LayoutCacheKey& k) const {
+    return static_cast<size_t>(k.rev * 1315423911ull + static_cast<uint64_t>(k.w) * 2654435761ull + static_cast<uint64_t>(k.h));
+  }
+};
+std::mutex gLayoutMu;
+std::unordered_map<LayoutCacheKey, Layout, LayoutCacheKeyHash> gLayoutCache;
+std::atomic<uint64_t> gLayoutHits{0}, gLayoutMisses{0};
+uint64_t layoutDocKey(const Json& doc, uint64_t docRevision) {
+  if (docRevision != 0) return docRevision;
+  Json k = doc;
+  k.erase("_animMs");
+  k.erase("updatedAt");
+  return fnv1a(k.dump());
+}
+}  // namespace
+
+Layout cachedLayout(const Json& doc, TextShaper& shaper, uint64_t docRevision, int reqW, int reqH) {
+  const LayoutCacheKey key{layoutDocKey(doc, docRevision), reqW, reqH};
+  std::lock_guard<std::mutex> l(gLayoutMu);
+  if (auto it = gLayoutCache.find(key); it != gLayoutCache.end()) {
+    ++gLayoutHits;
+    return it->second;
+  }
+  ++gLayoutMisses;
+  if (gLayoutCache.size() >= 32) gLayoutCache.clear();
+  auto [it, _] = gLayoutCache.emplace(key, computeLayout(doc, shaper));
+  return it->second;
+}
+uint64_t layoutCacheHits() { return gLayoutHits.load(); }
+uint64_t layoutCacheMisses() { return gLayoutMisses.load(); }
+void resetLayoutCacheStats() { gLayoutHits = 0; gLayoutMisses = 0; }
 
 Json retargetAspect(const Json& doc, const std::string& aspect, TextShaper& shaper) {
   if (!doc.contains("canvas") || doc["canvas"].value("mode", std::string()) != "fixed" || doc.value("kind", std::string()) == "caption-card") return doc;
