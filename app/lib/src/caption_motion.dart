@@ -1,27 +1,17 @@
 import 'dart:math' as math;
 
-/// v2.5.0 caption-card motion + publisher word highlight. Mirrors core/render/caption_motion.*.
+/// v2.5.1 caption-card motion: red Breaking News blink + publisher typing. Mirrors core/render/caption_motion.*.
 
 enum CardMotion {
-  none('none', 'None'),
-  breakingNews('breakingNews', 'Breaking News'),
-  livePulse('livePulse', 'Live Pulse'),
-  slideIn('slideIn', 'Slide In'),
-  cardShine('cardShine', 'Card Shine');
+  none('none', 'Off'),
+  breakingNews('breakingNews', 'Breaking News Blink');
 
   const CardMotion(this.id, this.label);
   final String id, label;
-  static CardMotion fromId(Object? id) => values.firstWhere((a) => a.id == id, orElse: () => none);
-}
-
-enum MotionSpeed {
-  slow('slow', 'Slow'),
-  normal('normal', 'Normal'),
-  fast('fast', 'Fast');
-
-  const MotionSpeed(this.id, this.label);
-  final String id, label;
-  static MotionSpeed fromId(Object? id) => values.firstWhere((a) => a.id == id, orElse: () => normal);
+  static CardMotion fromId(Object? id) {
+    if (id == 'breakingNews' || id == 'breakingNewsBlink') return breakingNews;
+    return none;
+  }
 }
 
 enum WordMotion {
@@ -43,6 +33,47 @@ const highlightSwatches = <(String, String)>[
   ('#FF9F0A', 'Vivid Orange'),
   ('#FFFFFF', 'Pure White'),
 ];
+
+const kMotionSpeedMin = 0.25;
+const kMotionSpeedMax = 3.0;
+const kBlinkPeriodMs = 640.0;
+const kTypingCps = 14.0;
+const kTypingHoldMs = 1200.0;
+const kTypingGapMs = 280.0;
+
+double clampMotionSpeed(num? v) {
+  final n = (v ?? 1).toDouble();
+  if (n.isNaN) return 1;
+  return n.clamp(kMotionSpeedMin, kMotionSpeedMax);
+}
+
+double blinkSpeedOf(Map<String, dynamic> doc) {
+  final o = doc['overlay'];
+  if (o is! Map) return 1;
+  if (o['blinkSpeed'] is num) return clampMotionSpeed(o['blinkSpeed'] as num);
+  return switch (o['cardMotionSpeed']) {
+    'slow' => 0.62,
+    'fast' => 1.55,
+    _ => 1.0,
+  };
+}
+
+bool publisherTypingOf(Map<String, dynamic> doc) {
+  final v = (doc['overlay'] as Map?)?['publisherTyping'];
+  return v == true || v == 'typing' || v == 'on';
+}
+
+double typingSpeedOf(Map<String, dynamic> doc) {
+  final o = doc['overlay'];
+  if (o is Map && o['typingSpeed'] is num) return clampMotionSpeed(o['typingSpeed'] as num);
+  return 1;
+}
+
+String formatSpeed(double s) {
+  final v = (clampMotionSpeed(s) * 100).round() / 100;
+  if (((v * 10).round() - v * 10).abs() < 0.001) return '${v.toStringAsFixed(1)}x';
+  return '${v.toStringAsFixed(2)}x';
+}
 
 List<String> publisherWords(String text) {
   return text.split(RegExp(r'\s+')).where((w) => w.isNotEmpty).toList();
@@ -95,18 +126,40 @@ class PublisherHighlight {
 }
 
 CardMotion cardMotionOf(Map<String, dynamic> doc) => CardMotion.fromId((doc['overlay'] as Map?)?['cardMotion']);
-MotionSpeed motionSpeedOf(Map<String, dynamic> doc) => MotionSpeed.fromId((doc['overlay'] as Map?)?['cardMotionSpeed']);
 PublisherHighlight highlightOf(Map<String, dynamic> doc) => PublisherHighlight.of((doc['overlay'] as Map?)?.cast<String, dynamic>());
 
-bool captionMotionActive(Map<String, dynamic> doc) => cardMotionOf(doc) != CardMotion.none || highlightOf(doc).active;
+bool captionMotionActive(Map<String, dynamic> doc) => cardMotionOf(doc) != CardMotion.none || publisherTypingOf(doc);
 
-/// Smooth 0..1 breath. Used by tests to prove the motion never hard-cuts on/off.
-double breath(double ms, double periodMs) {
-  if (periodMs <= 1) return 0.5;
-  return 0.5 + 0.5 * math.sin(2 * math.pi * ms / periodMs);
+double blinkPeriodMs(double blinkSpeed) => kBlinkPeriodMs / clampMotionSpeed(blinkSpeed);
+
+bool breakingBlinkOn(double ms, double blinkSpeed) {
+  final period = blinkPeriodMs(blinkSpeed);
+  return ms % period < period * 0.5;
 }
 
-double speedScale(MotionSpeed s) => s == MotionSpeed.slow ? 0.62 : s == MotionSpeed.fast ? 1.55 : 1.0;
+double typingCharsPerSec(double typingSpeed) => kTypingCps * clampMotionSpeed(typingSpeed);
+
+class TypingReveal {
+  const TypingReveal({required this.visible, required this.cursor, required this.complete});
+  final int visible;
+  final bool cursor;
+  final bool complete;
+}
+
+TypingReveal typingReveal(double ms, double typingSpeed, int totalChars) {
+  if (totalChars <= 0) return const TypingReveal(visible: 0, cursor: false, complete: true);
+  final cps = typingCharsPerSec(typingSpeed);
+  final typeMs = totalChars / cps * 1000.0;
+  final cycle = typeMs + kTypingHoldMs + kTypingGapMs;
+  final t = ms % math.max(1.0, cycle);
+  final caretOn = ms % 530.0 < 530.0 * 0.62;
+  if (t < typeMs) {
+    final vis = math.min(totalChars, (t / 1000.0 * cps).floor());
+    return TypingReveal(visible: vis, cursor: caretOn, complete: vis >= totalChars);
+  }
+  if (t < typeMs + kTypingHoldMs) return TypingReveal(visible: totalChars, cursor: caretOn, complete: true);
+  return TypingReveal(visible: 0, cursor: caretOn, complete: false);
+}
 
 /// Keep highlight indices aligned with the current publisher words after an edit.
 PublisherHighlight remapHighlight(PublisherHighlight h, String publisher) {

@@ -22,8 +22,12 @@ uint64_t overlayCacheKey(const Json& doc, const std::string& today, float scale)
   if (k.contains("video")) for (auto f : {"trimStart", "trimEnd", "sourceDuration", "cardAnimation", "playbackSpeed", "clipVolume", "audioFadeInSec", "audioFadeOutSec",
                                           "bgAudioPath", "bgAudioName", "bgAudioVolume", "segments", "subtitlesEnabled", "subtitles", "subtitleStyle", "subtitleSize", "subtitleY", "blurBg", "blurRadius", "transition", "transitionMs", "freezeFrames"}) k["video"].erase(f);
   if (k["canvas"]["background"]["type"] == "image") k["canvas"]["background"].erase("assetId");
+  const bool liveClock = k.contains("_animMs");
   k.erase("_animMs");
-  if (captionMotionActive(doc)) k["_animBucket"] = animBucket(animTimeMs(doc));  // ~30 fps while a card / word animation is live
+  if (captionMotionActive(doc)) {
+    k["_animBucket"] = animBucket(animTimeMs(doc));  // ~30 fps while blink / typing is live
+    k["_typingLive"] = liveClock;
+  }
   return fnv1a(k.dump() + "|" + std::to_string(registeredFontCount()) + "|" + resolvedDate(doc.value("video", Json()), today) + "|" + std::to_string(scale));
 }
 
@@ -457,6 +461,7 @@ struct DrawMotion {
   const CaptionMotion* motion = nullptr;
   double ms = 0;
   std::vector<std::string> words;
+  bool typingLive = false;  // false on stills: paint the full publisher line
 };
 
 static void drawText(Bitmap& b, TextShaper& sh, const BlockLayout& bl, float s, DrawMotion* dm = nullptr) {
@@ -468,16 +473,26 @@ static void drawText(Bitmap& b, TextShaper& sh, const BlockLayout& bl, float s, 
   float size = bl.fontSize * s;
   float baseline = (bl.y + bl.padTop) * s + sh.ascent(bl.family, bl.weight, size) * 0.92f;
   const bool pubHl = dm && dm->motion && dm->motion->highlight.active() && bl.role == "masthead";
+  const bool typing = dm && dm->motion && dm->motion->typing && dm->typingLive && bl.role == "masthead";
   int wordBase = -1;
-  float lineSpan = 0;
-  for (auto& ln : bl.lines) lineSpan += std::max(1.f, ln.width);
-  float lineAcc = 0;
+  int totalCp = 0;
+  if (typing) for (auto& ln : bl.lines) totalCp += static_cast<int>(decodeUtf8(ln.text).size());
+  const TypingSample ts = typing ? sampleTyping(*dm->motion, dm->ms, totalCp) : TypingSample{totalCp, false, true};
+  int seenCp = 0;
+  bool cursorDrawn = false;
+  auto drawCaret = [&](float cx, float baseY) {
+    if (!typing || !ts.cursor || cursorDrawn) return;
+    float cw = std::max(1.6f, size * 0.08f);
+    fillRect(b, cx, baseY - size * 0.82f, cw, size * 1.02f, ink.a > 0.2f ? ink : RGBA{1, 1, 1, 1});
+    cursorDrawn = true;
+  };
   for (auto& ln : bl.lines) {
     auto run = sh.shape(ln.text, bl.family, bl.weight, size, bl.tracking);
     float left = (bl.x + bl.padX) * s, avail = (bl.w - 2 * bl.padX) * s;
     float x = bl.align == "center" ? left + (avail - run.width) / 2 : bl.align == "right" ? left + avail - run.width : left;
     const bool marked = !ln.hl.empty() && ln.hl.size() == run.codepoints.size();
     auto wordIx = pubHl ? lineWordIndices(ln.text, wordBase) : std::vector<int>{};
+    if (typing && !cursorDrawn && seenCp == ts.visible) drawCaret(x, baseline);
     if (marked && marker) {  // rounded marker rectangles behind each highlighted span (spaces at the span edges trimmed)
       std::vector<float> xs(run.codepoints.size() + 1, x);
       for (size_t i = 0; i < run.codepoints.size(); ++i) xs[i + 1] = xs[i] + run.advances[i];
@@ -493,46 +508,25 @@ static void drawText(Bitmap& b, TextShaper& sh, const BlockLayout& bl, float s, 
         i = j;
       }
     }
-    float x0 = x;
     for (size_t i = 0; i < run.codepoints.size(); ++i) {
       RGBA c = marked && ln.hl[i] ? hlInk : ink;
-      float gSize = size, gx = x;
-      WordMotionSample ws;
-      bool hot = false;
       if (pubHl && i < wordIx.size() && wordIx[i] >= 0) {
         const int wi = wordIx[i];
         const std::string word = wi < static_cast<int>(dm->words.size()) ? dm->words[static_cast<size_t>(wi)] : std::string();
-        if (wordHighlighted(dm->motion->highlight, wi, word)) {
-          hot = true;
-          float u = run.width > 1 ? (x - x0 + run.advances[i] * 0.5f) / std::max(1.f, run.width) : 0.f;
-          u = std::clamp(lineAcc / std::max(1.f, lineSpan) + u * (ln.width / std::max(1.f, lineSpan)), 0.f, 1.f);
-          ws = sampleWordMotion(dm->motion->highlight, wi, dm->ms, dm->motion->speed, u);
-          c = ws.color;
-          gSize = size * ws.scale;
-        }
+        if (wordHighlighted(dm->motion->highlight, wi, word)) c = highlightInk(dm->motion->highlight);
       }
-      auto m = sh.rasterize(run.codepoints[i], bl.family, bl.weight, gSize);
-      int dx = static_cast<int>(std::lround(gx)) + m->left;
-      int dy = static_cast<int>(std::lround(baseline)) - m->top;
-      if (hot && ws.scale != 1.f) {  // pop around the glyph centre; advances stay on the original layout
-        dx -= static_cast<int>(std::lround((gSize - size) * 0.15f));
-        dy += static_cast<int>(std::lround((gSize - size) * 0.35f));
-      }
-      if (m->w > 0) {
-        if (hot && ws.glow > 0.05f) {
-          RGBA glow = c; glow.a = 0.18f + 0.28f * ws.glow;
-          const int rad = std::max(1, static_cast<int>(std::lround(size * 0.06f)));
-          for (int oy = -rad; oy <= rad; ++oy) for (int ox = -rad; ox <= rad; ++ox) {
-            if (ox == 0 && oy == 0) continue;
-            if (ox * ox + oy * oy > rad * rad + 1) continue;
-            blendMask(b, dx + ox, dy + oy, m->w, m->h, m->coverage.data(), glow);
-          }
-        }
-        blendMask(b, dx, dy, m->w, m->h, m->coverage.data(), c);
+      const bool show = !typing || seenCp < ts.visible;
+      if (typing && !cursorDrawn && seenCp == ts.visible) drawCaret(x, baseline);
+      if (show) {
+        auto m = sh.rasterize(run.codepoints[i], bl.family, bl.weight, size);
+        int dx = static_cast<int>(std::lround(x)) + m->left;
+        int dy = static_cast<int>(std::lround(baseline)) - m->top;
+        if (m->w > 0) blendMask(b, dx, dy, m->w, m->h, m->coverage.data(), c);
       }
       x += run.advances[i];
+      ++seenCp;
     }
-    lineAcc += std::max(1.f, ln.width);
+    if (typing && !cursorDrawn && seenCp == ts.visible) drawCaret(x, baseline);
     baseline += bl.lineHeight * s;
   }
 }
@@ -904,10 +898,9 @@ void Renderer::drawOverlay(Bitmap& out, const Json& doc, const std::string& toda
   Bitmap* bmp = &out;
   const CaptionMotion motion = captionMotionOf(doc);
   const double ms = animTimeMs(doc);
-  DrawMotion dm{&motion, ms, publisherWords(blockText(doc, "masthead"))};
-  const CardMotionSample cs = sampleCardMotion(motion, ms);
-  Bitmap slide;
-  const bool slideCard = motion.card == CardMotion::SlideIn && (layers & kLayerCard);
+  const bool typingLive = doc.contains("_animMs") && doc["_animMs"].is_number();
+  DrawMotion dm{&motion, ms, publisherWords(blockText(doc, "masthead")), typingLive};
+  const BlinkSample blink = sampleBreakingBlink(motion, ms);
   std::shared_ptr<const Image> logo;
   if (doc.contains("video") && (layers & (kLayerChromeUnder | kLayerChromeOver))) {
     const Json& lid = doc["video"].value("logoAssetId", Json());
@@ -917,7 +910,6 @@ void Renderer::drawOverlay(Bitmap& out, const Json& doc, const std::string& toda
   const bool styled = styledCard(style, doc.contains("video"));
   if (layers & kLayerChromeUnder) drawStyleUnder(*bmp, doc, style, today, sh, scale);
   if (doc.contains("video") && (layers & kLayerChromeUnder)) drawChrome(*bmp, doc, today, sh, logo.get(), 0);
-  if (slideCard) { slide.resize(out.w, out.h); bmp = &slide; }
   if (layers & kLayerCard) {  // everything that moves with the caption: shadow, card fills, quote, text
     const Json& sh_ = doc["overlay"]["shadow"];
     if (sh_.is_object() && (!styled || style == "pullQuote" || style == "minimal")) {
@@ -938,7 +930,9 @@ void Renderer::drawOverlay(Bitmap& out, const Json& doc, const std::string& toda
         const int y = static_cast<int>(std::lround(b.y * scale));
         const int w = std::max(1, static_cast<int>(std::lround(b.w * scale)));
         const int h = std::max(1, static_cast<int>(std::lround(b.h * scale))) + 1;
-        fillRectSolid(card, x, y, w, h, parseColor(b.fill));
+        RGBA fillC = parseColor(b.fill);
+        if (b.role == "masthead" && motion.card == CardMotion::BreakingNews) fillC = blink.bar;
+        fillRectSolid(card, x, y, w, h, fillC);
       }
     }
     else if (style == "pullQuote" || style == "minimal") fillRect(card, L.cardX * scale, L.cardY * scale, L.cardW * scale, L.cardH * scale + 1, parseColor(headFill));
@@ -946,6 +940,10 @@ void Renderer::drawOverlay(Bitmap& out, const Json& doc, const std::string& toda
     fillRoundRect(mask, L.cardX * scale, L.cardY * scale, L.cardW * scale, L.cardH * scale, L.radius * scale, {1, 1, 1, 1});
     for (size_t i = 0; i < card.px.size(); i += 4) { unsigned m = mask.px[i + 3]; for (int k = 0; k < 4; ++k) card.px[i + k] = static_cast<uint8_t>(card.px[i + k] * m / 255); }
     composite(*bmp, card);
+    if (styled && motion.card == CardMotion::BreakingNews) {
+      for (auto& b : L.blocks) if (b.role == "masthead")
+        fillRect(*bmp, b.x * scale, b.y * scale, b.w * scale, b.h * scale, blink.bar);
+    }
     if (L.quote) {  // quote screenshot inside the headline card (preview, PNG and MP4 overlay alike; video or photo posts)
       const Json& qid = quoteSettings(doc).value("quoteAssetId", Json());
       for (auto& b : L.blocks) {
@@ -973,7 +971,9 @@ void Renderer::drawOverlay(Bitmap& out, const Json& doc, const std::string& toda
       if (!styled) {
         if (b0.role == "credit") continue;  // v2.2.5: source/credit row is not painted
         if (!b0.insideCard && b0.fill != "transparent") fillRect(*bmp, b0.x * scale, b0.y * scale, b0.w * scale, b0.h * scale, parseColor(b0.fill));
-        drawText(*bmp, sh, b0, scale, &dm);
+        BlockLayout mast = b0;
+        if (motion.card == CardMotion::BreakingNews && mast.role == "masthead") mast.color = "#ffffff";
+        drawText(*bmp, sh, mast, scale, &dm);
         continue;
       }
       BlockLayout b = b0;
@@ -981,7 +981,7 @@ void Renderer::drawOverlay(Bitmap& out, const Json& doc, const std::string& toda
       if (!b.insideCard) { if (b.fill != "transparent") fillRect(*bmp, b.x * scale, b.y * scale, b.w * scale, b.h * scale, parseColor(b.fill)); drawText(*bmp, sh, b, scale, &dm); continue; }
       float maxW = 0; for (auto& ln : b.lines) maxW = std::max(maxW, ln.width);
       if (style == "pullQuote" || style == "minimal") {
-        if (b.role == "masthead") b.color = accentOf(doc);
+        if (b.role == "masthead") b.color = motion.card == CardMotion::BreakingNews ? "#ffffff" : accentOf(doc);
         else if (b.role == "footer") { b.color = "#6b7280"; if (style == "pullQuote" && !b.lines.empty()) b.lines[0].text = "\xE2\x80\x94 " + b.lines[0].text; }
       } else {
         b.color = b.role == "headline" ? "#ffffff" : b.role == "masthead" ? "#ffffff" : "rgba(255,255,255,0.85)";
@@ -1011,58 +1011,41 @@ void Renderer::drawOverlay(Bitmap& out, const Json& doc, const std::string& toda
       b.hasPill = b0.hasPill;
       drawText(*bmp, sh, b, scale, &dm);
     }
-    if (motion.active()) {
+    if (motion.card == CardMotion::BreakingNews) {
       const BlockLayout* mast = nullptr;
       for (auto& b : L.blocks) if (b.role == "masthead") mast = &b;
-      if (mast && (motion.card == CardMotion::BreakingNews || motion.card == CardMotion::LivePulse || motion.card == CardMotion::SlideIn)) {
-        RGBA glow = motion.card == CardMotion::BreakingNews ? RGBA{1.f, 0.28f, 0.22f, 1} : parseColor(accentOf(doc));
-        float str = motion.card == CardMotion::LivePulse ? 0.18f + 0.42f * cs.pulse
-                  : motion.card == CardMotion::BreakingNews ? 0.16f + 0.34f * cs.pulse
-                  : 0.10f + 0.18f * cs.pulse;
-        applyGlowRect(*bmp, (mast->x - 4) * scale, (mast->y - 3) * scale, (mast->w + 8) * scale, (mast->h + 6) * scale, std::max(4.f, L.radius * scale), glow, str);
+      const float barH = std::max(22.f, (mast ? mast->h * 0.42f : 28.f)) * scale;
+      const bool roomAbove = L.cardY * scale >= barH + 1.f;
+      const float barY = roomAbove ? L.cardY * scale - barH : L.cardY * scale;
+      // Keep publisher text fully visible: a covering bar is only drawn when the card has room above it.
+      if (roomAbove) {
+        fillRect(*bmp, L.cardX * scale, barY, L.cardW * scale, barH, blink.bar);
+        const float label = std::max(11.f, barH * 0.42f);
+        drawRun(*bmp, sh, "BREAKING NEWS", "figtree", 800, label, 0.08f, (L.cardX + 10.f) * scale, barY + barH * 0.68f, {1, 1, 1, 1});
+        const float liveW = std::max(36.f, barH * 1.55f), liveH = barH * 0.62f;
+        const float liveX = (L.cardX + L.cardW) * scale - liveW - 8.f * scale;
+        const float liveY = barY + (barH - liveH) * 0.5f;
+        fillRoundRect(*bmp, liveX, liveY, liveW, liveH, liveH * 0.28f, blink.on ? parseColor("#FF1E1E") : parseColor("#3A0505"), 0.8f);
+        drawRun(*bmp, sh, "LIVE", "figtree", 800, liveH * 0.52f, 0.1f, liveX + liveW * 0.22f, liveY + liveH * 0.72f, blink.on ? RGBA{1, 1, 1, 1} : RGBA{1, 1, 1, 0.55f});
+      } else if (mast) {
+        const float liveH = std::max(14.f, mast->h * 0.34f) * scale;
+        const float liveW = liveH * 2.15f;
+        const float liveX = (mast->x + std::max(6.f, mast->padX * 0.28f)) * scale;
+        const float liveY = (mast->y + mast->h * 0.5f) * scale - liveH * 0.5f;
+        fillRoundRect(*bmp, liveX, liveY, liveW, liveH, liveH * 0.28f, blink.on ? parseColor("#FF1E1E") : parseColor("#3A0505"), 0.8f);
+        drawRun(*bmp, sh, "LIVE", "figtree", 800, liveH * 0.52f, 0.1f, liveX + liveW * 0.22f, liveY + liveH * 0.72f, blink.on ? RGBA{1, 1, 1, 1} : RGBA{1, 1, 1, 0.55f});
       }
-      if (mast && motion.card == CardMotion::BreakingNews) {
-        applySweep(*bmp, mast->x * scale, mast->y * scale, mast->w * scale, mast->h * scale, cs.sweep, {1.f, 0.92f, 0.55f, 1}, 0.38f + 0.18f * cs.pulse);
-        float r = std::max(4.f, mast->h * 0.16f) * scale;
-        float cx = (mast->x + mast->padX * 0.55f) * scale, cy = (mast->y + mast->h * 0.5f) * scale;
-        fillRoundRect(*bmp, cx - r, cy - r, 2 * r, 2 * r, r, {0.92f, 0.12f, 0.16f, 0.35f + 0.55f * cs.live}, 1.2f);
-      }
-      if (motion.card == CardMotion::CardShine) {
-        applySweep(*bmp, L.cardX * scale, L.cardY * scale, L.cardW * scale, L.cardH * scale, cs.shine, {1, 1, 1, 1}, 0.42f);
-      }
+      fillRect(*bmp, L.cardX * scale, L.cardY * scale, L.cardW * scale, std::max(3.f, 5.f * scale), blink.on ? parseColor("#E51919") : parseColor("#6E0A0A"));
     }
-  }
-  if (slideCard) {
-    const int dx = static_cast<int>(std::lround(cs.dx * L.cardW * scale));
-    const int dy = static_cast<int>(std::lround(cs.dy * L.cardH * scale));
-    if (cs.alpha < 0.999f) {
-      for (size_t i = 0; i < slide.px.size(); i += 4) {
-        slide.px[i] = static_cast<uint8_t>(slide.px[i] * cs.alpha);
-        slide.px[i + 1] = static_cast<uint8_t>(slide.px[i + 1] * cs.alpha);
-        slide.px[i + 2] = static_cast<uint8_t>(slide.px[i + 2] * cs.alpha);
-        slide.px[i + 3] = static_cast<uint8_t>(slide.px[i + 3] * cs.alpha);
-      }
-    }
-    composite(out, slide, dx, dy);
-    bmp = &out;
   }
   // chrome.ts paints the frame, brand and date over the caption
   if (doc.contains("video") && (layers & kLayerChromeOver)) drawChrome(*bmp, doc, today, sh, logo.get(), 1);
-  if (doc.contains("video") && (layers & kLayerChromeOver) && (motion.card == CardMotion::LivePulse || motion.card == CardMotion::BreakingNews) && doc["video"].value("showDate", false)) {
-    const float W = static_cast<float>(bmp->w);
-    const bool minimal = doc["video"].value("frame", std::string("newsroom")) != "newsroom";
-    const float margin = std::round(W * (minimal ? 0.046f : 0.04f));
-    float dateW = std::round(W * (minimal ? 0.3f : 0.155f));
-    float dx0 = W - margin - dateW, dy0 = minimal ? margin : margin + std::round(W * 0.02f);
-    float dh = minimal ? std::round(W * 0.042f) : std::round(W * 0.2f);
-    applyGlowRect(*bmp, dx0 - 4, dy0 - 4, dateW + 8, dh + 8, 10, parseColor(accentOf(doc)), 0.16f + 0.4f * cs.pulse);
-  }
   if (layers & kLayerChromeOver) drawWatermark(*bmp, doc, sh, scale);  // stationary: never moves with the dragged card
 }
 
 std::shared_ptr<const Bitmap> Renderer::overlay(const Json& doc0, const std::string& today, float scale) {
   Json doc = doc0;
-  if (captionMotionActive(doc)) doc["_animMs"] = animBucket(animTimeMs(doc)) * 33.0;
+  if (captionMotionActive(doc) && doc.contains("_animMs")) doc["_animMs"] = animBucket(animTimeMs(doc)) * 33.0;
   uint64_t key = overlayCacheKey(doc, today, scale);
   if (overlay_ && key == overlayKey_) return overlay_;
   Layout L = computeLayout(doc, defaultShaper());

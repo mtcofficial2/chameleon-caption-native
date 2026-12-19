@@ -2,7 +2,7 @@ package com.chameleon.chameleon_studio
 
 import android.graphics.Bitmap
 
-/** v2.5.0: frame-accurate C++ caption overlay for MP4 export while card / word animation is active. */
+/** v2.5.1: frame-accurate C++ caption overlay for MP4 export while Breaking News blink or publisher typing is active. */
 class OverlayRaster(json: String, assets: Map<*, *>?) : AutoCloseable {
     private var doc: Long = 0
     private var renderer: Long = 0
