@@ -440,12 +440,14 @@ void Renderer::drawMedia(const Json& doc, Bitmap& out) {
 static float luma(RGBA c) { return 0.2126f * c.r + 0.7152f * c.g + 0.0722f * c.b; }
 
 // Editorial tag pill: solid rounded pill, uppercase tracked Figtree 800, ink picked for contrast.
-static void drawPill(Bitmap& b, TextShaper& sh, const BlockLayout& bl, float s) {
-  if (!bl.hasPill) return;
+static void drawPill(Bitmap& b, TextShaper& sh, const BlockLayout& bl, float s, float opacity = 1.f) {
+  if (!bl.hasPill || opacity <= 0.f) return;
   RGBA fill = parseColor(bl.pillColor);
+  fill.a *= opacity;
   float x = (bl.x + bl.pillX) * s, y = (bl.y + bl.pillY) * s, w = bl.pillW * s, h = bl.pillH * s;
   fillRoundRect(b, x, y, w, h, h / 2, fill);
-  RGBA ink = luma(fill) > 0.6f ? RGBA{0.07f, 0.07f, 0.08f, 1} : RGBA{1, 1, 1, 1};
+  RGBA ink = luma(parseColor(bl.pillColor)) > 0.6f ? RGBA{0.07f, 0.07f, 0.08f, 1} : RGBA{1, 1, 1, 1};
+  ink.a *= opacity;
   float size = bl.pillFont * s;
   auto run = sh.shape(bl.pillText, "figtree", 800, size, bl.pillTracking);
   float tw = run.width - bl.pillTracking * size;
@@ -466,7 +468,9 @@ struct DrawMotion {
 
 static void drawText(Bitmap& b, TextShaper& sh, const BlockLayout& bl, float s, DrawMotion* dm = nullptr) {
   RGBA ink = parseColor(bl.color);
-  drawPill(b, sh, bl, s);
+  float pillOpacity = 1.f;
+  if (dm && dm->motion && dm->motion->card == CardMotion::BreakingNews) pillOpacity = sampleBreakingBlink(*dm->motion, dm->ms).opacity;
+  drawPill(b, sh, bl, s, pillOpacity);
   const RGBA hl = parseColor(bl.hlColor);
   const bool marker = bl.hlStyle != "text";
   const RGBA hlInk = marker ? (luma(hl) > 0.55f ? RGBA{0.07f, 0.07f, 0.07f, 1} : RGBA{1, 1, 1, 1}) : hl;
@@ -900,7 +904,6 @@ void Renderer::drawOverlay(Bitmap& out, const Json& doc, const std::string& toda
   const double ms = animTimeMs(doc);
   const bool typingLive = doc.contains("_animMs") && doc["_animMs"].is_number();
   DrawMotion dm{&motion, ms, publisherWords(blockText(doc, "masthead")), typingLive};
-  const BlinkSample blink = sampleBreakingBlink(motion, ms);
   std::shared_ptr<const Image> logo;
   if (doc.contains("video") && (layers & (kLayerChromeUnder | kLayerChromeOver))) {
     const Json& lid = doc["video"].value("logoAssetId", Json());
@@ -931,7 +934,6 @@ void Renderer::drawOverlay(Bitmap& out, const Json& doc, const std::string& toda
         const int w = std::max(1, static_cast<int>(std::lround(b.w * scale)));
         const int h = std::max(1, static_cast<int>(std::lround(b.h * scale))) + 1;
         RGBA fillC = parseColor(b.fill);
-        if (b.role == "masthead" && motion.card == CardMotion::BreakingNews) fillC = blink.bar;
         fillRectSolid(card, x, y, w, h, fillC);
       }
     }
@@ -940,10 +942,6 @@ void Renderer::drawOverlay(Bitmap& out, const Json& doc, const std::string& toda
     fillRoundRect(mask, L.cardX * scale, L.cardY * scale, L.cardW * scale, L.cardH * scale, L.radius * scale, {1, 1, 1, 1});
     for (size_t i = 0; i < card.px.size(); i += 4) { unsigned m = mask.px[i + 3]; for (int k = 0; k < 4; ++k) card.px[i + k] = static_cast<uint8_t>(card.px[i + k] * m / 255); }
     composite(*bmp, card);
-    if (styled && motion.card == CardMotion::BreakingNews) {
-      for (auto& b : L.blocks) if (b.role == "masthead")
-        fillRect(*bmp, b.x * scale, b.y * scale, b.w * scale, b.h * scale, blink.bar);
-    }
     if (L.quote) {  // quote screenshot inside the headline card (preview, PNG and MP4 overlay alike; video or photo posts)
       const Json& qid = quoteSettings(doc).value("quoteAssetId", Json());
       for (auto& b : L.blocks) {
@@ -971,9 +969,7 @@ void Renderer::drawOverlay(Bitmap& out, const Json& doc, const std::string& toda
       if (!styled) {
         if (b0.role == "credit") continue;  // v2.2.5: source/credit row is not painted
         if (!b0.insideCard && b0.fill != "transparent") fillRect(*bmp, b0.x * scale, b0.y * scale, b0.w * scale, b0.h * scale, parseColor(b0.fill));
-        BlockLayout mast = b0;
-        if (motion.card == CardMotion::BreakingNews && mast.role == "masthead") mast.color = "#ffffff";
-        drawText(*bmp, sh, mast, scale, &dm);
+        drawText(*bmp, sh, b0, scale, &dm);
         continue;
       }
       BlockLayout b = b0;
@@ -981,7 +977,7 @@ void Renderer::drawOverlay(Bitmap& out, const Json& doc, const std::string& toda
       if (!b.insideCard) { if (b.fill != "transparent") fillRect(*bmp, b.x * scale, b.y * scale, b.w * scale, b.h * scale, parseColor(b.fill)); drawText(*bmp, sh, b, scale, &dm); continue; }
       float maxW = 0; for (auto& ln : b.lines) maxW = std::max(maxW, ln.width);
       if (style == "pullQuote" || style == "minimal") {
-        if (b.role == "masthead") b.color = motion.card == CardMotion::BreakingNews ? "#ffffff" : accentOf(doc);
+        if (b.role == "masthead") b.color = accentOf(doc);
         else if (b.role == "footer") { b.color = "#6b7280"; if (style == "pullQuote" && !b.lines.empty()) b.lines[0].text = "\xE2\x80\x94 " + b.lines[0].text; }
       } else {
         b.color = b.role == "headline" ? "#ffffff" : b.role == "masthead" ? "#ffffff" : "rgba(255,255,255,0.85)";
@@ -1010,32 +1006,6 @@ void Renderer::drawOverlay(Bitmap& out, const Json& doc, const std::string& toda
       }
       b.hasPill = b0.hasPill;
       drawText(*bmp, sh, b, scale, &dm);
-    }
-    if (motion.card == CardMotion::BreakingNews) {
-      const BlockLayout* mast = nullptr;
-      for (auto& b : L.blocks) if (b.role == "masthead") mast = &b;
-      const float barH = std::max(22.f, (mast ? mast->h * 0.42f : 28.f)) * scale;
-      const bool roomAbove = L.cardY * scale >= barH + 1.f;
-      const float barY = roomAbove ? L.cardY * scale - barH : L.cardY * scale;
-      // Keep publisher text fully visible: a covering bar is only drawn when the card has room above it.
-      if (roomAbove) {
-        fillRect(*bmp, L.cardX * scale, barY, L.cardW * scale, barH, blink.bar);
-        const float label = std::max(11.f, barH * 0.42f);
-        drawRun(*bmp, sh, "BREAKING NEWS", "figtree", 800, label, 0.08f, (L.cardX + 10.f) * scale, barY + barH * 0.68f, {1, 1, 1, 1});
-        const float liveW = std::max(36.f, barH * 1.55f), liveH = barH * 0.62f;
-        const float liveX = (L.cardX + L.cardW) * scale - liveW - 8.f * scale;
-        const float liveY = barY + (barH - liveH) * 0.5f;
-        fillRoundRect(*bmp, liveX, liveY, liveW, liveH, liveH * 0.28f, blink.on ? parseColor("#FF1E1E") : parseColor("#3A0505"), 0.8f);
-        drawRun(*bmp, sh, "LIVE", "figtree", 800, liveH * 0.52f, 0.1f, liveX + liveW * 0.22f, liveY + liveH * 0.72f, blink.on ? RGBA{1, 1, 1, 1} : RGBA{1, 1, 1, 0.55f});
-      } else if (mast) {
-        const float liveH = std::max(14.f, mast->h * 0.34f) * scale;
-        const float liveW = liveH * 2.15f;
-        const float liveX = (mast->x + std::max(6.f, mast->padX * 0.28f)) * scale;
-        const float liveY = (mast->y + mast->h * 0.5f) * scale - liveH * 0.5f;
-        fillRoundRect(*bmp, liveX, liveY, liveW, liveH, liveH * 0.28f, blink.on ? parseColor("#FF1E1E") : parseColor("#3A0505"), 0.8f);
-        drawRun(*bmp, sh, "LIVE", "figtree", 800, liveH * 0.52f, 0.1f, liveX + liveW * 0.22f, liveY + liveH * 0.72f, blink.on ? RGBA{1, 1, 1, 1} : RGBA{1, 1, 1, 0.55f});
-      }
-      fillRect(*bmp, L.cardX * scale, L.cardY * scale, L.cardW * scale, std::max(3.f, 5.f * scale), blink.on ? parseColor("#E51919") : parseColor("#6E0A0A"));
     }
   }
   // chrome.ts paints the frame, brand and date over the caption
@@ -1073,6 +1043,19 @@ void Renderer::renderFull(const Json& doc, const std::string& today, float scale
   drawStickers(out, doc, scale);
 }
 
+void Renderer::renderExact(const Json& doc, const std::string& today, int reqW, int reqH, Bitmap& out) {
+  reqW = std::max(1, reqW); reqH = std::max(1, reqH);
+  Layout L = computeLayout(doc, defaultShaper());
+  float scale = static_cast<float>(reqW) / std::max(1.f, L.frameW);
+  Bitmap tmp;
+  renderFull(doc, today, scale, tmp);
+  out.resize(reqW, reqH);
+  if (tmp.w == reqW && tmp.h == reqH) { out.px = tmp.px; return; }
+  std::fill(out.px.begin(), out.px.end(), 0);
+  Image img; img.w = tmp.w; img.h = tmp.h; img.px = tmp.px;
+  blitResampled(out, img, 0.f, 0.f, static_cast<float>(reqW) / std::max(1, tmp.w), static_cast<float>(reqH) / std::max(1, tmp.h));
+}
+
 // Still PNG scale for a fixed-size canvas. Videos (and designs without a photo) export at the canvas pixel size. A photo post
 // renders at up to 2x so a high-resolution source keeps its native sharpness instead of being area-averaged down to 1080 px.
 float Renderer::losslessStillScale(const Json& doc) {
@@ -1094,6 +1077,15 @@ bool Renderer::renderPng(const Json& doc, const std::string& today, const std::s
   Layout L = computeLayout(doc, defaultShaper());
   auto lease = pool_.acquire(std::max(1, static_cast<int>(std::lround(L.frameW * scale))), std::max(1, static_cast<int>(std::lround(L.frameH * scale))));
   renderFull(doc, today, scale, *lease);
+  return writePng(*lease, path);
+}
+
+bool Renderer::renderBackgroundPng(const Json& doc, const std::string& today, const std::string& path) {
+  float scale = doc["export"]["pixelRatio"].get<float>();
+  if (doc["canvas"]["mode"] == "fixed") scale = losslessStillScale(doc);
+  Layout L = computeLayout(doc, defaultShaper());
+  auto lease = pool_.acquire(std::max(1, static_cast<int>(std::lround(L.frameW * scale))), std::max(1, static_cast<int>(std::lround(L.frameH * scale))));
+  renderLayer(doc, today, scale, kLayerBackground, *lease);
   return writePng(*lease, path);
 }
 

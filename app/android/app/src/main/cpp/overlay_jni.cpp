@@ -1,5 +1,5 @@
 // JNI: re-raster the C++ caption overlay at a timeline time so MP4 export stays frame-accurate
-// when Breaking News blink or publisher typing is active.
+// when the BREAKING pill blink or publisher typing is active.
 #include <jni.h>
 #include <string>
 #include <vector>
@@ -37,16 +37,18 @@ Java_com_chameleon_chameleon_1studio_OverlayRaster_nativeAsset(JNIEnv* env, jcla
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_com_chameleon_chameleon_1studio_OverlayRaster_nativeRender(JNIEnv* env, jclass, jlong renderer, jlong doc, jint w, jint h, jdouble timeMs) {
   if (!renderer || !doc || w <= 0 || h <= 0) return nullptr;
+  // Caption motion uses the animation clock only. set_time_ms would filter stickers / privacy boxes
+  // and double-draw or hide them during export.
   cc_document_set_anim_ms(reinterpret_cast<cc_document*>(doc), timeMs);
-  cc_document_set_time_ms(reinterpret_cast<cc_document*>(doc), timeMs);
-  std::vector<uint8_t> buf(static_cast<size_t>(w) * h * 4);
+  std::vector<uint8_t> buf(static_cast<size_t>(w) * static_cast<size_t>(h) * 4);
   uint32_t ow = 0, oh = 0;
-  cc_status rc = cc_render_preview_rgba(reinterpret_cast<cc_renderer*>(renderer), reinterpret_cast<cc_document*>(doc),
-                                        static_cast<uint32_t>(w), static_cast<uint32_t>(h), buf.data(), static_cast<uint32_t>(w) * 4, &ow, &oh);
+  cc_status rc = cc_render_exact_rgba(reinterpret_cast<cc_renderer*>(renderer), reinterpret_cast<cc_document*>(doc),
+                                      static_cast<uint32_t>(w), static_cast<uint32_t>(h), buf.data(), static_cast<uint32_t>(w) * 4, &ow, &oh);
   if (rc != CC_OK || ow == 0 || oh == 0) return nullptr;
-  jbyteArray out = env->NewByteArray(static_cast<jsize>(ow * oh * 4));
+  const jsize nbytes = static_cast<jsize>(ow * oh * 4);
+  jbyteArray out = env->NewByteArray(nbytes);
   if (!out) return nullptr;
-  env->SetByteArrayRegion(out, 0, static_cast<jsize>(ow * oh * 4), reinterpret_cast<jbyte*>(buf.data()));
+  env->SetByteArrayRegion(out, 0, nbytes, reinterpret_cast<jbyte*>(buf.data()));
   return out;
 }
 

@@ -251,6 +251,9 @@ void main() {
       expect(slideAt(8.9, 3, s).next, isNull); // the last slide never transitions
       expect(const SlideshowSettings(transition: SlideshowTransition.cut).transitionMs, 0);
       expect(slideshowArgs(slides: ['a'], settings: s, width: 2, height: 2, bitrate: 1, name: 'n').containsKey('bgAudio'), isFalse);
+      final motion = slideshowArgs(slides: ['a'], settings: s, width: 1080, height: 1920, bitrate: 1, name: 'n', motion: {'captionMotion': true, 'overlayJsons': ['{}']});
+      expect(motion['captionMotion'], isTrue);
+      expect(motion['overlayJsons'], ['{}']);
     });
   });
 

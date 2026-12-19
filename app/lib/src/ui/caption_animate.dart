@@ -6,7 +6,7 @@ import '../engine/engine.dart';
 import 'pro_widgets.dart';
 import 'theme.dart';
 
-/// Caption hub → Animate: red Breaking News blink, publisher typing, word highlights.
+/// Caption hub → Animate: blink the small red BREAKING pill, publisher typing, word highlights.
 class CaptionAnimatePanel extends StatelessWidget {
   const CaptionAnimatePanel({super.key, required this.session, required this.onChanged});
   final EditorSession session;

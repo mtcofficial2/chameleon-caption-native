@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include <cstring>
+#include <string>
 #include <vector>
 #include "chameleon_core.h"
 #include "test_util.hpp"
@@ -37,6 +38,42 @@ TEST(CApi, PreviewIntoCallerBufferAndTemplates) {
   std::string fonts = take(cc_fonts_catalog_json());
   EXPECT_NE(fonts.find("\"Figtree\""), std::string::npos);
   cc_document_free(v); cc_renderer_free(r); cc_document_free(d);
+}
+TEST(CApi, ExactOverlaySizeAcrossAspectsAndCrops) {
+  const char* aspects[] = {"9/16", "4/5", "3/4", "1/1", "16/9"};
+  const int shorts[] = {1080, 720};
+  cc_renderer* r = cc_renderer_new(2);
+  for (const char* aspect : aspects) {
+    for (int shortEdge : shorts) {
+      cc_document* d = cc_document_new(CC_KIND_VIDEO);
+      ASSERT_EQ(cc_document_set(d, "/canvas/aspectRatio", (std::string("\"") + aspect + "\"").c_str()), CC_OK);
+      int w = shortEdge, h = shortEdge;
+      if (std::string(aspect) == "9/16") { w = shortEdge; h = shortEdge * 16 / 9; }
+      else if (std::string(aspect) == "4/5") { w = shortEdge; h = shortEdge * 5 / 4; }
+      else if (std::string(aspect) == "3/4") { w = shortEdge; h = shortEdge * 4 / 3; }
+      else if (std::string(aspect) == "1/1") { w = shortEdge; h = shortEdge; }
+      else { w = shortEdge * 16 / 9; h = shortEdge; }
+      w -= w % 2; h -= h % 2;
+      std::vector<uint8_t> buf(static_cast<size_t>(w) * h * 4);
+      uint32_t ow = 0, oh = 0;
+      ASSERT_EQ(cc_render_exact_rgba(r, d, static_cast<uint32_t>(w), static_cast<uint32_t>(h), buf.data(), static_cast<uint32_t>(w) * 4, &ow, &oh), CC_OK) << aspect << " " << shortEdge;
+      EXPECT_EQ(ow, static_cast<uint32_t>(w));
+      EXPECT_EQ(oh, static_cast<uint32_t>(h));
+      cc_document_free(d);
+    }
+  }
+  // Odd freeform crop sizes, including the 16:9 720p 1278x720 case that preview-fit truncated.
+  const int crops[][2] = {{1278, 720}, {1079, 1351}, {999, 777}, {641, 641}, {1280, 719}};
+  cc_document* cropDoc = cc_document_new(CC_KIND_VIDEO);
+  for (auto& c : crops) {
+    std::vector<uint8_t> buf(static_cast<size_t>(c[0]) * c[1] * 4);
+    uint32_t ow = 0, oh = 0;
+    ASSERT_EQ(cc_render_exact_rgba(r, cropDoc, static_cast<uint32_t>(c[0]), static_cast<uint32_t>(c[1]), buf.data(), static_cast<uint32_t>(c[0]) * 4, &ow, &oh), CC_OK);
+    EXPECT_EQ(ow, static_cast<uint32_t>(c[0]));
+    EXPECT_EQ(oh, static_cast<uint32_t>(c[1]));
+  }
+  cc_document_free(cropDoc);
+  cc_renderer_free(r);
 }
 TEST(CApi, StoreRoundTrip) {
   std::string p = tmpPath("capi.db"); std::remove(p.c_str());

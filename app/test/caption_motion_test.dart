@@ -49,6 +49,61 @@ void main() {
     expect(formatSpeed(2.5), '2.5x');
   });
 
+  test('live preview keeps the blue publisher bar steady and blinks only the small red BREAKING pill', () {
+    final engine = ChameleonEngine.open();
+    expect(engine.available, isTrue);
+    final session = engine.newDocument(DesignKind.captionCard) as FfiSession;
+    session.set('/blocks/0/text', 'FREE JOB OPPORTUNITIES VISIT MTC.UG ON CHROME');
+    session.set('/blocks/1/text', 'Floods hit the city');
+    session.set('/overlay/cardMotion', 'breakingNews');
+    session.set('/overlay/blinkSpeed', 1.0);
+
+    List<int> px(PreviewFrame f, int x, int y) {
+      final i = (y.clamp(0, f.height - 1) * f.width + x.clamp(0, f.width - 1)) * 4;
+      return [f.rgba[i], f.rgba[i + 1], f.rgba[i + 2], f.rgba[i + 3]];
+    }
+
+    bool isBlue(List<int> p) => p[2] > 90 && p[2] > p[0] + 40 && p[1] < 140;
+    bool isRed(List<int> p) => p[0] > 90 && p[0] > p[1] + 40 && p[0] > p[2] + 40;
+    bool isWhite(List<int> p) => p[0] > 220 && p[1] > 220 && p[2] > 220;
+
+    session.setAnimMs(0);
+    final on = session.renderNow(500, 900)!;
+    final lay = session.layout();
+    final scale = on.width / (lay['frame']['width'] as num).toDouble();
+    final blocks = (lay['blocks'] as List).cast<Map>();
+    final mast = blocks.firstWhere((b) => b['role'] == 'masthead');
+    final head = blocks.firstWhere((b) => b['role'] == 'headline');
+    expect(head.containsKey('pill'), isTrue);
+    expect((head['pill'] as Map)['text'], 'BREAKING');
+    final pill = head['pill'] as Map;
+    final mastX = (((mast['x'] as num) + 8) * scale).round();
+    final mastY = (((mast['y'] as num) + (mast['height'] as num) / 2) * scale).round();
+    final pillX = (((pill['x'] as num) + (pill['width'] as num) / 2) * scale).round();
+    final pillY = (((pill['y'] as num) + (pill['height'] as num) / 2) * scale).round();
+    final headY = ((head['y'] as num) * scale).round();
+
+    expect(isBlue(px(on, mastX, mastY)), isTrue);
+    expect(isRed(px(on, mastX, mastY)), isFalse);
+    expect(isRed(px(on, pillX, pillY)), isTrue);
+
+    session.setAnimMs((blinkPeriodMs(1) * 0.6).round());
+    final off = session.renderNow(500, 900)!;
+    expect(off.width, on.width);
+    expect(isBlue(px(off, mastX, mastY)), isTrue);
+    expect(isRed(px(off, mastX, mastY)), isFalse);
+    expect(isRed(px(off, pillX, pillY)), isFalse);
+    expect(isWhite(px(off, pillX, pillY)), isTrue);
+    expect(((session.layout()['blocks'] as List).cast<Map>().firstWhere((b) => b['role'] == 'headline')['y'] as num) * scale, closeTo(headY, 1));
+
+    session.set('/overlay/cardMotion', 'none');
+    session.setAnimMs(null);
+    final classic = session.layout();
+    final classicHead = (classic['blocks'] as List).cast<Map>().firstWhere((b) => b['role'] == 'headline');
+    expect(classicHead.containsKey('pill'), isFalse);
+    session.dispose();
+  }, skip: skipCore != null);
+
   test('publisher typing reveals more characters as time and speed increase', () {
     const total = 20;
     final slow = typingReveal(400, 0.5, total);

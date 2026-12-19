@@ -289,6 +289,7 @@ class MainActivity : FlutterActivity() {
                                     bitrate = ((a["bitrate"] as Number?) ?: 0).toInt(),
                                     bgAudio = MediaSources.present(a["bgAudio"] as String?), bgVolume = d("bgVolume", 0.6),
                                     fadeInSec = d("fadeIn", 0.0), fadeOutSec = d("fadeOut", 0.0),
+                                    overlayRasters = OverlayRaster.list(a),
                                 ).run()
                                 val name = (a["name"] as String?)?.takeIf { it.isNotBlank() } ?: ("chameleon_carousel_" + System.currentTimeMillis() + ".mp4")
                                 val saved = saveVideo(out, name)

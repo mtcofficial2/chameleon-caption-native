@@ -6,7 +6,7 @@
 
 namespace cc {
 
-// v2.5.1 caption-card motion: TV-news red Breaking News blink + publisher typing.
+// v2.5.2 caption-card motion: blink the small red BREAKING pill + publisher typing.
 enum class CardMotion { None, BreakingNews };
 enum class WordMotion { GlowPulse, Pop, Shimmer, ColorWave };  // kept so v2.5.0 highlight JSON still opens
 
@@ -45,7 +45,7 @@ bool wordHighlighted(const PublisherHighlight& h, int index, const std::string& 
 
 struct BlinkSample {
   bool on = true;
-  RGBA bar{1.f, 0.118f, 0.118f, 1.f};  // #FF1E1E
+  float opacity = 1.f;  // 1 = bright pill, 0 = hidden; layout space stays reserved
 };
 BlinkSample sampleBreakingBlink(const CaptionMotion& m, double ms);
 

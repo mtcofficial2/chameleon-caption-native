@@ -199,6 +199,17 @@ class FfiEngine implements ChameleonEngine {
   }
 }
 
+int _renderBackgroundPngInIsolate(int renderer, int doc, String path) {
+  final l = openCoreLibrary();
+  final f = l.lookupFunction<Int32 Function(Pointer<Void>, Pointer<Void>, Pointer<Utf8>), int Function(Pointer<Void>, Pointer<Void>, Pointer<Utf8>)>('cc_render_background_png');
+  final p = path.toNativeUtf8();
+  try {
+    return f(Pointer.fromAddress(renderer), Pointer.fromAddress(doc), p);
+  } finally {
+    malloc.free(p);
+  }
+}
+
 int _renderPngInIsolate(int renderer, int doc, String path) {
   final l = openCoreLibrary();
   final f = l.lookupFunction<Int32 Function(Pointer<Void>, Pointer<Void>, Pointer<Utf8>, Pointer<Void>, Pointer<Void>),
@@ -358,7 +369,7 @@ class FfiSession implements EditorSession {
     f(h, ms == null ? -1.0 : ms.toDouble());
   }
 
-  /// v2.5.1: caption-card animation clock (ms) for Breaking News blink and publisher typing. Null uses the sticker playhead / poster frame.
+  /// v2.5.2: caption-card animation clock (ms) for the BREAKING pill blink and publisher typing. Null uses the sticker playhead / poster frame.
   void setAnimMs(int? ms) {
     final f = openCoreLibrary().lookupFunction<Void Function(Pointer<Void>, Double), void Function(Pointer<Void>, double)>('cc_document_set_anim_ms');
     f(h, ms == null ? -1.0 : ms.toDouble());
@@ -387,6 +398,13 @@ class FfiSession implements EditorSession {
   Future<String?> exportPng(String path) async {
     final r = _renderer.address, d = h.address;
     final rc = await Isolate.run(() => _renderPngInIsolate(r, d, path));
+    return rc == 0 ? null : 'Export failed (code $rc)';
+  }
+
+  /// Photo / background only, so slideshow MP4s can re-raster animated captions on top.
+  Future<String?> exportBackgroundPng(String path) async {
+    final r = _renderer.address, d = h.address;
+    final rc = await Isolate.run(() => _renderBackgroundPngInIsolate(r, d, path));
     return rc == 0 ? null : 'Export failed (code $rc)';
   }
 
