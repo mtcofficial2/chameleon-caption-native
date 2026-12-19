@@ -90,6 +90,13 @@ CC_API cc_status cc_render_preview_rgba(cc_renderer* r, const cc_document* doc, 
 /* v2.5.2: exact-size overlay for MP4 export. Always writes req_w x req_h (never a 1 px truncated preview fit). */
 CC_API cc_status cc_render_exact_rgba(cc_renderer* r, const cc_document* doc, uint32_t req_w, uint32_t req_h,
                                       uint8_t* dst, uint32_t dst_stride, uint32_t* out_w, uint32_t* out_h);
+/* v2.5.4: clipped exact overlay. dst is clip_w x clip_h premultiplied RGBA, pixel-identical to the same window of cc_render_exact_rgba. */
+CC_API cc_status cc_render_exact_rgba_rect(cc_renderer* r, const cc_document* doc, uint32_t req_w, uint32_t req_h,
+                                          uint32_t x, uint32_t y, uint32_t clip_w, uint32_t clip_h,
+                                          uint8_t* dst, uint32_t dst_stride);
+/* v2.5.4: dirty windows after a caption-motion state change. out_xywh holds up to 2 rects (x,y,w,h). Returns the count (0 = unchanged). */
+CC_API int32_t cc_overlay_dirty_rects(const cc_document* doc, uint64_t prev_key, double anim_ms,
+                                      uint32_t req_w, uint32_t req_h, int32_t* out_xywh);
 /* v2.5.2: background / photo only, no caption card. */
 CC_API cc_status cc_render_background_png(cc_renderer* r, const cc_document* doc, const char* out_path);
 /* Split-layer preview for zero-lag dragging: renders the design ONCE into up to three frame-sized

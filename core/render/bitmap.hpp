@@ -8,12 +8,41 @@
 
 namespace cc {
 // Premultiplied RGBA8 bitmap.
+// w/h are the stored buffer size. When frameW/frameH are set, the buffer is a clip window
+// whose (0,0) sits at (originX, originY) in the full frame; drawing still uses full-frame coords.
 struct Bitmap {
   int w = 0, h = 0;
+  int originX = 0, originY = 0;
+  int frameW = 0, frameH = 0;
   std::vector<uint8_t> px;
-  void resize(int W, int H) { w = W; h = H; px.assign(static_cast<size_t>(W) * H * 4, 0); }
+  void resize(int W, int H) {
+    w = W; h = H; originX = originY = 0; frameW = frameH = 0;
+    px.assign(static_cast<size_t>(W) * H * 4, 0);
+  }
+  void resizeClip(int fullW, int fullH, int x, int y, int cw, int ch) {
+    frameW = fullW; frameH = fullH; originX = x; originY = y; w = cw; h = ch;
+    px.assign(static_cast<size_t>(cw) * ch * 4, 0);
+  }
+  void matchClip(const Bitmap& src) {
+    if (src.frameW > 0) resizeClip(src.frameW, src.frameH, src.originX, src.originY, src.w, src.h);
+    else resize(src.w, src.h);
+  }
+  int logicalW() const { return frameW > 0 ? frameW : w; }
+  int logicalH() const { return frameH > 0 ? frameH : h; }
+  bool clipped() const { return frameW > 0; }
   size_t bytes() const { return px.capacity(); }
   uint8_t* row(int y) { return px.data() + static_cast<size_t>(y) * w * 4; }
+  const uint8_t* row(int y) const { return px.data() + static_cast<size_t>(y) * w * 4; }
+  uint8_t* at(int lx, int ly) {
+    return px.data() + (static_cast<size_t>(ly - originY) * w + (lx - originX)) * 4;
+  }
+  const uint8_t* at(int lx, int ly) const {
+    return px.data() + (static_cast<size_t>(ly - originY) * w + (lx - originX)) * 4;
+  }
+  bool covers(int lx, int ly) const {
+    const int x = lx - originX, y = ly - originY;
+    return x >= 0 && y >= 0 && x < w && y < h;
+  }
 };
 
 struct RGBA { float r = 0, g = 0, b = 0, a = 0; };

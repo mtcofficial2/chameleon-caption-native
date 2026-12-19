@@ -7,7 +7,7 @@ set(CC_SOURCES
   common/util.cpp
   document/document.cpp document/history.cpp document/templates.cpp
   layout/shaper.cpp layout/layout.cpp
-  render/raster.cpp render/caption_motion.cpp render/renderer.cpp
+  render/raster.cpp render/caption_motion.cpp render/renderer.cpp render/overlay_export.cpp
   video/video_plan.cpp video/exporter.cpp
   storage/store.cpp
   audio/audio_dsp.cpp
@@ -25,7 +25,7 @@ if(MSVC)
 else()
   target_compile_options(chameleon_objects PRIVATE -Wall -Wextra $<$<NOT:$<CONFIG:Debug>>:-O3>)
   if(ANDROID)
-    target_compile_options(chameleon_objects PRIVATE -O3)  # AGP builds debug variants at -O0; editing must stay fast
+    target_compile_options(chameleon_objects PRIVATE -O3 -DNDEBUG)  # AGP builds debug variants at -O0; editing must stay fast
     target_compile_options(cc_sqlite PRIVATE -O2)
   endif()
 endif()

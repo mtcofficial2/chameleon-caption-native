@@ -1,9 +1,13 @@
 // JNI: re-raster the C++ caption overlay at a timeline time so MP4 export stays frame-accurate
 // when the BREAKING pill blink or publisher typing is active.
 #include <jni.h>
+#include <GLES2/gl2.h>
+#include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 #include "chameleon_core.h"
+#include "render/overlay_export.hpp"
 
 namespace {
 std::string jstr(JNIEnv* env, jstring s) {
@@ -12,6 +16,21 @@ std::string jstr(JNIEnv* env, jstring s) {
   std::string out = c ? c : "";
   if (c) env->ReleaseStringUTFChars(s, c);
   return out;
+}
+
+struct Session {
+  cc_document* doc = nullptr;
+  cc::OverlayExportCache cache;
+};
+
+std::mutex gMu;
+std::unordered_map<cc_renderer*, Session> gSessions;
+
+Session* sessionOf(jlong renderer) {
+  auto* r = reinterpret_cast<cc_renderer*>(renderer);
+  if (!r) return nullptr;
+  auto it = gSessions.find(r);
+  return it == gSessions.end() ? nullptr : &it->second;
 }
 }  // namespace
 
@@ -25,6 +44,16 @@ Java_com_chameleon_chameleon_1studio_OverlayRaster_nativeOpen(JNIEnv* env, jclas
 extern "C" JNIEXPORT jlong JNICALL
 Java_com_chameleon_chameleon_1studio_OverlayRaster_nativeRenderer(JNIEnv*, jclass) {
   return reinterpret_cast<jlong>(cc_renderer_new(2));
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_chameleon_chameleon_1studio_OverlayRaster_nativeBind(JNIEnv*, jclass, jlong renderer, jlong doc) {
+  if (!renderer) return;
+  std::lock_guard<std::mutex> l(gMu);
+  auto* r = reinterpret_cast<cc_renderer*>(renderer);
+  Session& s = gSessions[r];
+  s.doc = reinterpret_cast<cc_document*>(doc);
+  s.cache.reset();
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -73,8 +102,37 @@ Java_com_chameleon_chameleon_1studio_OverlayRaster_nativeRender(JNIEnv* env, jcl
   return out;
 }
 
+// Called on the GL export thread. Returns true when the texture was uploaded.
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_chameleon_chameleon_1studio_OverlayRaster_nativeUpdateOverlayTexture(JNIEnv*, jclass, jlong handle, jint texId, jdouble animMs, jint reqW, jint reqH) {
+  if (!handle || texId == 0 || reqW <= 0 || reqH <= 0) return JNI_FALSE;
+  cc::OverlayUpload up;
+  {
+    std::lock_guard<std::mutex> l(gMu);
+    Session* s = sessionOf(handle);
+    if (!s || !s->doc) return JNI_FALSE;
+    up = s->cache.prepare(reinterpret_cast<cc_renderer*>(handle), s->doc, animMs, reqW, reqH, static_cast<unsigned>(texId));
+  }
+  if (up.kind == cc::OverlayUpload::Skip) return JNI_FALSE;
+  glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(texId));
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+  if (up.kind == cc::OverlayUpload::Full) {
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, reqW, reqH, 0, GL_RGBA, GL_UNSIGNED_BYTE, up.full.data());
+    return JNI_TRUE;
+  }
+  for (const auto& p : up.patches) {
+    if (p.w <= 0 || p.h <= 0 || p.rgba.empty()) continue;
+    glTexSubImage2D(GL_TEXTURE_2D, 0, p.x, p.y, p.w, p.h, GL_RGBA, GL_UNSIGNED_BYTE, p.rgba.data());
+  }
+  return JNI_TRUE;
+}
+
 extern "C" JNIEXPORT void JNICALL
 Java_com_chameleon_chameleon_1studio_OverlayRaster_nativeClose(JNIEnv*, jclass, jlong renderer, jlong doc) {
-  if (renderer) cc_renderer_free(reinterpret_cast<cc_renderer*>(renderer));
+  if (renderer) {
+    std::lock_guard<std::mutex> l(gMu);
+    gSessions.erase(reinterpret_cast<cc_renderer*>(renderer));
+    cc_renderer_free(reinterpret_cast<cc_renderer*>(renderer));
+  }
   if (doc) cc_document_free(reinterpret_cast<cc_document*>(doc));
 }
