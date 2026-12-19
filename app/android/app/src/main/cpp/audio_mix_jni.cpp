@@ -21,7 +21,9 @@ Java_com_chameleon_chameleon_1studio_NativeAudio_nativeMix(JNIEnv* env, jclass, 
                                                         jdouble fadeIn, jdouble fadeOut, jstring bgPath, jdouble bgVolume,
                                                         jboolean waveform, jboolean cleanup, jboolean autoDuck, jdouble duckDb,
                                                         jobjectArray voPaths, jlongArray voStarts, jlongArray voDurs,
-                                                        jdoubleArray voVols, jdoubleArray voOrig) {
+                                                        jdoubleArray voVols, jdoubleArray voOrig,
+                                                        jlongArray voIns, jlongArray voOuts,
+                                                        jlongArray freezeAt, jlongArray freezeHold) {
 #ifdef __ANDROID__
   cc::audio::MixRequest req;
   req.speed = speed;
@@ -56,6 +58,8 @@ Java_com_chameleon_chameleon_1studio_NativeAudio_nativeMix(JNIEnv* env, jclass, 
   auto* vd = voDurs ? env->GetLongArrayElements(voDurs, nullptr) : nullptr;
   auto* vv = voVols ? env->GetDoubleArrayElements(voVols, nullptr) : nullptr;
   auto* vg = voOrig ? env->GetDoubleArrayElements(voOrig, nullptr) : nullptr;
+  auto* vi = voIns ? env->GetLongArrayElements(voIns, nullptr) : nullptr;
+  auto* vx = voOuts ? env->GetLongArrayElements(voOuts, nullptr) : nullptr;
   for (jsize i = 0; i < vn; ++i) {
     auto js = static_cast<jstring>(env->GetObjectArrayElement(voPaths, i));
     cc::audio::MixVoice v;
@@ -64,6 +68,8 @@ Java_com_chameleon_chameleon_1studio_NativeAudio_nativeMix(JNIEnv* env, jclass, 
     v.durationUs = vd ? vd[i] : 0;
     v.volume = vv ? vv[i] : 1.0;
     v.originalVolume = vg ? vg[i] : 1.0;
+    v.inUs = vi ? vi[i] : 0;
+    v.outUs = vx ? vx[i] : 0;
     req.voices.push_back(std::move(v));
     if (js) env->DeleteLocalRef(js);
   }
@@ -71,6 +77,14 @@ Java_com_chameleon_chameleon_1studio_NativeAudio_nativeMix(JNIEnv* env, jclass, 
   if (vd) env->ReleaseLongArrayElements(voDurs, vd, JNI_ABORT);
   if (vv) env->ReleaseDoubleArrayElements(voVols, vv, JNI_ABORT);
   if (vg) env->ReleaseDoubleArrayElements(voOrig, vg, JNI_ABORT);
+  if (vi) env->ReleaseLongArrayElements(voIns, vi, JNI_ABORT);
+  if (vx) env->ReleaseLongArrayElements(voOuts, vx, JNI_ABORT);
+  const jsize fn = freezeAt ? env->GetArrayLength(freezeAt) : 0;
+  auto* fa = freezeAt ? env->GetLongArrayElements(freezeAt, nullptr) : nullptr;
+  auto* fh = freezeHold ? env->GetLongArrayElements(freezeHold, nullptr) : nullptr;
+  for (jsize i = 0; i < fn; ++i) req.freezes.emplace_back(fa ? fa[i] : 0, fh ? fh[i] : 0);
+  if (fa) env->ReleaseLongArrayElements(freezeAt, fa, JNI_ABORT);
+  if (fh) env->ReleaseLongArrayElements(freezeHold, fh, JNI_ABORT);
 
   auto r = cc::audio::mixNative(req);
   if (!r.ok) return nullptr;
@@ -125,6 +139,10 @@ Java_com_chameleon_chameleon_1studio_NativeAudio_nativeMix(JNIEnv* env, jclass, 
   (void)voDurs;
   (void)voVols;
   (void)voOrig;
+  (void)voIns;
+  (void)voOuts;
+  (void)freezeAt;
+  (void)freezeHold;
   return nullptr;
 #endif
 }

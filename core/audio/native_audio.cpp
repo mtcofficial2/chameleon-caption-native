@@ -119,24 +119,31 @@ std::vector<float> decodeRange(const std::string& path, int64_t startUs, int64_t
       uint8_t* buf = AMediaCodec_getOutputBuffer(dec, static_cast<size_t>(ox), &cap);
       if (buf && info.size > 0) {
         const uint8_t* p = buf + info.offset;
+        const double frameUs = 1e6 / std::max(1, srcRate);
         if (pcmFloat) {
           const int frames = info.size / (4 * std::max(1, srcCh));
-          std::vector<float> tmp(static_cast<size_t>(frames) * 2);
+          std::vector<float> tmp;
+          tmp.reserve(static_cast<size_t>(frames) * 2);
           const float* f = reinterpret_cast<const float*>(p);
           for (int i = 0; i < frames; ++i) {
-            tmp[static_cast<size_t>(i) * 2] = f[i * srcCh];
-            tmp[static_cast<size_t>(i) * 2 + 1] = srcCh > 1 ? f[i * srcCh + 1] : f[i * srcCh];
+            const int64_t tUs = info.presentationTimeUs + static_cast<int64_t>(std::llround(i * frameUs));
+            if (!loop && (tUs < startUs || (endUs > 0 && tUs > endUs))) continue;
+            tmp.push_back(f[i * srcCh]);
+            tmp.push_back(srcCh > 1 ? f[i * srcCh + 1] : f[i * srcCh]);
           }
-          rs.pushFloat(tmp.data(), frames);
+          if (!tmp.empty()) rs.pushFloat(tmp.data(), static_cast<int>(tmp.size() / 2));
         } else {
           const int frames = info.size / (2 * std::max(1, srcCh));
-          std::vector<int16_t> tmp(static_cast<size_t>(frames) * 2);
+          std::vector<int16_t> tmp;
+          tmp.reserve(static_cast<size_t>(frames) * 2);
           const int16_t* s = reinterpret_cast<const int16_t*>(p);
           for (int i = 0; i < frames; ++i) {
-            tmp[static_cast<size_t>(i) * 2] = s[i * srcCh];
-            tmp[static_cast<size_t>(i) * 2 + 1] = srcCh > 1 ? s[i * srcCh + 1] : s[i * srcCh];
+            const int64_t tUs = info.presentationTimeUs + static_cast<int64_t>(std::llround(i * frameUs));
+            if (!loop && (tUs < startUs || (endUs > 0 && tUs > endUs))) continue;
+            tmp.push_back(s[i * srcCh]);
+            tmp.push_back(srcCh > 1 ? s[i * srcCh + 1] : s[i * srcCh]);
           }
-          rs.pushI16(tmp.data(), frames, 2);
+          if (!tmp.empty()) rs.pushI16(tmp.data(), static_cast<int>(tmp.size() / 2), 2);
         }
         int got = 0;
         while ((got = rs.pullFloat(pull.data(), 4096)) > 0) {
@@ -269,43 +276,17 @@ MixResult mixNative(const MixRequest& req) {
     for (float& s : pcm) s *= g;
     clip.insert(clip.end(), pcm.begin(), pcm.end());
   }
-  // freeze holds: insert silence in the clip bus
-  if (!req.freezes.empty()) {
-    std::vector<float> frozen;
-    size_t src = 0;
-    const size_t clipFrames = clip.size() / 2;
-    auto take = [&](size_t n) {
-      const size_t have = std::min(n, clipFrames > src ? clipFrames - src : 0);
-      frozen.insert(frozen.end(), clip.begin() + static_cast<std::ptrdiff_t>(src * 2),
-                    clip.begin() + static_cast<std::ptrdiff_t>((src + have) * 2));
-      if (have < n) appendSilence(frozen, n - have);
-      src += have;
-    };
-    size_t cursor = 0;
-    auto sorted = req.freezes;
-    std::sort(sorted.begin(), sorted.end());
-    for (const auto& fz : sorted) {
-      const size_t at = static_cast<size_t>(std::max<int64_t>(0, fz.first) * kMixRate / 1000000);
-      if (at > cursor) take(at - cursor);
-      appendSilence(frozen, static_cast<size_t>(std::max<int64_t>(0, fz.second) * kMixRate / 1000000));
-      cursor = at;
-    }
-    if (src < clipFrames) take(clipFrames - src);
-    clip.swap(frozen);
-  }
+  if (!req.freezes.empty()) clip = insertFreezeSilence(clip, req.freezes, kMixRate);
 
   const size_t totalFrames = clip.size() / 2;
   std::vector<float> voice(totalFrames * 2, 0.f);
   for (const auto& v : req.voices) {
     auto pcm = decodeRange(v.path, v.inUs, v.outUs > v.inUs ? v.outUs : 0, 1.0, false, req.cancelled);
-    const size_t start = static_cast<size_t>(std::max<int64_t>(0, v.startOutUs) * kMixRate / 1000000);
-    const size_t n = pcm.size() / 2;
-    for (size_t i = 0; i < n && start + i < totalFrames; ++i) {
-      voice[(start + i) * 2] += pcm[i * 2] * static_cast<float>(v.volume);
-      voice[(start + i) * 2 + 1] += pcm[i * 2 + 1] * static_cast<float>(v.volume);
-    }
+    const size_t wrote = mixVoiceWindow(voice, pcm, v.startOutUs, 0, 0, static_cast<float>(v.volume), kMixRate);
     if (v.originalVolume < 0.999) {
-      const size_t play = v.durationUs > 0 ? static_cast<size_t>(v.durationUs * kMixRate / 1000000) : n;
+      const size_t start = static_cast<size_t>(std::max<int64_t>(0, v.startOutUs) * kMixRate / 1000000);
+      const int64_t playUs = v.outUs > v.inUs ? v.outUs - v.inUs : (v.durationUs > 0 ? v.durationUs : static_cast<int64_t>(wrote) * 1000000 / kMixRate);
+      const size_t play = static_cast<size_t>(std::max<int64_t>(0, playUs) * kMixRate / 1000000);
       for (size_t i = 0; i < play && start + i < totalFrames; ++i) {
         clip[(start + i) * 2] *= static_cast<float>(v.originalVolume);
         clip[(start + i) * 2 + 1] *= static_cast<float>(v.originalVolume);

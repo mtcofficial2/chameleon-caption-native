@@ -156,14 +156,20 @@ void rasterWaveform(const float* levels, int bands, int frame, int w, int stripH
 
 int tickerBarH(int frameH) { return std::max(8, static_cast<int>(frameH * kTickerH)); }
 
-void rasterTickerStrip(const std::string& text, const std::string& label, int w, int barH, uint32_t bg, uint32_t fg,
-                       uint8_t* dst, double* loopPxOut) {
-  if (!dst || w <= 0 || barH <= 0) return;
+int tickerLoopWidth(const std::string& text, int barH) {
+  const float fs = barH * 0.5f;
+  const double textW = text.empty() ? 0.0 : measureText(text, fs);
+  return std::max(2, static_cast<int>(std::ceil(tickerLoopPx(textW, barH))));
+}
+
+void rasterTickerLoop(const std::string& text, int barH, uint32_t bg, uint32_t fg, uint8_t* dst, int dstW,
+                      double* loopPxOut) {
+  if (!dst || dstW <= 0 || barH <= 0) return;
   const uint8_t br = static_cast<uint8_t>((bg >> 16) & 255), bgc = static_cast<uint8_t>((bg >> 8) & 255),
                 bb = static_cast<uint8_t>(bg & 255);
   const uint8_t fr = static_cast<uint8_t>((fg >> 16) & 255), fgc = static_cast<uint8_t>((fg >> 8) & 255),
                 fb = static_cast<uint8_t>(fg & 255);
-  for (int i = 0; i < w * barH; ++i) {
+  for (int i = 0; i < dstW * barH; ++i) {
     dst[i * 4] = br;
     dst[i * 4 + 1] = bgc;
     dst[i * 4 + 2] = bb;
@@ -175,18 +181,46 @@ void rasterTickerStrip(const std::string& text, const std::string& label, int w,
   if (loopPxOut) *loopPxOut = loop;
   if (!text.empty() && loop > 1) {
     const float baseline = barH / 2.f + fs * 0.35f;
-    float x = 0;
-    while (x < w + loop) {
-      drawText(dst, w, barH, text, x, baseline, fs, fr, fgc, fb);
-      x += static_cast<float>(loop);
-    }
+    // One copy at x=0 plus a second copy so REPEAT wrap stays seamless at the loop join.
+    drawText(dst, dstW, barH, text, 0.f, baseline, fs, fr, fgc, fb);
+    drawText(dst, dstW, barH, text, static_cast<float>(loop), baseline, fs, fr, fgc, fb);
   }
+}
+
+int tickerLabelWidth(const std::string& label, int barH) {
+  if (label.empty() || barH <= 0) return 0;
+  const float lfs = barH * 0.5f * 0.92f;
+  return std::max(1, static_cast<int>(std::ceil(measureText(label, lfs) + barH * 0.9 + barH * 0.25)));
+}
+
+void rasterTickerLabel(const std::string& label, int barH, uint32_t bg, uint32_t fg, uint8_t* dst, int dstW) {
+  if (!dst || dstW <= 0 || barH <= 0 || label.empty()) return;
+  const uint8_t br = static_cast<uint8_t>((bg >> 16) & 255), bgc = static_cast<uint8_t>((bg >> 8) & 255),
+                bb = static_cast<uint8_t>(bg & 255);
+  const uint8_t fr = static_cast<uint8_t>((fg >> 16) & 255), fgc = static_cast<uint8_t>((fg >> 8) & 255),
+                fb = static_cast<uint8_t>(fg & 255);
+  for (int i = 0; i < dstW * barH; ++i) {
+    dst[i * 4] = br;
+    dst[i * 4 + 1] = bgc;
+    dst[i * 4 + 2] = bb;
+    dst[i * 4 + 3] = 255;
+  }
+  const float lfs = barH * 0.5f * 0.92f;
+  const float lw = static_cast<float>(measureText(label, lfs) + barH * 0.9);
+  fillRect(dst, dstW, barH, 0, 0, static_cast<int>(lw), barH, fr, fgc, fb, 255);
+  drawText(dst, dstW, barH, label, barH * 0.45f, barH / 2.f + lfs * 0.35f, lfs, br, bgc, bb);
+}
+
+void rasterTickerStrip(const std::string& text, const std::string& label, int w, int barH, uint32_t bg, uint32_t fg,
+                       uint8_t* dst, double* loopPxOut) {
+  rasterTickerLoop(text, barH, bg, fg, dst, w, loopPxOut);
   if (!label.empty()) {
-    const float lfs = fs * 0.92f;
-    const float lw = static_cast<float>(measureText(label, lfs) + barH * 0.9);
-    fillRect(dst, w, barH, 0, 0, static_cast<int>(lw + barH * 0.25f), barH, br, bgc, bb, 255);
-    fillRect(dst, w, barH, 0, 0, static_cast<int>(lw), barH, fr, fgc, fb, 255);
-    drawText(dst, w, barH, label, barH * 0.45f, barH / 2.f + lfs * 0.35f, lfs, br, bgc, bb);
+    const int lw = std::min(w, tickerLabelWidth(label, barH));
+    std::vector<uint8_t> badge(static_cast<size_t>(lw) * barH * 4);
+    rasterTickerLabel(label, barH, bg, fg, badge.data(), lw);
+    for (int y = 0; y < barH; ++y)
+      std::memcpy(dst + static_cast<size_t>(y) * w * 4, badge.data() + static_cast<size_t>(y) * lw * 4,
+                  static_cast<size_t>(lw) * 4);
   }
 }
 

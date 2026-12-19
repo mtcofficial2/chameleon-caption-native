@@ -275,7 +275,9 @@ class MainActivity : FlutterActivity() {
                         exportBusy = true; exportCancel = false
                         val a = call.arguments as Map<*, *>
                         exportIo.execute {
-                            val out = File(cacheDir, stamp("slideshow", ".mp4"))
+                            val nameHint = (a["name"] as String?)?.takeIf { it.isNotBlank() } ?: ("chameleon_carousel_" + System.currentTimeMillis() + ".mp4")
+                            val sink = openVideoSink(nameHint)
+                            val out = sink.file ?: File(cacheDir, stamp("slideshow", ".mp4"))
                             var last = -1
                             val r = runCatching {
                                 fun d(k: String, def: Double) = ((a[k] as Number?) ?: def).toDouble()
@@ -290,15 +292,16 @@ class MainActivity : FlutterActivity() {
                                     bgAudio = MediaSources.present(a["bgAudio"] as String?), bgVolume = d("bgVolume", 0.6),
                                     fadeInSec = d("fadeIn", 0.0), fadeOutSec = d("fadeOut", 0.0),
                                     overlayRasters = OverlayRaster.list(a),
+                                    outFd = sink.pfd?.fileDescriptor,
                                 ).run()
-                                val name = (a["name"] as String?)?.takeIf { it.isNotBlank() } ?: ("chameleon_carousel_" + System.currentTimeMillis() + ".mp4")
-                                val saved = saveVideo(out, name)
-                                info + mapOf("saved" to saved, "bytes" to out.length(), "cachePath" to out.absolutePath)
+                                val bytes = videoSinkBytes(sink, out)
+                                val saved = finishVideoSink(sink, out, nameHint)
+                                info + mapOf("saved" to saved, "bytes" to bytes, "cachePath" to out.absolutePath)
                             }
                             runOnUiThread {
                                 exportBusy = false
                                 r.fold({ result.success(it) }, { e ->
-                                    out.delete()
+                                    abortVideoSink(sink, out)
                                     if (e is VideoExporter.Cancelled) result.error("cancelled", "Export cancelled", null) else result.error("export", e.message ?: e.toString(), null)
                                 })
                             }
@@ -376,8 +379,9 @@ class MainActivity : FlutterActivity() {
                                     outFd = sink.pfd?.fileDescriptor,
                                     layerRaster = OverlayRaster.layersOf(a),
                                 ).run()
+                                val bytes = videoSinkBytes(sink, out)
                                 val saved = finishVideoSink(sink, out, nameHint)
-                                info + mapOf("saved" to saved, "bytes" to (sink.file?.length() ?: out.length()), "cachePath" to out.absolutePath)
+                                info + mapOf("saved" to saved, "bytes" to bytes, "cachePath" to out.absolutePath)
                             }
                             if (notify) notifyDone(notifyTitle, r.getOrNull()?.get("saved") as String?, r.exceptionOrNull()?.let { if (it is VideoExporter.Cancelled) "Export cancelled" else (it.message ?: it.toString()) })
                             runOnUiThread {
@@ -395,7 +399,9 @@ class MainActivity : FlutterActivity() {
                         exportBusy = true; exportCancel = false
                         val a = call.arguments as Map<*, *>
                         exportIo.execute {
-                            val out = File(cacheDir, stamp("reel", ".mp4"))
+                            val nameHint = (a["name"] as String?)?.takeIf { it.isNotBlank() } ?: ("chameleon_reel_" + System.currentTimeMillis() + ".mp4")
+                            val sink = openVideoSink(nameHint)
+                            val out = sink.file ?: File(cacheDir, stamp("reel", ".mp4"))
                             var last = -1
                             val r = runCatching {
                                 fun d(k: String, def: Double) = ((a[k] as Number?) ?: def).toDouble()
@@ -418,15 +424,16 @@ class MainActivity : FlutterActivity() {
                                     origW = FrameCrop.origSize(a, (a["width"] as Number).toInt(), (a["height"] as Number).toInt()).first,
                                     origH = FrameCrop.origSize(a, (a["width"] as Number).toInt(), (a["height"] as Number).toInt()).second,
                                     overlayRaster = OverlayRaster.of(a),
+                                    outFd = sink.pfd?.fileDescriptor,
                                 ).run()
-                                val name = (a["name"] as String?)?.takeIf { it.isNotBlank() } ?: ("chameleon_reel_" + System.currentTimeMillis() + ".mp4")
-                                val saved = saveVideo(out, name)
-                                info + mapOf("saved" to saved, "bytes" to out.length(), "cachePath" to out.absolutePath)
+                                val bytes = videoSinkBytes(sink, out)
+                                val saved = finishVideoSink(sink, out, nameHint)
+                                info + mapOf("saved" to saved, "bytes" to bytes, "cachePath" to out.absolutePath)
                             }
                             runOnUiThread {
                                 exportBusy = false
                                 r.fold({ result.success(it) }, { e ->
-                                    out.delete()
+                                    abortVideoSink(sink, out)
                                     if (e is VideoExporter.Cancelled) result.error("cancelled", "Export cancelled", null) else result.error("export", e.message ?: e.toString(), null)
                                 })
                             }
@@ -634,6 +641,20 @@ class MainActivity : FlutterActivity() {
             return VideoSink(null, null, File(cacheDir, stamp("export", ".mp4")), "")
         }
         return VideoSink(uri, pfd, null, "Movies/Chameleon/" + name)
+    }
+
+    private fun videoSinkBytes(sink: VideoSink, fallback: File): Long {
+        val fromFd = sink.pfd?.statSize ?: -1L
+        if (fromFd > 0) return fromFd
+        sink.uri?.let { uri ->
+            contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val n = c.getLong(0)
+                    if (n > 0) return n
+                }
+            }
+        }
+        return sink.file?.length() ?: fallback.length()
     }
 
     private fun finishVideoSink(sink: VideoSink, fallback: File, name: String): String {

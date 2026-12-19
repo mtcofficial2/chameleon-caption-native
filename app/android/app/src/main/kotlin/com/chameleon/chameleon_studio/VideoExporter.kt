@@ -213,6 +213,7 @@ class VideoExporter(
         val audioPool = Executors.newSingleThreadExecutor()
         var audioJob: Future<AudioMixer.Result?>? = null
         var waveJob: Future<FloatArray?>? = null
+        val audioElapsedMs = java.util.concurrent.atomic.AtomicLong(0)
         if (withAudio) {
             if (pass) {
                 // a clip whose audio can't be opened still exports (silent) instead of aborting
@@ -224,16 +225,23 @@ class VideoExporter(
                 }
                 if (waveform != null) {
                     val seg = segments[0]
-                    waveJob = audioPool.submit<FloatArray?> { NativeAudio.waveform(seg.path, seg.startUs, seg.endUs) }
+                    waveJob = audioPool.submit<FloatArray?> {
+                        val tA = android.os.SystemClock.elapsedRealtime()
+                        try { NativeAudio.waveform(seg.path, seg.startUs, seg.endUs) } finally { audioElapsedMs.set(android.os.SystemClock.elapsedRealtime() - tA) }
+                    }
                 }
             } else {
                 // the voiceover was recorded in output time from the playhead; freezes before it push it later
                 fun shift(p: VoiceoverParams) = p.copy(startOutUs = p.startOutUs + freezeList.filter { it.atMs * 1000.0 / speed < p.startOutUs }.sumOf { it.durationMs * 1000 })
                 val vos = (if (voiceovers.isNotEmpty()) voiceovers else listOfNotNull(voiceover)).map(::shift)
+                val freezePairs = freezeList.map { (it.atMs * 1000.0 / speed).roundToLong() to it.durationMs * 1000 }
                 audioJob = audioPool.submit<AudioMixer.Result?> {
-                    val native = NativeAudio.mix(segments, speed, clipVolume, fadeInSec, fadeOutSec, bgAudio, bgVolume, waveform != null, audioCleanup, autoDuck, duckDb, vos)
-                    native ?: AudioMixer(segments, speed, clipVolume, fadeInSec, fadeOutSec, bgAudio, bgVolume, cancelled, freezeList.map { (it.atMs * 1000.0 / speed).roundToLong() to it.durationMs * 1000 },
-                        voiceover = vos.firstOrNull(), voiceovers = vos, autoDuck = autoDuck, duckDb = duckDb, cleanup = audioCleanup, waveform = waveform != null) { }.run()
+                    val tA = android.os.SystemClock.elapsedRealtime()
+                    try {
+                        val native = NativeAudio.mix(segments, speed, clipVolume, fadeInSec, fadeOutSec, bgAudio, bgVolume, waveform != null, audioCleanup, autoDuck, duckDb, vos, freezePairs)
+                        native ?: AudioMixer(segments, speed, clipVolume, fadeInSec, fadeOutSec, bgAudio, bgVolume, cancelled, freezePairs,
+                            voiceover = vos.firstOrNull(), voiceovers = vos, autoDuck = autoDuck, duckDb = duckDb, cleanup = audioCleanup, waveform = waveform != null) { }.run()
+                    } finally { audioElapsedMs.set(android.os.SystemClock.elapsedRealtime() - tA) }
                 }
             }
         }
@@ -446,14 +454,13 @@ class VideoExporter(
             encoder.signalEndOfInputStream()
             drain(true)
             tVideo = android.os.SystemClock.elapsedRealtime() - tVideo0
-            val tAudio0 = android.os.SystemClock.elapsedRealtime()
             if (audioJob != null) {
                 val r = audioJob!!.get()
                 if (r != null) { audioFormat = r.format; packets = r.packets; waveBars = r.bars }
                 audioJob = null
             }
             if (waveJob != null) { waveBars = waveJob!!.get(); waveJob = null }
-            tAudio = android.os.SystemClock.elapsedRealtime() - tAudio0
+            tAudio = audioElapsedMs.get()
             tryStartMux()
             if (!muxStarted) throw IllegalStateException("The video encoder produced no output on this phone")
             val tMux0 = android.os.SystemClock.elapsedRealtime()
@@ -769,11 +776,9 @@ class VideoExporter(
         val sh = WaveformGraphics.stripH(wp, h)
         val frame = (outUs * AudioDsp.WAVE_FPS / 1_000_000).toInt()
         if (frame != waveFrame || waveTex == 0) {
-            val rgba = NativeGl.rasterWaveform(waveBars, AudioDsp.BARS, frame, w, sh, wp.style, wp.color)
-            if (rgba != null) {
-                if (waveTex == 0) waveTex = NativeGl.newTex()
-                NativeGl.uploadRgba(waveTex, rgba, w, sh, waveTex == 0 || waveFrame < 0)
-            } else {
+            if (waveTex == 0) waveTex = NativeGl.newTex()
+            val uploaded = NativeGl.uploadWaveform(waveTex, waveBars, AudioDsp.BARS, frame, w, sh, wp.style, wp.color, waveFrame < 0)
+            if (!uploaded) {
                 val bmp = WaveformGraphics.render(wp, waveBars, AudioDsp.BARS, frame, w, sh, waveBmp)
                 waveBmp = bmp
                 if (waveTex == 0) waveTex = newTex2d() else GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, waveTex)
@@ -796,41 +801,73 @@ class VideoExporter(
 
     private var tickH = 0
     private var tickLoopPx = 0.0
+    private var tickLoopW = 0
+    private var tickLabelTex = 0
+    private var tickLabelW = 0
     private val tickUv = FloatArray(2)
 
-    /** Ticker strip is rasterized once; scroll is a GPU UV offset. */
+    /** Ticker text is rasterized once at the full loop width; the label badge stays pinned on the left. */
     private fun drawTicker(outUs: Long) {
         val t = ticker ?: return
         if (tickTex == 0) {
             val loopOut = DoubleArray(1)
+            val widthOut = IntArray(1)
             val barH = max(8, (h * Wave2Graphics.TICKER_H).toInt())
-            val rgba = NativeGl.rasterTicker(t.text, t.label, w, barH, t.bgColor, t.textColor, loopOut)
-            if (rgba != null) {
+            val rgba = NativeGl.rasterTickerLoop(t.text, barH, t.bgColor, t.textColor, loopOut, widthOut)
+            if (rgba != null && widthOut[0] > 1) {
                 tickTex = NativeGl.newTex()
-                NativeGl.uploadRgba(tickTex, rgba, w, barH, true)
+                NativeGl.uploadRgba(tickTex, rgba, widthOut[0], barH, true)
                 tickH = barH
-                tickLoopPx = if (loopOut[0] > 1) loopOut[0] else tickerLoop
+                tickLoopW = widthOut[0]
+                tickLoopPx = if (loopOut[0] > 1) loopOut[0] else tickLoopW.toDouble()
             } else {
                 val bmp = Wave2Graphics.renderTicker(t, w, h, 0.0, tickBmp)
                 tickBmp = bmp
                 tickTex = upload(bmp)
                 tickH = bmp.height
+                tickLoopW = bmp.width
                 tickLoopPx = tickerLoop
+            }
+            if (t.label.isNotBlank() && tickLabelTex == 0) {
+                val labW = IntArray(1)
+                val badge = NativeGl.rasterTickerLabel(t.label, tickH, t.bgColor, t.textColor, labW)
+                if (badge != null && labW[0] > 0) {
+                    tickLabelTex = NativeGl.newTex()
+                    NativeGl.uploadRgba(tickLabelTex, badge, labW[0], tickH, true)
+                    tickLabelW = labW[0]
+                }
             }
         }
         val loop = if (tickLoopPx > 1) tickLoopPx else tickerLoop
         val off = Wave2Graphics.tickerOffset(outUs / 1e6, Wave2Graphics.tickerSpeedPx(t.speed, w), loop)
         NativeGl.tickerUv(off, loop, w, tickUv)
         val top = -1f + tickH * 2f / h
-        if (NativeGl.ready) { NativeGl.drawTicker(tickTex, tickUv[0], tickUv[1], top); return }
-        cacheLocs()
-        GLES20.glEnable(GLES20.GL_BLEND); GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
-        GLES20.glUseProgram(overlayProgram)
-        GLES20.glActiveTexture(GLES20.GL_TEXTURE0); GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tickTex)
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_REPEAT)
-        GLES20.glUniform1i(oTex, 0)
-        GLES20.glUniform1f(oAlpha, 1f)
-        drawQuad(overlayProgram, fb(quadPos, -1f, -1f, 1f, -1f, -1f, top, 1f, top), fb(quadUv, tickUv[0], 1f, tickUv[1], 1f, tickUv[0], 0f, tickUv[1], 0f))
+        if (NativeGl.ready) NativeGl.drawTicker(tickTex, tickUv[0], tickUv[1], top)
+        else {
+            cacheLocs()
+            GLES20.glEnable(GLES20.GL_BLEND); GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+            GLES20.glUseProgram(overlayProgram)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0); GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tickTex)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_REPEAT)
+            GLES20.glUniform1i(oTex, 0)
+            GLES20.glUniform1f(oAlpha, 1f)
+            drawQuad(overlayProgram, fb(quadPos, -1f, -1f, 1f, -1f, -1f, top, 1f, top), fb(quadUv, tickUv[0], 1f, tickUv[1], 1f, tickUv[0], 0f, tickUv[1], 0f))
+        }
+        if (tickLabelTex != 0 && tickLabelW > 0) {
+            val right = -1f + tickLabelW * 2f / w
+            val pos = floatArrayOf(-1f, -1f, right, -1f, -1f, top, right, top)
+            val uv = floatArrayOf(0f, 1f, 1f, 1f, 0f, 0f, 1f, 0f)
+            if (NativeGl.ready) NativeGl.drawLayer(tickLabelTex, 1f, pos, uv)
+            else {
+                cacheLocs()
+                GLES20.glEnable(GLES20.GL_BLEND); GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+                GLES20.glUseProgram(overlayProgram)
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE0); GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tickLabelTex)
+                GLES20.glUniform1i(oTex, 0)
+                GLES20.glUniform1f(oAlpha, 1f)
+                drawQuad(overlayProgram, fb(quadPos, *pos), fb(quadUv, *uv))
+            }
+        }
     }
 
     private fun drawLowerThirds(outUs: Long) {

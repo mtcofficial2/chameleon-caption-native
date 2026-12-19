@@ -31,8 +31,15 @@ std::vector<WaveRect> waveformBars(const float* levels, int bands, int frame, in
 void rasterWaveform(const float* levels, int bands, int frame, int w, int stripH, const std::string& style,
                     uint32_t argb, uint8_t* dst);
 
-// Raster a looping ticker strip once (text + optional label badge). dst is w x barH RGBA.
+// Raster a looping ticker strip once. dst is loopW x barH RGBA; the label badge is NOT baked in.
 int tickerBarH(int frameH);
+int tickerLoopWidth(const std::string& text, int barH);
+void rasterTickerLoop(const std::string& text, int barH, uint32_t bg, uint32_t fg, uint8_t* dst, int dstW,
+                      double* loopPxOut);
+// Stationary left badge. Returns badge width in pixels; dst is badgeW x barH.
+int tickerLabelWidth(const std::string& label, int barH);
+void rasterTickerLabel(const std::string& label, int barH, uint32_t bg, uint32_t fg, uint8_t* dst, int dstW);
+// Legacy helper: frame-sized strip (tests / fallback). Prefer rasterTickerLoop + rasterTickerLabel.
 void rasterTickerStrip(const std::string& text, const std::string& label, int w, int barH, uint32_t bg, uint32_t fg,
                        uint8_t* dst, double* loopPxOut);
 

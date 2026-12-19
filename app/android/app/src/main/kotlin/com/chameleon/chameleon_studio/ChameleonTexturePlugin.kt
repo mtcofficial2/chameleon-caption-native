@@ -1,5 +1,8 @@
 package com.chameleon.chameleon_studio
 
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
 import android.view.Surface
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.plugin.common.MethodCall
@@ -11,6 +14,9 @@ class ChameleonTexturePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     private lateinit var channel: MethodChannel
     private lateinit var textures: TextureRegistry
     private val surfaces = HashMap<Long, Pair<TextureRegistry.SurfaceTextureEntry, Surface>>()
+    private val worker = HandlerThread("cc-preview").apply { start() }
+    private val workerHandler = Handler(worker.looper)
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         textures = binding.textureRegistry
@@ -29,8 +35,14 @@ class ChameleonTexturePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
             "render" -> {
                 val id = (call.argument<Number>("textureId") ?: -1).toLong()
                 val s = surfaces[id] ?: return result.error("no_texture", "unknown texture", null)
-                result.success(nativeRender(s.second, (call.argument<Number>("renderer") ?: 0).toLong(), (call.argument<Number>("document") ?: 0).toLong(),
-                    call.argument<Int>("width") ?: 540, call.argument<Int>("height") ?: 960))
+                val renderer = (call.argument<Number>("renderer") ?: 0).toLong()
+                val document = (call.argument<Number>("document") ?: 0).toLong()
+                val width = call.argument<Int>("width") ?: 540
+                val height = call.argument<Int>("height") ?: 960
+                workerHandler.post {
+                    val rc = nativeRender(s.second, renderer, document, width, height)
+                    mainHandler.post { result.success(rc) }
+                }
             }
             "dispose" -> {
                 surfaces.remove((call.argument<Number>("textureId") ?: -1).toLong())?.let { it.second.release(); it.first.release() }
@@ -44,6 +56,7 @@ class ChameleonTexturePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         channel.setMethodCallHandler(null)
         surfaces.values.forEach { it.second.release(); it.first.release() }
         surfaces.clear()
+        worker.quitSafely()
     }
 
     companion object {

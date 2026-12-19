@@ -22,6 +22,7 @@ object NativeAudio {
         autoDuck: Boolean,
         duckDb: Double,
         voices: List<VoiceoverParams>,
+        freezes: List<Pair<Long, Long>> = emptyList(),
     ): AudioMixer.Result? {
         val raw = runCatching {
             nativeMix(
@@ -35,6 +36,10 @@ object NativeAudio {
                 voices.map { it.playUs }.toLongArray(),
                 voices.map { it.volume }.toDoubleArray(),
                 voices.map { it.originalVolume }.toDoubleArray(),
+                voices.map { it.inUs }.toLongArray(),
+                voices.map { it.outUs }.toLongArray(),
+                freezes.map { it.first }.toLongArray(),
+                freezes.map { it.second }.toLongArray(),
             )
         }.getOrNull() ?: return null
         if (raw.size < 5) return null
@@ -65,6 +70,7 @@ object NativeAudio {
         speed: Double, clipVolume: Double, fadeIn: Double, fadeOut: Double, bgPath: String?, bgVolume: Double,
         waveform: Boolean, cleanup: Boolean, autoDuck: Boolean, duckDb: Double,
         voPaths: Array<String>, voStarts: LongArray, voDurs: LongArray, voVols: DoubleArray, voOrig: DoubleArray,
+        voIns: LongArray, voOuts: LongArray, freezeAt: LongArray, freezeHold: LongArray,
     ): Array<Any>?
 
     @JvmStatic external fun nativeWaveform(path: String, startUs: Long, endUs: Long, fps: Int): FloatArray?

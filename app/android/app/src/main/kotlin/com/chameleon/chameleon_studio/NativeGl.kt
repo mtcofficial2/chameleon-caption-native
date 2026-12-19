@@ -41,8 +41,14 @@ object NativeGl {
     fun rasterWaveform(levels: FloatArray?, bands: Int, frame: Int, w: Int, stripH: Int, style: String, argb: Int): ByteArray? =
         runCatching { nativeRasterWaveform(levels, bands, frame, w, stripH, style, argb) }.getOrNull()
 
-    fun rasterTicker(text: String, label: String, w: Int, barH: Int, bg: Int, fg: Int, loopOut: DoubleArray): ByteArray? =
-        runCatching { nativeRasterTicker(text, label, w, barH, bg, fg, loopOut) }.getOrNull()
+    fun rasterTickerLoop(text: String, barH: Int, bg: Int, fg: Int, loopOut: DoubleArray, widthOut: IntArray): ByteArray? =
+        runCatching { nativeRasterTickerLoop(text, barH, bg, fg, loopOut, widthOut) }.getOrNull()
+
+    fun rasterTickerLabel(label: String, barH: Int, bg: Int, fg: Int, widthOut: IntArray): ByteArray? =
+        runCatching { nativeRasterTickerLabel(label, barH, bg, fg, widthOut) }.getOrNull()
+
+    fun uploadWaveform(tex: Int, levels: FloatArray?, bands: Int, frame: Int, w: Int, stripH: Int, style: String, argb: Int, full: Boolean): Boolean =
+        runCatching { nativeUploadWaveform(tex, levels, bands, frame, w, stripH, style, argb, full) }.getOrDefault(false)
 
     fun tickerUv(offset: Double, loop: Double, viewW: Int, out: FloatArray) {
         runCatching { nativeTickerUv(offset, loop, viewW, out) }
@@ -70,7 +76,9 @@ object NativeGl {
     @JvmStatic external fun nativeDrawTicker(tex: Int, u0: Float, u1: Float, top: Float)
     @JvmStatic external fun nativeDrawWaveform(tex: Int, bot: Float, top: Float)
     @JvmStatic external fun nativeRasterWaveform(levels: FloatArray?, bands: Int, frame: Int, w: Int, stripH: Int, style: String, argb: Int): ByteArray?
-    @JvmStatic external fun nativeRasterTicker(text: String, label: String, w: Int, barH: Int, bg: Int, fg: Int, loopOut: DoubleArray): ByteArray?
+    @JvmStatic external fun nativeRasterTickerLoop(text: String, barH: Int, bg: Int, fg: Int, loopOut: DoubleArray, widthOut: IntArray): ByteArray?
+    @JvmStatic external fun nativeRasterTickerLabel(label: String, barH: Int, bg: Int, fg: Int, widthOut: IntArray): ByteArray?
+    @JvmStatic external fun nativeUploadWaveform(tex: Int, levels: FloatArray?, bands: Int, frame: Int, w: Int, stripH: Int, style: String, argb: Int, full: Boolean): Boolean
     @JvmStatic external fun nativeTickerUv(offset: Double, loop: Double, viewW: Int, outUv: FloatArray)
     @JvmStatic external fun nativeUploadRgba(tex: Int, rgba: ByteArray, w: Int, h: Int, x: Int, y: Int, dw: Int, dh: Int, full: Boolean): Boolean
 }

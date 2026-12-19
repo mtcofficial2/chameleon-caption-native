@@ -81,6 +81,19 @@ std::vector<float> barsFromStereo(const float* stereo, size_t frames, int rate, 
 MixResult mixDecoded(const MixRequest& req, const std::vector<float>& clipStereo, const std::vector<float>& voiceStereo,
                      const std::vector<float>& musicStereo);
 
+// Drop decoded PCM whose presentation time is strictly before trim start (seek lands on the previous sync frame).
+int firstKeptFrame(int64_t ptsUs, int64_t startUs, int sampleRate, int frames);
+void appendKeptStereo(std::vector<float>& dst, const float* stereo, int frames, int64_t ptsUs, int sampleRate,
+                      int64_t startUs, int64_t endUs);
+
+// Insert silence holds so clip audio pauses with freeze frames. freezes are (atUs, holdUs) on the un-frozen edit.
+std::vector<float> insertFreezeSilence(const std::vector<float>& clipStereo, const std::vector<std::pair<int64_t, int64_t>>& freezes,
+                                       int rate = kMixRate);
+
+// Copy a voiceover window [inUs, outUs) onto the output bus at startOutUs. Returns frames written.
+size_t mixVoiceWindow(std::vector<float>& bus, const std::vector<float>& voiceStereo, int64_t startOutUs, int64_t inUs,
+                      int64_t outUs, float volume, int rate = kMixRate);
+
 #ifdef __ANDROID__
 MixResult mixNative(const MixRequest& req);
 std::vector<float> waveformNative(const std::string& path, int64_t startUs, int64_t endUs, int fps = kWaveFps);

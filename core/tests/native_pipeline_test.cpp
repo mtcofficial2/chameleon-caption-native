@@ -119,3 +119,47 @@ TEST(NativePipeline, TickerStripRasterAndSubtitleDirtyRect) {
   EXPECT_GE(y, 0);
   EXPECT_LE(y + dh, 1920);
 }
+
+TEST(NativePipeline, TickerLoopGeometryKeepsLabelSeparate) {
+  const int barH = tickerBarH(1080);
+  const int loopW = tickerLoopWidth("HELLO WORLD", barH);
+  EXPECT_GT(loopW, 8);
+  std::vector<uint8_t> loop(static_cast<size_t>(loopW) * barH * 4);
+  double loopPx = 0;
+  rasterTickerLoop("HELLO WORLD", barH, 0xFFD92D20u, 0xFFFFFFFFu, loop.data(), loopW, &loopPx);
+  EXPECT_NEAR(loopPx, static_cast<double>(loopW), 2.0);
+  EXPECT_EQ(loop[3], 255);
+  const int labW = tickerLabelWidth("LIVE", barH);
+  EXPECT_GT(labW, 8);
+  EXPECT_LT(labW, loopW + 200);
+  std::vector<uint8_t> badge(static_cast<size_t>(labW) * barH * 4);
+  rasterTickerLabel("LIVE", barH, 0xFFD92D20u, 0xFFFFFFFFu, badge.data(), labW);
+  EXPECT_EQ(badge[3], 255);
+  float u0 = 0, u1 = 0;
+  tickerUv(loopPx * 0.25, loopPx, 1080, u0, u1);
+  EXPECT_NEAR(u0, 0.25f, 1e-4);
+  EXPECT_GT(u1, u0);
+}
+
+TEST(NativePipeline, TrimDropFreezeSilenceAndVoiceWindow) {
+  EXPECT_EQ(firstKeptFrame(0, 0, 44100, 100), 0);
+  EXPECT_GT(firstKeptFrame(0, 100000, 44100, 10000), 4000);
+  std::vector<float> kept;
+  std::vector<float> src(20, 0.5f);
+  appendKeptStereo(kept, src.data(), 10, 0, 1000, 3000, 8000);
+  EXPECT_EQ(kept.size() / 2, 6u);  // 3ms..8ms at 1 kHz keeps frames 3..8
+
+  std::vector<float> clip(44100 * 2, 0.4f);
+  auto frozen = insertFreezeSilence(clip, {{500000, 250000}}, 44100);
+  EXPECT_EQ(frozen.size() / 2, 44100u + 44100u / 4);
+  const size_t mid = (44100 / 2 + 100) * 2;
+  EXPECT_FLOAT_EQ(frozen[mid], 0.f);
+  EXPECT_FLOAT_EQ(frozen[100], 0.4f);
+
+  std::vector<float> bus(1000 * 2, 0.f);
+  std::vector<float> voice(800 * 2, 0.2f);
+  const size_t wrote = mixVoiceWindow(bus, voice, 100000, 200000, 500000, 1.f, 1000);
+  EXPECT_EQ(wrote, 300u);
+  EXPECT_FLOAT_EQ(bus[100 * 2], 0.2f);
+  EXPECT_FLOAT_EQ(bus[0], 0.f);
+}

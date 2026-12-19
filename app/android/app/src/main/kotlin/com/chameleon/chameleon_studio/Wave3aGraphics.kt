@@ -63,6 +63,7 @@ class SlideshowExporter(
     private val fadeInSec: Double = 0.0,
     private val fadeOutSec: Double = 0.0,
     private val overlayRasters: List<OverlayRaster>? = null,
+    private val outFd: java.io.FileDescriptor? = null,
 ) {
     private val w = outW and 1.inv()
     private val h = outH and 1.inv()
@@ -104,7 +105,8 @@ class SlideshowExporter(
         val surface = encoder.createInputSurface()
         encoder.start()
         setupEgl(surface)
-        val muxer = MediaMuxer(outPath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        val muxer = if (outFd != null && android.os.Build.VERSION.SDK_INT >= 26) MediaMuxer(outFd, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            else MediaMuxer(outPath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
         var muxVideo = -1; var muxAudio = -1; var started = false
         val info = MediaCodec.BufferInfo()
         fun drain(eos: Boolean) {

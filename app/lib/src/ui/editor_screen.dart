@@ -97,7 +97,10 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
   ui.Image? _frame;
   final _frameTick = ValueNotifier<ui.Image?>(null);
   final _nativePreview = NativePreview();
-  int _nativeTick = 0;
+  final _nativeTick = ValueNotifier<int>(0);
+  int _nativeRev = -1;
+  int _nativeAnimKey = -1;
+  bool _nativeBusy = false;
   ui.Image? _exportPreview;
   final _exportStageKey = GlobalKey();
   // zero-lag drag: layers rendered once per document revision, card layer moved on the GPU
@@ -418,6 +421,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     _frame?.dispose();
     _frameTick.dispose();
     _nativePreview.dispose();
+    _nativeTick.dispose();
     _exportPreview?.dispose();
     _drag?.dispose();
     _layers?.dispose();
@@ -620,14 +624,26 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
   }
 
   void _tick(Duration _) {
-    if (_exporting) return;
+    if (_exporting) {
+      _ticker.stop();
+      return;
+    }
     final ss = s;
     if (ss is FfiSession && _nativePreview.active) {
+      final anim = captionMotionActive(ss.document) ? ss.overlayAnimStateKey((_playing && ss.document['kind'] == 'video') ? _timelineMs(ss) : _animClock.elapsedMilliseconds) : 0;
+      if (_nativeBusy || (ss.revision == _nativeRev && anim == _nativeAnimKey && _nativeTick.value > 0)) {
+        if (!_nativeBusy) _ticker.stop();
+        return;
+      }
+      _nativeBusy = true;
       final w = _previewPx.width.round().clamp(16, FfiSession.maxPreviewW);
       final h = _previewPx.height.round().clamp(16, FfiSession.maxPreviewH);
       _nativePreview.render(ss.rendererAddress, ss.documentAddress, w, h).then((ok) {
+        _nativeBusy = false;
         if (!ok || !mounted) return;
-        setState(() => _nativeTick++);
+        _nativeRev = ss.revision;
+        _nativeAnimKey = anim;
+        _nativeTick.value++;
         if (_awaitCommitFrame) {
           setState(() {
             _awaitCommitFrame = false;
@@ -635,6 +651,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
             _drag = null;
           });
         }
+        if (!captionMotionActive(ss.document) || _exporting) _ticker.stop();
       });
       return;
     }
@@ -730,9 +747,13 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
 
   /// Overlay JSON without a Dart PNG round-trip. Caption motion re-rasters in C++ on the export thread.
   Map<String, dynamic> _overlayClone(EditorSession ss, {bool transparent = false}) {
-    final clone = Map<String, dynamic>.from(ss.document);
+    final clone = jsonDecode(jsonEncode(ss.document)) as Map<String, dynamic>;
     if (hasTimedStickers(ss.document)) clone['overlays'] = untimedStickers(ss.document);
-    if (transparent) (clone['canvas'] as Map)['background'] = {'type': 'transparent'};
+    if (transparent) {
+      final canvas = Map<String, dynamic>.from(clone['canvas'] as Map);
+      canvas['background'] = {'type': 'transparent'};
+      clone['canvas'] = canvas;
+    }
     return clone;
   }
 
@@ -1452,7 +1473,10 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
                   child: ValueListenableBuilder<ui.Image?>(
                     valueListenable: _frameTick,
                     builder: (_, frame, __) => _nativePreview.textureId != null
-                        ? Texture(textureId: _nativePreview.textureId!)
+                        ? ValueListenableBuilder<int>(
+                            valueListenable: _nativeTick,
+                            builder: (_, __, ___) => Texture(textureId: _nativePreview.textureId!),
+                          )
                         : frame != null
                         ? RawImage(image: frame, fit: BoxFit.fill, filterQuality: FilterQuality.high)
                         : const Center(child: SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2))),
