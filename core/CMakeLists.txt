@@ -10,8 +10,13 @@ set(CC_SOURCES
   render/raster.cpp render/caption_motion.cpp render/renderer.cpp render/overlay_export.cpp
   video/video_plan.cpp video/exporter.cpp
   storage/store.cpp
-  audio/audio_dsp.cpp
+  audio/audio_dsp.cpp audio/audio_stream.cpp
+  common/image_ops.cpp
+  render/dynamic_overlay.cpp
   ffi/capi.cpp)
+if(ANDROID)
+  list(APPEND CC_SOURCES audio/native_audio.cpp)
+endif()
 add_library(chameleon_objects OBJECT ${CC_SOURCES})
 # Subtitle cue chunking for on-device whisper.cpp transcription (shared with the Android JNI library).
 add_library(cc_subtitle STATIC subtitle/cue_chunker.cpp)

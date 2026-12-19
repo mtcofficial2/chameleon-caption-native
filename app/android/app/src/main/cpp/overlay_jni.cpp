@@ -127,6 +127,31 @@ Java_com_chameleon_chameleon_1studio_OverlayRaster_nativeUpdateOverlayTexture(JN
   return JNI_TRUE;
 }
 
+extern "C" JNIEXPORT jobjectArray JNICALL
+Java_com_chameleon_chameleon_1studio_OverlayRaster_nativeRenderLayers(JNIEnv* env, jclass, jlong renderer, jlong doc, jint w, jint h) {
+  if (!renderer || !doc || w <= 0 || h <= 0) return nullptr;
+  const uint32_t stride = static_cast<uint32_t>(w) * 4;
+  std::vector<uint8_t> base(static_cast<size_t>(stride) * h), card(base.size()), top(base.size());
+  uint32_t ow = 0, oh = 0;
+  cc_status rc = cc_render_layers_rgba(reinterpret_cast<cc_renderer*>(renderer), reinterpret_cast<cc_document*>(doc),
+                                       static_cast<uint32_t>(w), static_cast<uint32_t>(h), base.data(), card.data(), top.data(),
+                                       stride, &ow, &oh);
+  if (rc != CC_OK || ow == 0 || oh == 0) return nullptr;
+  jclass cls = env->FindClass("[B");
+  jobjectArray out = env->NewObjectArray(3, cls, nullptr);
+  const jsize n = static_cast<jsize>(ow * oh * 4);
+  auto put = [&](int i, const std::vector<uint8_t>& src) {
+    jbyteArray a = env->NewByteArray(n);
+    env->SetByteArrayRegion(a, 0, n, reinterpret_cast<const jbyte*>(src.data()));
+    env->SetObjectArrayElement(out, i, a);
+    env->DeleteLocalRef(a);
+  };
+  put(0, base);
+  put(1, card);
+  put(2, top);
+  return out;
+}
+
 extern "C" JNIEXPORT void JNICALL
 Java_com_chameleon_chameleon_1studio_OverlayRaster_nativeClose(JNIEnv*, jclass, jlong renderer, jlong doc) {
   if (renderer) {

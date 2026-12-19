@@ -17,6 +17,7 @@ import '../app_state.dart';
 import '../crop.dart';
 import '../engine/engine.dart';
 import '../media.dart';
+import '../native_preview.dart';
 import '../phase2.dart';
 import '../phase3.dart';
 import 'phase3_widgets.dart';
@@ -95,6 +96,8 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
   final _headFocus = FocusNode();
   ui.Image? _frame;
   final _frameTick = ValueNotifier<ui.Image?>(null);
+  final _nativePreview = NativePreview();
+  int _nativeTick = 0;
   ui.Image? _exportPreview;
   final _exportStageKey = GlobalKey();
   // zero-lag drag: layers rendered once per document revision, card layer moved on the GPU
@@ -414,6 +417,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     _headFocus.dispose();
     _frame?.dispose();
     _frameTick.dispose();
+    _nativePreview.dispose();
     _exportPreview?.dispose();
     _drag?.dispose();
     _layers?.dispose();
@@ -600,7 +604,15 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
   void _requestPreview() {
     final ss = s;
     if (ss == null) return;
-    ss.requestPreview(_previewPx.width.round(), _previewPx.height.round());
+    if (ss is FfiSession) {
+      _nativePreview.ensure(_previewPx.width.round().clamp(16, 1440), _previewPx.height.round().clamp(16, 2560)).then((ok) {
+        if (ok && mounted) {
+          if (!_ticker.isActive) _ticker.start();
+          _tick(Duration.zero);
+        }
+      });
+    }
+    if (!_nativePreview.active) ss.requestPreview(_previewPx.width.round(), _previewPx.height.round());
     _sinceRequest
       ..reset()
       ..start();
@@ -609,7 +621,24 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
 
   void _tick(Duration _) {
     if (_exporting) return;
-    final f = s?.takePreview();
+    final ss = s;
+    if (ss is FfiSession && _nativePreview.active) {
+      final w = _previewPx.width.round().clamp(16, FfiSession.maxPreviewW);
+      final h = _previewPx.height.round().clamp(16, FfiSession.maxPreviewH);
+      _nativePreview.render(ss.rendererAddress, ss.documentAddress, w, h).then((ok) {
+        if (!ok || !mounted) return;
+        setState(() => _nativeTick++);
+        if (_awaitCommitFrame) {
+          setState(() {
+            _awaitCommitFrame = false;
+            _drag?.dispose();
+            _drag = null;
+          });
+        }
+      });
+      return;
+    }
+    final f = ss?.takePreview();
     if (f == null) {
       if (_sinceRequest.elapsedMilliseconds > 3000) _ticker.stop();
       return;
@@ -699,8 +728,17 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     });
   }
 
+  /// Overlay JSON without a Dart PNG round-trip. Caption motion re-rasters in C++ on the export thread.
+  Map<String, dynamic> _overlayClone(EditorSession ss, {bool transparent = false}) {
+    final clone = Map<String, dynamic>.from(ss.document);
+    if (hasTimedStickers(ss.document)) clone['overlays'] = untimedStickers(ss.document);
+    if (transparent) (clone['canvas'] as Map)['background'] = {'type': 'transparent'};
+    return clone;
+  }
+
   /// v2.2.2: MP4 overlay PNG without the timed stickers (they become separate timed layers).
   Future<String?> _untimedOverlayPng(EditorSession ss, String path) async {
+    if (captionMotionActive(ss.document)) return null;  // Kotlin throws this PNG away when C++ re-rasters
     if (!hasTimedStickers(ss.document) || ss is! FfiSession) return ss.exportPng(path);
     final clone = Map<String, dynamic>.from(jsonDecode(ss.toJson()) as Map);
     final file = clone.containsKey('document') ? (clone['document'] as Map).cast<String, dynamic>() : clone;
@@ -717,10 +755,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
   /// Overlay JSON for per-frame C++ re-raster during MP4 export (timed stickers stay separate layers).
   Future<Map<String, Object?>> _captionMotionExportArgs(EditorSession ss, {bool transparent = false}) async {
     if (!captionMotionActive(ss.document)) return const {};
-    final clone = Map<String, dynamic>.from(jsonDecode(ss.toJson()) as Map);
-    final file = clone.containsKey('document') ? (clone['document'] as Map).cast<String, dynamic>() : clone;
-    if (hasTimedStickers(ss.document)) file['overlays'] = untimedStickers(ss.document);
-    if (transparent) (file['canvas'] as Map)['background'] = {'type': 'transparent'};
+    final file = _overlayClone(ss, transparent: transparent);
     final assets = ss is FfiSession ? Map<String, String>.from(ss.assets) : <String, String>{};
     if (ss.document['kind'] == 'video') assets['__video_frame'] = 'live';
     return captionMotionExportArgs(ss.document, overlayJson: jsonEncode(file), assets: assets);
@@ -1416,7 +1451,9 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
                 RepaintBoundary(
                   child: ValueListenableBuilder<ui.Image?>(
                     valueListenable: _frameTick,
-                    builder: (_, frame, __) => frame != null
+                    builder: (_, frame, __) => _nativePreview.textureId != null
+                        ? Texture(textureId: _nativePreview.textureId!)
+                        : frame != null
                         ? RawImage(image: frame, fit: BoxFit.fill, filterQuality: FilterQuality.high)
                         : const Center(child: SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2))),
                   ),
@@ -2923,25 +2960,9 @@ Future<Map<String, Object?>> phase3ExportArgs(EditorSession c, String clip, doub
     ...wave2dExportArgs(c.document, speed),
   };
   if (anim != CardAnimation.none) {
-    final layout = c.layout();
-    final fw = (layout['frame']['width'] as num).toDouble(), fh = (layout['frame']['height'] as num).toDouble();
-    final k = math.min(1.0, 1080 / math.min(fw, fh));
-    final layers = await c.renderLayers((fw * k).round(), (fh * k).round());
-    if (layers != null) {
-      final dir = await getTemporaryDirectory();
-      final stamp = DateTime.now().microsecondsSinceEpoch;
-      final paths = <String>[];
-      for (final (name, px) in [('base', layers.base), ('card', layers.card), ('top', layers.top)]) {
-        final f = File('${dir.path}/layer_${name}_$stamp.rgba');
-        await f.writeAsBytes(px, flush: true);
-        paths.add(f.path);
-      }
-      out['layers'] = paths;
-      out['layerW'] = layers.width;
-      out['layerH'] = layers.height;
-    } else {
-      out['animation'] = 'none';
-    }
+    out['nativeLayers'] = true;
+    out['layerJson'] = jsonEncode(c.document);
+    if (c is FfiSession) out['layerAssets'] = Map<String, String>.from(c.assets);
   }
   return out;
 }

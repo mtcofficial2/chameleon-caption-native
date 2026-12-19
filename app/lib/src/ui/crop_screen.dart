@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../crop.dart';
 import 'theme.dart';
 
 /// Crop presets: (label, width / height or null for free).
@@ -128,12 +129,7 @@ class CropGeometry {
 
 /// Copies the pixel rect out of an RGBA buffer, byte for byte (lossless).
 Uint8List cropRgba(Uint8List rgba, int width, ({int x, int y, int w, int h}) r) {
-  final out = Uint8List(r.w * r.h * 4);
-  for (var row = 0; row < r.h; row++) {
-    final src = ((r.y + row) * width + r.x) * 4;
-    out.setRange(row * r.w * 4, (row + 1) * r.w * 4, rgba, src);
-  }
-  return out;
+  return cropRgbaRect(rgba, width, r.x, r.y, r.w, r.h);
 }
 
 /// Lossless crop of [path] to a new PNG at [outPath]: decoded once at full resolution,

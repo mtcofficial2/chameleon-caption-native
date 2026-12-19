@@ -269,6 +269,8 @@ class FfiSession implements EditorSession {
   final FfiEngine e;
   final Pointer<Void> h;
   final Pointer<Void> _renderer;
+  int get rendererAddress => _renderer.address;
+  int get documentAddress => h.address;
   final Pointer<Uint8> _buf = malloc<Uint8>(maxPreviewBytes);
   final Pointer<Uint32> _w = malloc<Uint32>(), _h = malloc<Uint32>();
   final Pointer<Uint64> _seq = malloc<Uint64>();
