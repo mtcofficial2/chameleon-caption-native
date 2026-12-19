@@ -34,6 +34,8 @@ class Renderer {
   void renderLayer(const Json& doc, const std::string& today, float scale, unsigned layers, Bitmap& out);
   // Exact pixel size for MP4 overlay frames: never truncates a 1 px rounding mismatch.
   void renderExact(const Json& doc, const std::string& today, int reqW, int reqH, Bitmap& out);
+  // Same rasterizer as renderExact, writing only the clipped window (x,y,w,h) in output pixels.
+  void renderExactRect(const Json& doc, const std::string& today, int reqW, int reqH, int x, int y, int cw, int ch, Bitmap& out);
   bool renderPng(const Json& doc, const std::string& today, const std::string& path);
   // Photo / background only (no caption card), used when slideshow captions are re-rastered per frame.
   bool renderBackgroundPng(const Json& doc, const std::string& today, const std::string& path);
@@ -70,4 +72,9 @@ void applyGrade(Bitmap& out, const Grade& g);
 uint64_t overlayCacheKey(const Json& doc, const std::string& today, float scale);
 // Packed (pillVisible, typedCharCount, cursorVisible) for the current caption-motion clock.
 uint64_t overlayAnimStateKey(const Json& doc);
+
+struct OverlayDirtyRect { int x = 0, y = 0, w = 0, h = 0; };
+// Dirty windows for a blink / typing state change, padded so AA edges and the caret stay inside.
+// Returns 0 when the caller should upload the full frame.
+int overlayDirtyRects(const Json& doc, uint64_t prevKey, double animMs, int reqW, int reqH, OverlayDirtyRect out[2]);
 }  // namespace cc

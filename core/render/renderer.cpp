@@ -117,7 +117,7 @@ AxisTaps axisTaps(int src, int dstLen, float o, float sc) {
 
 void blitResampled(Bitmap& out, const Image& img, float ox, float oy, float sx, float sy) {
   if (img.w <= 0 || img.h <= 0 || out.w <= 0 || out.h <= 0 || sx <= 0 || sy <= 0) return;
-  AxisTaps tx = axisTaps(img.w, out.w, ox, sx), ty = axisTaps(img.h, out.h, oy, sy);
+  AxisTaps tx = axisTaps(img.w, out.logicalW(), ox, sx), ty = axisTaps(img.h, out.logicalH(), oy, sy);
   if (tx.hi < tx.lo || ty.hi < ty.lo) return;
   std::vector<float> vrow(static_cast<size_t>(img.w) * 4);
   for (int y = ty.lo; y <= ty.hi; ++y) {
@@ -128,8 +128,9 @@ void blitResampled(Bitmap& out, const Image& img, float ox, float oy, float sx, 
       const uint8_t* sr = img.px.data() + static_cast<size_t>(ty.start[y] + k) * img.w * 4;
       for (int i = 0; i < img.w * 4; ++i) vrow[i] += sr[i] * wk;
     }
-    uint8_t* row = out.row(y);
+    if (y < out.originY || y >= out.originY + out.h) continue;
     for (int x = tx.lo; x <= tx.hi; ++x) {
+      if (x < out.originX || x >= out.originX + out.w) continue;
       int m = tx.count[x]; if (m == 0) continue;
       float acc[4] = {0, 0, 0, 0};
       for (int k = 0; k < m; ++k) {
@@ -140,7 +141,8 @@ void blitResampled(Bitmap& out, const Image& img, float ox, float oy, float sx, 
       acc[3] = std::clamp(acc[3], 0.f, 255.f);
       for (int c = 0; c < 3; ++c) acc[c] = std::clamp(acc[c], 0.f, acc[3]);  // cubic overshoot must not break premultiplied invariants
       float ia = 1.f - acc[3] / 255.f;
-      for (int c = 0; c < 4; ++c) row[x * 4 + c] = static_cast<uint8_t>(std::clamp(acc[c] + row[x * 4 + c] * ia + 0.5f, 0.f, 255.f));
+      uint8_t* row = out.at(x, y);
+      for (int c = 0; c < 4; ++c) row[c] = static_cast<uint8_t>(std::clamp(acc[c] + row[c] * ia + 0.5f, 0.f, 255.f));
     }
   }
 }
@@ -182,11 +184,10 @@ void compositeRotated(Bitmap& dst, const Bitmap& src, float cx, float cy, float 
   float a = deg * 3.14159265f / 180.f, ca = std::cos(a), sa = std::sin(a);
   float hw = src.w / 2.f, hh = src.h / 2.f;
   float ex = std::abs(ca) * hw + std::abs(sa) * hh, ey = std::abs(sa) * hw + std::abs(ca) * hh;
-  int x0 = std::max(0, static_cast<int>(std::floor(cx - ex - 1))), x1 = std::min(dst.w, static_cast<int>(std::ceil(cx + ex + 1)));
-  int y0 = std::max(0, static_cast<int>(std::floor(cy - ey - 1))), y1 = std::min(dst.h, static_cast<int>(std::ceil(cy + ey + 1)));
+  int x0 = std::max(dst.originX, static_cast<int>(std::floor(cx - ex - 1))), x1 = std::min(dst.originX + dst.w, static_cast<int>(std::ceil(cx + ex + 1)));
+  int y0 = std::max(dst.originY, static_cast<int>(std::floor(cy - ey - 1))), y1 = std::min(dst.originY + dst.h, static_cast<int>(std::ceil(cy + ey + 1)));
   auto at = [&](int x, int y, int c) -> float { if (x < 0 || y < 0 || x >= src.w || y >= src.h) return 0.f; return src.px[(static_cast<size_t>(y) * src.w + x) * 4 + c]; };
   for (int y = y0; y < y1; ++y) {
-    uint8_t* row = dst.row(y);
     for (int x = x0; x < x1; ++x) {
       float px = x + .5f - cx, py = y + .5f - cy;
       float sx = ca * px + sa * py + hw - .5f, sy = -sa * px + ca * py + hh - .5f;  // inverse rotation
@@ -196,7 +197,8 @@ void compositeRotated(Bitmap& dst, const Bitmap& src, float cx, float cy, float 
       for (int c = 0; c < 4; ++c)
         v[c] = ((at(ix, iy, c) * (1 - fx) + at(ix + 1, iy, c) * fx) * (1 - fy) + (at(ix, iy + 1, c) * (1 - fx) + at(ix + 1, iy + 1, c) * fx) * fy) * opacity;
       float ia = 1.f - std::clamp(v[3], 0.f, 255.f) / 255.f;
-      for (int c = 0; c < 4; ++c) row[x * 4 + c] = static_cast<uint8_t>(std::clamp(v[c] + row[x * 4 + c] * ia + 0.5f, 0.f, 255.f));
+      uint8_t* row = dst.at(x, y);
+      for (int c = 0; c < 4; ++c) row[c] = static_cast<uint8_t>(std::clamp(v[c] + row[c] * ia + 0.5f, 0.f, 255.f));
     }
   }
 }
@@ -613,12 +615,11 @@ void drawQuoteImage(Bitmap& b, const Image& img, float x, float y, float w, floa
   auto cov = [](float d) { return std::clamp(0.5f - d, 0.f, 1.f); };
   for (int j = 0; j < dh; ++j) {
     int py = dy + j;
-    if (py < 0 || py >= b.h) continue;
-    uint8_t* row = b.row(py);
+    if (py < b.originY || py >= b.originY + b.h) continue;
     const float* wt = ty.w.data() + static_cast<size_t>(j) * ty.maxTaps;
     for (int i = 0; i < dw; ++i) {
       int px = dx + i;
-      if (px < 0 || px >= b.w) continue;
+      if (px < b.originX || px >= b.originX + b.w) continue;
       float c4[4] = {0, 0, 0, 0};
       for (int k = 0; k < ty.count[j]; ++k) { const float* m = mid.data() + (static_cast<size_t>(ty.start[j] + k) * dw + i) * 4; for (int c = 0; c < 4; ++c) c4[c] += m[c] * wt[k]; }
       c4[3] = std::clamp(c4[3], 0.f, 255.f);
@@ -630,7 +631,7 @@ void drawQuoteImage(Bitmap& b, const Image& img, float x, float y, float w, floa
       if (inside <= 0) continue;
       float ring = std::clamp(inside - cov(d + stroke), 0.f, 1.f) * hairline.a;  // inner hairline
       float a = std::clamp(c4[3], 0.f, 255.f) / 255.f;
-      uint8_t* dpx = row + px * 4;
+      uint8_t* dpx = b.at(px, py);
       float src[4];
       for (int c = 0; c < 3; ++c) {
         float ink = (c == 0 ? hairline.r : c == 1 ? hairline.g : hairline.b) * 255.f;
@@ -647,7 +648,7 @@ void drawQuoteImage(Bitmap& b, const Image& img, float x, float y, float w, floa
 // layer 0 = "base" (shade + footer bug, under the caption), layer 1 = "header" (frame, brand, date, over the caption).
 static void drawChrome(Bitmap& b, const Json& doc, const std::string& today, TextShaper& sh, const Image* logo, int layer) {
   const Json& v = doc["video"];
-  const float W = static_cast<float>(b.w), H = static_cast<float>(b.h);
+  const float W = static_cast<float>(b.logicalW()), H = static_cast<float>(b.logicalH());
   const std::string styleId = v.value("frame", std::string("newsroom"));
   const bool minimal = styleId != "newsroom";
   const RGBA white{1, 1, 1, 1}, accent{7 / 255.f, 80 / 255.f, 173 / 255.f, 1}, cream{247 / 255.f, 244 / 255.f, 238 / 255.f, 1};
@@ -699,13 +700,12 @@ static void drawChrome(Bitmap& b, const Json& doc, const std::string& today, Tex
     if (logo && logo->w > 0) {
       circle(cx, cy, r, white);
       // Resample the logo once to the monogram size (area-averaged, no nearest-neighbour jaggies), then clip to the circle.
-      int x0 = std::max(0, (int)std::floor(x)), y0 = std::max(0, (int)std::floor(y));
-      int x1 = std::min(b.w, (int)std::ceil(x + s)), y1 = std::min(b.h, (int)std::ceil(y + s));
+      int x0 = std::max(b.originX, (int)std::floor(x)), y0 = std::max(b.originY, (int)std::floor(y));
+      int x1 = std::min(b.originX + b.w, (int)std::ceil(x + s)), y1 = std::min(b.originY + b.h, (int)std::ceil(y + s));
       if (x1 > x0 && y1 > y0) {
         Bitmap lg; lg.resize(x1 - x0, y1 - y0);
         blitResampled(lg, *logo, x - x0, y - y0, s / logo->w, s / logo->h);
         for (int yy = y0; yy < y1; ++yy) {
-          uint8_t* row = b.row(yy);
           const uint8_t* lr = lg.row(yy - y0);
           for (int xx = x0; xx < x1; ++xx) {
             float dx = xx + .5f - cx, dy = yy + .5f - cy;
@@ -713,7 +713,7 @@ static void drawChrome(Bitmap& b, const Json& doc, const std::string& today, Tex
             if (cov <= 0) continue;
             const uint8_t* sp = lr + (xx - x0) * 4;
             float a = sp[3] / 255.f * cov;
-            uint8_t* d = row + xx * 4;
+            uint8_t* d = b.at(xx, yy);
             for (int c = 0; c < 4; ++c) d[c] = static_cast<uint8_t>(std::min(255.f, sp[c] * cov + d[c] * (1 - a)));
           }
         }
@@ -782,13 +782,12 @@ static void drawChrome(Bitmap& b, const Json& doc, const std::string& today, Tex
 
   // header layer: strokeFrame() — open at the bottom-left corner by "gap", 90% white, soft shadow.
   if (v.value("showFrame", false) && (styleId == "newsroom" || styleId == "minimal")) {
-    Bitmap ring; ring.resize(b.w, b.h);
+    Bitmap ring; ring.matchClip(b);
     float r = std::min({fRadius, frameB.w / 3, frameB.h / 3}), half = fStroke / 2;
     fillRoundRect(ring, frameB.x - half, frameB.y - half, frameB.w + fStroke, frameB.h + fStroke, r + half, {1, 1, 1, 1});
     float ix = frameB.x + half, iy = frameB.y + half, iw = frameB.w - fStroke, ih = frameB.h - fStroke, ir = std::max(0.f, r - half);
-    for (int y = 0; y < ring.h; ++y) {
-      uint8_t* row = ring.row(y);
-      for (int x = 0; x < ring.w; ++x) {
+    for (int y = ring.originY; y < ring.originY + ring.h; ++y) {
+      for (int x = ring.originX; x < ring.originX + ring.w; ++x) {
         float px = x + .5f, py = y + .5f;
         float dx = std::max(std::max(ix + ir - px, px - (ix + iw - ir)), 0.f), dy = std::max(std::max(iy + ir - py, py - (iy + ih - ir)), 0.f);
         bool inX = px > ix && px < ix + iw, inY = py > iy && py < iy + ih;
@@ -796,13 +795,18 @@ static void drawChrome(Bitmap& b, const Json& doc, const std::string& today, Tex
         if (dx == 0 && dy == 0 && inX && inY) inside = 1;
         bool gapCut = px < frameB.x + fGap - half && py > frameB.y + frameB.h - fGap + half;  // the open corner
         float keep = gapCut ? 0.f : 1.f - inside;
-        for (int k = 0; k < 4; ++k) row[x * 4 + k] = static_cast<uint8_t>(row[x * 4 + k] * keep);
+        uint8_t* p = ring.at(x, y);
+        for (int k = 0; k < 4; ++k) p[k] = static_cast<uint8_t>(p[k] * keep);
       }
     }
-    Bitmap shadow; shadow.resize(b.w, b.h);
-    for (size_t i = 0; i < ring.px.size(); i += 4) {
-      int y = static_cast<int>(i / 4) / b.w;
-      if (y + 1 < b.h) shadow.px[i + 4 * b.w + 3] = static_cast<uint8_t>(ring.px[i + 3] * 0.4f);
+    Bitmap shadow; shadow.matchClip(b);
+    for (int y = ring.originY; y < ring.originY + ring.h; ++y) {
+      if (y + 1 >= b.logicalH()) continue;
+      if (!shadow.covers(ring.originX, y + 1)) continue;
+      for (int x = ring.originX; x < ring.originX + ring.w; ++x) {
+        if (!shadow.covers(x, y + 1)) continue;
+        shadow.at(x, y + 1)[3] = static_cast<uint8_t>(ring.at(x, y)[3] * 0.4f);
+      }
     }
     composite(b, shadow);
     for (size_t i = 0; i < ring.px.size(); ++i) ring.px[i] = static_cast<uint8_t>(ring.px[i] * 0.9f);
@@ -865,7 +869,7 @@ static void drawChrome(Bitmap& b, const Json& doc, const std::string& today, Tex
 // Static (non-dragged) decorations of the Wave 2 card styles, drawn under the caption.
 static void drawStyleUnder(Bitmap& b, const Json& doc, const std::string& style, const std::string& today, TextShaper& sh, float s) {
   if (doc["canvas"]["mode"] != "fixed") return;
-  const float W = static_cast<float>(b.w), H = static_cast<float>(b.h), FW = W / s;
+  const float W = static_cast<float>(b.logicalW()), H = static_cast<float>(b.logicalH()), FW = W / s;
   const RGBA accent = parseColor(accentOf(doc));
   const bool video = doc.contains("video");
   if (style == "fullBleed") verticalGradient(b, H * 0.45f, H, {0.02f, 0.02f, 0.03f, 0}, {0.02f, 0.02f, 0.03f, 0.92f});
@@ -925,7 +929,7 @@ void Renderer::drawOverlay(Bitmap& out, const Json& doc, const std::string& toda
     const RGBA accent = parseColor(accentOf(doc));
     std::string headFill = "#ffffff";
     for (auto& b : L.blocks) if (b.role == "headline") headFill = b.fill;
-    Bitmap card; card.resize(bmp->w, bmp->h);
+    Bitmap card; card.matchClip(*bmp);
     if (!styled) {
       // One card: opaque bands, each overlapping the next by a pixel, so the blue publisher bar and the white
       // headline box (and the footer band under it) touch with no photo seam from antialiased edges.
@@ -939,7 +943,7 @@ void Renderer::drawOverlay(Bitmap& out, const Json& doc, const std::string& toda
       }
     }
     else if (style == "pullQuote" || style == "minimal") fillRect(card, L.cardX * scale, L.cardY * scale, L.cardW * scale, L.cardH * scale + 1, parseColor(headFill));
-    Bitmap mask; mask.resize(bmp->w, bmp->h);
+    Bitmap mask; mask.matchClip(*bmp);
     fillRoundRect(mask, L.cardX * scale, L.cardY * scale, L.cardW * scale, L.cardH * scale, L.radius * scale, {1, 1, 1, 1});
     for (size_t i = 0; i < card.px.size(); i += 4) { unsigned m = mask.px[i + 3]; for (int k = 0; k < 4; ++k) card.px[i + k] = static_cast<uint8_t>(card.px[i + k] * m / 255); }
     composite(*bmp, card);
@@ -1082,6 +1086,100 @@ void Renderer::renderExact(const Json& doc, const std::string& today, int reqW, 
   std::fill(out.px.begin(), out.px.end(), 0);
   Image img; img.w = tmp.w; img.h = tmp.h; img.px = tmp.px;
   blitResampled(out, img, 0.f, 0.f, static_cast<float>(reqW) / std::max(1, tmp.w), static_cast<float>(reqH) / std::max(1, tmp.h));
+}
+
+void Renderer::renderExactRect(const Json& doc, const std::string& today, int reqW, int reqH, int x, int y, int cw, int ch, Bitmap& out) {
+  reqW = std::max(1, reqW); reqH = std::max(1, reqH);
+  x = std::clamp(x, 0, reqW); y = std::clamp(y, 0, reqH);
+  cw = std::clamp(cw, 0, reqW - x); ch = std::clamp(ch, 0, reqH - y);
+  out.resize(std::max(1, cw), std::max(1, ch));
+  if (cw <= 0 || ch <= 0) return;
+  Layout L = computeLayout(doc, defaultShaper());
+  float scale = static_cast<float>(reqW) / std::max(1.f, L.frameW);
+  const int natW = std::max(1, static_cast<int>(std::lround(L.frameW * scale)));
+  const int natH = std::max(1, static_cast<int>(std::lround(L.frameH * scale)));
+  if (natW != reqW || natH != reqH) {
+    Bitmap full;
+    renderExact(doc, today, reqW, reqH, full);
+    for (int row = 0; row < ch; ++row)
+      std::memcpy(out.row(row), full.row(y + row) + x * 4, static_cast<size_t>(cw) * 4);
+    return;
+  }
+  // Halo so chrome-frame shadow (1 px) and AA match the full-frame raster at the clip edge.
+  const int hx = std::max(0, x - 2), hy = std::max(0, y - 2);
+  const int hx1 = std::min(reqW, x + cw + 2), hy1 = std::min(reqH, y + ch + 2);
+  Bitmap clip;
+  clip.resizeClip(reqW, reqH, hx, hy, hx1 - hx, hy1 - hy);
+  drawBackground(doc, clip);
+  drawOverlay(clip, doc, today, scale, kLayerOverlay);
+  drawStickers(clip, doc, scale);
+  for (int row = 0; row < ch; ++row)
+    std::memcpy(out.row(row), clip.at(x, y + row), static_cast<size_t>(cw) * 4);
+  ++rasterizations_;
+}
+
+int overlayDirtyRects(const Json& doc, uint64_t prevKey, double animMs, int reqW, int reqH, OverlayDirtyRect out[2]) {
+  if (!out || reqW <= 0 || reqH <= 0) return 0;
+  Json live = doc;
+  if (animMs >= 0) live["_animMs"] = animMs;
+  const uint64_t nextKey = overlayAnimStateKey(live);
+  if (nextKey == prevKey) return 0;
+  const CaptionMotion m = captionMotionOf(live);
+  if (!m.active()) return 0;
+  Layout L = computeLayout(live, defaultShaper());
+  const float sx = static_cast<float>(reqW) / std::max(1.f, L.frameW);
+  const float sy = static_cast<float>(reqH) / std::max(1.f, L.frameH);
+  const bool prevPill = (prevKey & 1ull) != 0;
+  const bool nextPill = (nextKey & 1ull) != 0;
+  const bool prevCursor = (prevKey & 2ull) != 0;
+  const bool nextCursor = (nextKey & 2ull) != 0;
+  const int prevChars = static_cast<int>(prevKey >> 2);
+  const int nextChars = static_cast<int>(nextKey >> 2);
+  const bool pillChanged = m.card == CardMotion::BreakingNews && prevPill != nextPill;
+  const bool typeChanged = m.typing && (prevChars != nextChars || prevCursor != nextCursor);
+  auto padClamp = [&](float fx, float fy, float fw, float fh) {
+    OverlayDirtyRect r;
+    const int pad = 12;
+    int x0 = static_cast<int>(std::floor(fx * sx)) - pad;
+    int y0 = static_cast<int>(std::floor(fy * sy)) - pad;
+    int x1 = static_cast<int>(std::ceil((fx + fw) * sx)) + pad;
+    int y1 = static_cast<int>(std::ceil((fy + fh) * sy)) + pad;
+    x0 = std::clamp(x0, 0, reqW); y0 = std::clamp(y0, 0, reqH);
+    x1 = std::clamp(x1, 0, reqW); y1 = std::clamp(y1, 0, reqH);
+    r.x = x0; r.y = y0; r.w = std::max(0, x1 - x0); r.h = std::max(0, y1 - y0);
+    return r;
+  };
+  OverlayDirtyRect pill{}, bar{};
+  bool havePill = false, haveBar = false;
+  for (auto& b : L.blocks) {
+    if (b.role == "headline" && b.hasPill) {
+      pill = padClamp(b.x + b.pillX, b.y + b.pillY, b.pillW, b.pillH);
+      havePill = pill.w > 0 && pill.h > 0;
+    }
+    if (b.role == "masthead") {
+      bar = padClamp(b.x, b.y, b.w, b.h);
+      haveBar = bar.w > 0 && bar.h > 0;
+    }
+  }
+  auto overlaps = [](const OverlayDirtyRect& a, const OverlayDirtyRect& b) {
+    return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+  };
+  auto unite = [](const OverlayDirtyRect& a, const OverlayDirtyRect& b) {
+    OverlayDirtyRect u;
+    const int x0 = std::min(a.x, b.x), y0 = std::min(a.y, b.y);
+    const int x1 = std::max(a.x + a.w, b.x + b.w), y1 = std::max(a.y + a.h, b.y + b.h);
+    u.x = x0; u.y = y0; u.w = x1 - x0; u.h = y1 - y0;
+    return u;
+  };
+  int n = 0;
+  if (pillChanged && havePill) out[n++] = pill;
+  if (typeChanged && haveBar) out[n++] = bar;
+  if (n == 2 && overlaps(out[0], out[1])) { out[0] = unite(out[0], out[1]); n = 1; }
+  if (n == 0) {
+    out[0] = OverlayDirtyRect{0, 0, reqW, reqH};
+    return 1;
+  }
+  return n;
 }
 
 // Still PNG scale for a fixed-size canvas. Videos (and designs without a photo) export at the canvas pixel size. A photo post

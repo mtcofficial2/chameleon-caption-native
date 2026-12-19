@@ -180,6 +180,31 @@ cc_status cc_render_exact_rgba(cc_renderer* r, const cc_document* d, uint32_t re
     *ow = reqW; *oh = reqH;
   });
 }
+cc_status cc_render_exact_rgba_rect(cc_renderer* r, const cc_document* d, uint32_t reqW, uint32_t reqH, uint32_t x, uint32_t y, uint32_t clipW, uint32_t clipH, uint8_t* dst, uint32_t stride) {
+  return run([&] {
+    if (!r || !d || !dst || reqW == 0 || reqH == 0 || clipW == 0 || clipH == 0) throw Error(1, "bad argument");
+    Json doc; std::string today;
+    { std::lock_guard<std::mutex> l(d->m); doc = renderSnapshot(const_cast<cc_document*>(d)); today = d->ed.today(); }
+    std::lock_guard<std::mutex> l(r->r.mutex());
+    Bitmap clip;
+    r->r.renderExactRect(doc, today, static_cast<int>(reqW), static_cast<int>(reqH), static_cast<int>(x), static_cast<int>(y), static_cast<int>(clipW), static_cast<int>(clipH), clip);
+    if (clip.w != static_cast<int>(clipW) || clip.h != static_cast<int>(clipH)) throw Error(7, "exact overlay clip size mismatch");
+    if (stride < clipW * 4) throw Error(1, "stride too small");
+    for (uint32_t row = 0; row < clipH; ++row) std::memcpy(dst + size_t(row) * stride, clip.row(static_cast<int>(row)), size_t(clipW) * 4);
+  });
+}
+int32_t cc_overlay_dirty_rects(const cc_document* d, uint64_t prev_key, double anim_ms, uint32_t req_w, uint32_t req_h, int32_t* out_xywh) {
+  if (!d || !out_xywh || req_w == 0 || req_h == 0) return 0;
+  Json doc;
+  { std::lock_guard<std::mutex> l(d->m); doc = d->ed.json(); }
+  OverlayDirtyRect rects[2];
+  const int n = overlayDirtyRects(doc, prev_key, anim_ms, static_cast<int>(req_w), static_cast<int>(req_h), rects);
+  for (int i = 0; i < n; ++i) {
+    out_xywh[i * 4 + 0] = rects[i].x; out_xywh[i * 4 + 1] = rects[i].y;
+    out_xywh[i * 4 + 2] = rects[i].w; out_xywh[i * 4 + 3] = rects[i].h;
+  }
+  return n;
+}
 cc_status cc_render_background_png(cc_renderer* r, const cc_document* d, const char* out) {
   return run([&] {
     if (!r || !d || !out) throw Error(1, "null argument");

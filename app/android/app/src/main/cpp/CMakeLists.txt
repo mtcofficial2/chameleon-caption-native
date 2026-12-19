@@ -5,8 +5,9 @@ set(CHAMELEON_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../../../../.. chameleon_core_build)
 add_library(chameleon_jni SHARED texture_bridge.cpp audio_jni.cpp overlay_jni.cpp)
 set(CC_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../..)
-target_include_directories(chameleon_jni PRIVATE ${CC_ROOT}/include)
-target_link_libraries(chameleon_jni PRIVATE chameleon_core android log)
+target_include_directories(chameleon_jni PRIVATE ${CC_ROOT}/include ${CC_ROOT}/core)
+target_compile_options(chameleon_jni PRIVATE -O3 -DNDEBUG)
+target_link_libraries(chameleon_jni PRIVATE chameleon_core android log GLESv2)
 
 # ---- On-device Auto-caption: vendored whisper.cpp v1.7.4 (CPU only, NEON, no OpenMP) ----
 set(GGML_OPENMP OFF CACHE BOOL "" FORCE)        # NDK OpenMP needs libomp.so in the APK; ggml's own threadpool is enough
