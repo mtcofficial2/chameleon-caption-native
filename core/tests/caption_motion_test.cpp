@@ -20,6 +20,20 @@ static int countRedPixels(Bitmap& b, int x0, int y0, int x1, int y1) {
   return n;
 }
 
+static int countBluePixels(Bitmap& b, int x0, int y0, int x1, int y1) {
+  int n = 0;
+  x0 = std::max(0, x0); y0 = std::max(0, y0);
+  x1 = std::min(b.w, x1); y1 = std::min(b.h, y1);
+  for (int y = y0; y < y1; ++y) {
+    const uint8_t* row = b.row(y);
+    for (int x = x0; x < x1; ++x) {
+      const uint8_t* p = row + x * 4;
+      if (p[3] > 80 && p[2] > 90 && p[2] > p[0] + 40 && p[1] < 140) ++n;
+    }
+  }
+  return n;
+}
+
 static int countLitPixels(Bitmap& b, int x0, int y0, int x1, int y1) {
   int n = 0;
   x0 = std::max(0, x0); y0 = std::max(0, y0);
@@ -125,9 +139,8 @@ TEST(CaptionMotion, BreakingNewsBlinkIsCrispRedAndSpeedChangesPeriod) {
   auto off = sampleBreakingBlink(m, blinkPeriodMs(1.0) * 0.6);
   EXPECT_TRUE(on.on);
   EXPECT_FALSE(off.on);
-  EXPECT_GT(on.bar.r, 0.85f);
-  EXPECT_LT(on.bar.g, 0.2f);
-  EXPECT_LT(off.bar.r, 0.5f);
+  EXPECT_FLOAT_EQ(on.opacity, 1.f);
+  EXPECT_FLOAT_EQ(off.opacity, 0.f);
   EXPECT_GT(blinkPeriodMs(0.25), blinkPeriodMs(3.0));
   m.blinkSpeed = 3.0;
   EXPECT_NE(sampleBreakingBlink(m, 180).on, sampleBreakingBlink([&]{ CaptionMotion s = m; s.blinkSpeed = 0.25; return s; }(), 180).on);
@@ -173,21 +186,75 @@ TEST(CaptionMotion, AnimatedFramesDifferAndNoneMatchesStatic) {
   EXPECT_GT(r2.overlayRasterizations(), 1u);
 }
 
-TEST(CaptionMotion, BreakingNewsPaintsRedHeaderAndTypingRevealsPublisher) {
+TEST(CaptionMotion, BreakingNewsBlinksOnlyTheRedPillAndLeavesPublisherBarBlue) {
   Json d = validateDesign(createDocument(Kind::CaptionCard, "2026-12-12")).doc;
-  d["blocks"][0]["text"] = "CHAMELEON NEWS";
+  d["blocks"][0]["text"] = "FREE JOB OPPORTUNITIES VISIT MTC.UG ON CHROME";
+  d["blocks"][1]["text"] = "Floods hit the city";
   d["overlay"]["cardMotion"] = "breakingNews";
+  d["overlay"]["blinkSpeed"] = 1.0;
   d = validateDesign(d).doc;
+  Layout L = computeLayout(d, defaultShaper());
+  const BlockLayout* mast = nullptr;
+  const BlockLayout* head = nullptr;
+  for (auto& b : L.blocks) {
+    if (b.role == "masthead") mast = &b;
+    if (b.role == "headline") head = &b;
+  }
+  ASSERT_NE(mast, nullptr);
+  ASSERT_NE(head, nullptr);
+  ASSERT_TRUE(head->hasPill);
+  EXPECT_EQ(head->pillText, "BREAKING");
+
+  Json classic = validateDesign(createDocument(Kind::CaptionCard, "2026-12-12")).doc;
+  classic["blocks"][1]["text"] = "Floods hit the city";
+  Layout classicL = computeLayout(classic, defaultShaper());
+  const BlockLayout* classicHead = nullptr;
+  for (auto& b : classicL.blocks) if (b.role == "headline") classicHead = &b;
+  ASSERT_NE(classicHead, nullptr);
+  EXPECT_FALSE(classicHead->hasPill);
+
   d["_animMs"] = 0;
   Renderer r(2);
   auto on = r.overlay(d, "2026-12-12", 1.f);
   Bitmap onBmp = *on;
-  Layout L = computeLayout(d, defaultShaper());
-  const BlockLayout* mast = nullptr;
-  for (auto& b : L.blocks) if (b.role == "masthead") mast = &b;
-  ASSERT_NE(mast, nullptr);
-  int red = countRedPixels(onBmp, static_cast<int>(mast->x), static_cast<int>(mast->y), static_cast<int>(mast->x + mast->w), static_cast<int>(mast->y + mast->h));
-  EXPECT_GT(red, 40);
+  d["_animMs"] = blinkPeriodMs(1.0) * 0.6;
+  auto off = r.overlay(d, "2026-12-12", 1.f);
+  Bitmap offBmp = *off;
+
+  const int mx0 = static_cast<int>(mast->x), my0 = static_cast<int>(mast->y);
+  const int mx1 = static_cast<int>(mast->x + mast->w), my1 = static_cast<int>(mast->y + mast->h);
+  EXPECT_GT(countBluePixels(onBmp, mx0, my0, mx1, my1), 80);
+  EXPECT_GT(countBluePixels(offBmp, mx0, my0, mx1, my1), 80);
+  EXPECT_EQ(countRedPixels(onBmp, mx0, my0, mx1, my1), 0);
+  EXPECT_EQ(countRedPixels(offBmp, mx0, my0, mx1, my1), 0);
+
+  const int px0 = static_cast<int>(head->x + head->pillX), py0 = static_cast<int>(head->y + head->pillY);
+  const int px1 = static_cast<int>(head->x + head->pillX + head->pillW), py1 = static_cast<int>(head->y + head->pillY + head->pillH);
+  EXPECT_GT(countRedPixels(onBmp, px0, py0, px1, py1), 20);
+  EXPECT_EQ(countRedPixels(offBmp, px0, py0, px1, py1), 0);
+
+  Layout onL = computeLayout(d, defaultShaper());
+  d["_animMs"] = 0;
+  Layout stillL = computeLayout(d, defaultShaper());
+  const BlockLayout* onHead = nullptr;
+  const BlockLayout* stillHead = nullptr;
+  for (auto& b : onL.blocks) if (b.role == "headline") onHead = &b;
+  for (auto& b : stillL.blocks) if (b.role == "headline") stillHead = &b;
+  ASSERT_NE(onHead, nullptr);
+  ASSERT_NE(stillHead, nullptr);
+  EXPECT_FLOAT_EQ(onHead->padTop, stillHead->padTop);
+  EXPECT_FLOAT_EQ(onHead->h, stillHead->h);
+
+  Json tagged = validateDesign(createDocument(Kind::CaptionCard, "2026-12-12")).doc;
+  tagged["card"] = Json{{"tagPillEnabled", true}, {"tagPillText", "EXCLUSIVE"}, {"tagPillColor", "#f59e0b"}};
+  tagged["overlay"]["cardMotion"] = "breakingNews";
+  tagged = validateDesign(tagged).doc;
+  Layout taggedL = computeLayout(tagged, defaultShaper());
+  const BlockLayout* taggedHead = nullptr;
+  for (auto& b : taggedL.blocks) if (b.role == "headline") taggedHead = &b;
+  ASSERT_NE(taggedHead, nullptr);
+  ASSERT_TRUE(taggedHead->hasPill);
+  EXPECT_EQ(taggedHead->pillText, "EXCLUSIVE");
 
   Json t = validateDesign(createDocument(Kind::CaptionCard, "2026-12-12")).doc;
   t["blocks"][0]["text"] = "CHAMELEON NEWS";

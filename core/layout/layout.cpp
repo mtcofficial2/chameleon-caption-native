@@ -174,8 +174,16 @@ Layout computeLayout(const Json& doc, TextShaper& shaper) {
   for (auto& ch : pillText) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
   while (!pillText.empty() && pillText.back() == ' ') pillText.pop_back();
   while (!pillText.empty() && pillText.front() == ' ') pillText.erase(pillText.begin());
-  const bool pill = cx_.value("tagPillEnabled", false) && !pillText.empty();
-  const std::string pillColor = cx_.value("tagPillColor", std::string("#e5484d"));
+  const bool userPill = cx_.value("tagPillEnabled", false) && !pillText.empty();
+  const Json emptyOverlay = Json::object();
+  const Json& ovMotion = doc.contains("overlay") && doc["overlay"].is_object() ? doc["overlay"] : emptyOverlay;
+  const std::string motionId = ovMotion.contains("cardMotion") && ovMotion["cardMotion"].is_string() ? ovMotion["cardMotion"].get<std::string>() : std::string();
+  const bool blinkPill = motionId == "breakingNews" || motionId == "breakingNewsBlink";
+  // Breaking News Blink needs the classic small red pill even if the category badge is still Off.
+  if (blinkPill && pillText.empty()) pillText = "BREAKING";
+  const bool pill = userPill || (blinkPill && !pillText.empty());
+  std::string pillColor = cx_.value("tagPillColor", std::string("#e5484d"));
+  if (blinkPill && !userPill) pillColor = "#e5484d";
   const std::string hlColor = cx_.value("highlightColor", std::string("#facc15"));
   const std::string hlStyle = cx_.value("highlightStyle", std::string("marker")) == "text" ? "text" : "marker";
   const float frameHc = fixed && canvas["height"].is_number() ? canvas["height"].get<float>() : 0.f;

@@ -181,12 +181,11 @@ int animBucket(double ms) { return static_cast<int>(std::floor(std::max(0.0, ms)
 
 BlinkSample sampleBreakingBlink(const CaptionMotion& m, double ms) {
   BlinkSample s;
-  s.bar = parseColor("#FF1E1E");
   if (m.card != CardMotion::BreakingNews) return s;
   const double period = blinkPeriodMs(m.blinkSpeed);
   const double t = std::max(0.0, ms);
   s.on = std::fmod(t, period) < period * 0.5;
-  s.bar = parseColor(s.on ? "#FF1E1E" : "#6E0A0A");
+  s.opacity = s.on ? 1.f : 0.f;
   return s;
 }
 

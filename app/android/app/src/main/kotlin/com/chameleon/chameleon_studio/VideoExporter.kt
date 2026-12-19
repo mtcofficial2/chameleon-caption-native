@@ -119,7 +119,7 @@ class VideoExporter(
     private val crop: FrameCrop = FrameCrop.identity,
     private val origW: Int = 0,
     private val origH: Int = 0,
-    /** v2.5.1: live C++ overlay raster when Breaking News blink or publisher typing is active. */
+    /** v2.5.2: live C++ overlay raster when the BREAKING pill blink or publisher typing is active. */
     private val overlayRaster: OverlayRaster? = null,
 ) {
     private val introUs: Long = stinger?.introUs ?: 0L

@@ -358,7 +358,7 @@ class FfiSession implements EditorSession {
     f(h, ms == null ? -1.0 : ms.toDouble());
   }
 
-  /// v2.5.1: caption-card animation clock (ms) for Breaking News blink and publisher typing. Null uses the sticker playhead / poster frame.
+  /// v2.5.2: caption-card animation clock (ms) for the BREAKING pill blink and publisher typing. Null uses the sticker playhead / poster frame.
   void setAnimMs(int? ms) {
     final f = openCoreLibrary().lookupFunction<Void Function(Pointer<Void>, Double), void Function(Pointer<Void>, double)>('cc_document_set_anim_ms');
     f(h, ms == null ? -1.0 : ms.toDouble());

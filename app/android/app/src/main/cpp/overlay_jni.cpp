@@ -1,5 +1,5 @@
 // JNI: re-raster the C++ caption overlay at a timeline time so MP4 export stays frame-accurate
-// when Breaking News blink or publisher typing is active.
+// when the BREAKING pill blink or publisher typing is active.
 #include <jni.h>
 #include <string>
 #include <vector>

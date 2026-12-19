@@ -1,6 +1,6 @@
 import 'dart:math' as math;
 
-/// v2.5.1 caption-card motion: red Breaking News blink + publisher typing. Mirrors core/render/caption_motion.*.
+/// v2.5.2 caption-card motion: blink the small red BREAKING pill + publisher typing. Mirrors core/render/caption_motion.*.
 
 enum CardMotion {
   none('none', 'Off'),

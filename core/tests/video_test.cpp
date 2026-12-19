@@ -79,8 +79,8 @@ TEST(VideoFfmpeg, EndToEndMp4Export) {
   cc_export_job_free(job);
   cc_video_info out{};
   ASSERT_EQ(cc_video_probe(dst.c_str(), &out), CC_OK);
-  EXPECT_EQ(out.width, 360);   // never upscaled
-  EXPECT_EQ(out.height, 640);
+  EXPECT_EQ(out.width, 1080);   // captions stay sharp on the 1080 canvas
+  EXPECT_EQ(out.height, 1920);
   EXPECT_NEAR(out.duration_s, 2.0, 0.3);
   cc_renderer_free(r); cc_document_free(d);
 }
