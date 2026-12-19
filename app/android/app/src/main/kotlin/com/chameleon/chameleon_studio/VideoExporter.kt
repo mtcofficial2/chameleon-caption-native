@@ -732,7 +732,7 @@ class VideoExporter(
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0); GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tickTex)
         GLES20.glUniform1i(GLES20.glGetUniformLocation(overlayProgram, "uTex"), 0)
         GLES20.glUniform1f(GLES20.glGetUniformLocation(overlayProgram, "uAlpha"), 1f)
-        val top = -1f + bmp.height * 2f / h
+        val top = -1f + tickBmp!!.height * 2f / h
         drawQuad(overlayProgram, fb(quadPos, -1f, -1f, 1f, -1f, -1f, top, 1f, top), fb(quadUv, 0f, 1f, 1f, 1f, 0f, 0f, 1f, 0f))
     }
 
