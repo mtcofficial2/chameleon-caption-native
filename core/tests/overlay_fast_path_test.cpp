@@ -2,9 +2,11 @@
 #include <chrono>
 #include <cstring>
 #include <string>
+#include <thread>
 #include <vector>
 #include "chameleon_core.h"
 #include "document/document.hpp"
+#include "layout/layout.hpp"
 #include "layout/layout.hpp"
 #include "render/caption_motion.hpp"
 #include "render/overlay_export.hpp"
@@ -200,6 +202,59 @@ TEST(OverlayFastPath, CApiRectMatchesExactOverlay) {
     for (int x = 0; x < xywh[2] * 4; ++x)
       if (clip[static_cast<size_t>(y) * xywh[2] * 4 + x] != fullOff[static_cast<size_t>(xywh[1] + y) * 270 * 4 + xywh[0] * 4 + x]) ++bad;
   EXPECT_EQ(bad, 0);
+  cc_renderer_free(r);
+  cc_document_free(d);
+}
+
+TEST(OverlayFastPath, DirtyRectMismatchAspectNoFullFrameFallback) {
+  Json doc = videoDoc(true, false, false);
+  doc["_animMs"] = 0;
+  Renderer r(2);
+  r.setAsset("__video_frame", "live");
+  const int W = 1080, H = 1350;  // 4:5 request of a 9:16 canvas: native height != reqH
+  OverlayDirtyRect rects[2];
+  const uint64_t prev = overlayAnimStateKey(doc);
+  const int n = overlayDirtyRects(doc, prev, blinkPeriodMs(1.0) * 0.6, W, H, rects);
+  ASSERT_GE(n, 1);
+  EXPECT_LT(rects[0].w * rects[0].h, W * H);
+  doc["_animMs"] = blinkPeriodMs(1.0) * 0.6;
+  Bitmap off, clip;
+  r.renderExact(doc, "2026-12-12", W, H, off);
+  r.renderExactRect(doc, "2026-12-12", W, H, rects[0].x, rects[0].y, rects[0].w, rects[0].h, clip);
+  EXPECT_EQ(clip.w, rects[0].w);
+  EXPECT_EQ(clip.h, rects[0].h);
+  expectRectMatches(off, clip, rects[0].x, rects[0].y);
+}
+
+TEST(OverlayFastPath, LayoutCacheAndStateKeySkip) {
+  resetLayoutCacheStats();
+  Json doc = videoDoc(true, true, false);
+  doc["_animMs"] = 0;
+  const uint64_t misses0 = layoutCacheMisses();
+  Layout a = cachedLayout(doc, defaultShaper(), 7, 1080, 1920);
+  Layout b = cachedLayout(doc, defaultShaper(), 7, 1080, 1920);
+  EXPECT_EQ(a.blocks.size(), b.blocks.size());
+  EXPECT_EQ(layoutCacheMisses(), misses0 + 1);
+  EXPECT_GE(layoutCacheHits(), 1u);
+
+  OverlayDirtyRect rects[2];
+  const uint64_t key = overlayAnimStateKey(doc);
+  EXPECT_EQ(overlayDirtyRects(doc, key, 40, 1080, 1920, rects), 0);
+
+  cc_document* d = cc_document_new(CC_KIND_VIDEO);
+  cc_renderer* r = cc_renderer_new(2);
+  cc_renderer_set_asset(r, "__video_frame", "live");
+  ASSERT_EQ(cc_preview_request(r, d, 270, 480), CC_OK);
+  std::vector<uint8_t> buf(270 * 480 * 4);
+  uint32_t w = 0, h = 0;
+  uint64_t seq1 = 0, seq2 = 0;
+  double ms = 0;
+  for (int i = 0; i < 200 && cc_preview_copy(r, 0, buf.data(), buf.size(), &w, &h, &seq1, &ms) == 0; ++i)
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  ASSERT_GT(seq1, 0u);
+  ASSERT_EQ(cc_preview_request(r, d, 270, 480), CC_OK);
+  std::this_thread::sleep_for(std::chrono::milliseconds(80));
+  EXPECT_EQ(cc_preview_copy(r, seq1, buf.data(), buf.size(), &w, &h, &seq2, &ms), 0);
   cc_renderer_free(r);
   cc_document_free(d);
 }

@@ -11,13 +11,30 @@
 #include "video/video.hpp"
 
 using namespace cc;
-struct cc_document { EditableDocument ed; mutable std::mutex m; double timeMs = -1; double animMs = -1; explicit cc_document(Json d) : ed(std::move(d)) {} };
-static Json renderSnapshot(cc_document* d) {
-  Json doc = d->timeMs >= 0 ? timeFilteredDoc(d->ed.json(), d->timeMs) : d->ed.json();
+struct cc_document {
+  EditableDocument ed;
+  mutable std::mutex m;
+  double timeMs = -1;
+  double animMs = -1;
+  Json snap;
+  uint64_t snapRev = 0;
+  double snapTime = -2, snapAnim = -2;
+  bool snapValid = false;
+  explicit cc_document(Json d) : ed(std::move(d)) {}
+};
+static const Json& renderSnapshotRef(cc_document* d) {
+  const uint64_t rev = d->ed.revision();
+  if (d->snapValid && d->snapRev == rev && d->snapTime == d->timeMs && d->snapAnim == d->animMs) return d->snap;
+  d->snap = d->timeMs >= 0 ? timeFilteredDoc(d->ed.json(), d->timeMs) : d->ed.json();
   double anim = d->animMs >= 0 ? d->animMs : d->timeMs;
-  if (anim >= 0) doc["_animMs"] = anim;
-  return doc;
+  if (anim >= 0) d->snap["_animMs"] = anim;
+  d->snapRev = rev;
+  d->snapTime = d->timeMs;
+  d->snapAnim = d->animMs;
+  d->snapValid = true;
+  return d->snap;
 }
+static Json renderSnapshot(cc_document* d) { return renderSnapshotRef(d); }
 struct cc_renderer {
   Renderer r;
   // latest-wins preview worker
@@ -40,7 +57,13 @@ struct cc_renderer {
         r.renderFull(doc, today, scale, *lease);
         double dt = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         std::lock_guard<std::mutex> l(pm);
-        frame.assign(lease->px.begin(), lease->px.end()); fw = lease->w; fh = lease->h; ms = dt; ++seq;  // renderFull sizes the bitmap
+        const bool same = fw == static_cast<uint32_t>(lease->w) && fh == static_cast<uint32_t>(lease->h) &&
+                          frame.size() == lease->px.size() &&
+                          (frame.empty() || std::memcmp(frame.data(), lease->px.data(), frame.size()) == 0);
+        ms = dt;
+        if (!same) {
+          frame.assign(lease->px.begin(), lease->px.end()); fw = lease->w; fh = lease->h; ++seq;  // unchanged pixels keep the previous sequence
+        }
       } catch (...) {}
     }
   }
@@ -170,7 +193,7 @@ cc_status cc_render_exact_rgba(cc_renderer* r, const cc_document* d, uint32_t re
   return run([&] {
     if (!r || !d || !dst || !ow || !oh || reqW == 0 || reqH == 0) throw Error(1, "bad argument");
     Json doc; std::string today;
-    { std::lock_guard<std::mutex> l(d->m); doc = renderSnapshot(const_cast<cc_document*>(d)); today = d->ed.today(); }
+    { std::lock_guard<std::mutex> l(d->m); doc = renderSnapshotRef(const_cast<cc_document*>(d)); today = d->ed.today(); }
     std::lock_guard<std::mutex> l(r->r.mutex());
     auto lease = r->r.pool().acquire(static_cast<int>(reqW), static_cast<int>(reqH));
     r->r.renderExact(doc, today, static_cast<int>(reqW), static_cast<int>(reqH), *lease);
@@ -184,7 +207,7 @@ cc_status cc_render_exact_rgba_rect(cc_renderer* r, const cc_document* d, uint32
   return run([&] {
     if (!r || !d || !dst || reqW == 0 || reqH == 0 || clipW == 0 || clipH == 0) throw Error(1, "bad argument");
     Json doc; std::string today;
-    { std::lock_guard<std::mutex> l(d->m); doc = renderSnapshot(const_cast<cc_document*>(d)); today = d->ed.today(); }
+    { std::lock_guard<std::mutex> l(d->m); doc = renderSnapshotRef(const_cast<cc_document*>(d)); today = d->ed.today(); }
     std::lock_guard<std::mutex> l(r->r.mutex());
     Bitmap clip;
     r->r.renderExactRect(doc, today, static_cast<int>(reqW), static_cast<int>(reqH), static_cast<int>(x), static_cast<int>(y), static_cast<int>(clipW), static_cast<int>(clipH), clip);
@@ -195,10 +218,12 @@ cc_status cc_render_exact_rgba_rect(cc_renderer* r, const cc_document* d, uint32
 }
 int32_t cc_overlay_dirty_rects(const cc_document* d, uint64_t prev_key, double anim_ms, uint32_t req_w, uint32_t req_h, int32_t* out_xywh) {
   if (!d || !out_xywh || req_w == 0 || req_h == 0) return 0;
-  Json doc;
-  { std::lock_guard<std::mutex> l(d->m); doc = d->ed.json(); }
   OverlayDirtyRect rects[2];
-  const int n = overlayDirtyRects(doc, prev_key, anim_ms, static_cast<int>(req_w), static_cast<int>(req_h), rects);
+  int n = 0;
+  {
+    std::lock_guard<std::mutex> l(d->m);
+    n = overlayDirtyRects(d->ed.json(), prev_key, anim_ms, static_cast<int>(req_w), static_cast<int>(req_h), rects);
+  }
   for (int i = 0; i < n; ++i) {
     out_xywh[i * 4 + 0] = rects[i].x; out_xywh[i * 4 + 1] = rects[i].y;
     out_xywh[i * 4 + 2] = rects[i].w; out_xywh[i * 4 + 3] = rects[i].h;
@@ -254,10 +279,10 @@ void cc_document_set_time_ms(cc_document* d, double ms) { if (!d) return; std::l
 void cc_document_set_anim_ms(cc_document* d, double ms) { if (!d) return; std::lock_guard<std::mutex> l(d->m); d->animMs = ms; }
 uint64_t cc_overlay_anim_state_key(const cc_document* d, double anim_ms) {
   if (!d) return 0;
-  Json doc;
-  { std::lock_guard<std::mutex> l(d->m); doc = d->ed.json(); }
-  if (anim_ms >= 0) doc["_animMs"] = anim_ms;
-  return overlayAnimStateKey(doc);
+  std::lock_guard<std::mutex> l(d->m);
+  Json live = d->ed.json();
+  if (anim_ms >= 0) live["_animMs"] = anim_ms;
+  return overlayAnimStateKey(live);
 }
 cc_status cc_render_stickers_png(cc_renderer* r, const cc_document* d, const char* ids_json, const char* out) {
   return run([&] {

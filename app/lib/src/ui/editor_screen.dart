@@ -56,14 +56,14 @@ import 'wave3d_widgets.dart';
 import 'voiceover_track.dart';
 import '../caption_motion.dart';
 
-/// Pixel size the live editor preview is rendered at: the stage's on-screen size x devicePixelRatio (1 canvas pixel per device pixel), but never below
-/// 1080 px wide (supersampled, so captions and photos stay razor-sharp even on low-DPI screens) and never above 1440 x 2560 so editing stays fast.
+/// Pixel size the live editor preview is rendered at: the stage's on-screen size x devicePixelRatio, capped around
+/// 720–900 px wide so interactive editing stays silky. MP4 / PNG export stays 1080 sharp.
 Size previewRenderSize(double stageW, double stageH, double dpr) {
   if (stageW <= 0 || stageH <= 0) return const Size(16, 16);
-  var w = (stageW * dpr).clamp(1080.0, FfiSession.maxPreviewW.toDouble());
+  var w = (stageW * dpr).clamp(360.0, 900.0);
   var h = w * stageH / stageW;
-  if (h > FfiSession.maxPreviewH) {
-    h = FfiSession.maxPreviewH.toDouble();
+  if (h > 1600) {
+    h = 1600;
     w = h * stageW / stageH;
   }
   return Size(w.roundToDouble(), h.roundToDouble());
@@ -94,6 +94,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
   final _pub = TextEditingController();
   final _headFocus = FocusNode();
   ui.Image? _frame;
+  final _frameTick = ValueNotifier<ui.Image?>(null);
   ui.Image? _exportPreview;
   final _exportStageKey = GlobalKey();
   // zero-lag drag: layers rendered once per document revision, card layer moved on the GPU
@@ -105,6 +106,8 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
   final _liveScale = ValueNotifier<int?>(null);
   Timer? _save;
   Timer? _animPreview;
+  Timer? _typePreview;
+  int _lastAnimKey = -1;
   final _animClock = Stopwatch()..start();
   EditorSession? _bound;
   Size _previewPx = const Size(540, 960);
@@ -401,6 +404,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     _ticker.dispose();
     _save?.cancel();
     _animPreview?.cancel();
+    _typePreview?.cancel();
     _warm?.cancel();
     _poll?.cancel();
     _video?.dispose();
@@ -409,6 +413,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     _pub.dispose();
     _headFocus.dispose();
     _frame?.dispose();
+    _frameTick.dispose();
     _exportPreview?.dispose();
     _drag?.dispose();
     _layers?.dispose();
@@ -428,6 +433,8 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     _head.text = _text(ss, 'headline');
     _pub.text = _text(ss, 'masthead');
     _frame = null;
+    _frameTick.value = null;
+    _lastAnimKey = -1;
     _drag?.dispose();
     _drag = null;
     _layers?.dispose();
@@ -607,23 +614,23 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
       if (_sinceRequest.elapsedMilliseconds > 3000) _ticker.stop();
       return;
     }
-    final latency = _sinceRequest.elapsedMicroseconds / 1000.0;
-    debugPrint('[chameleon] CC_PREVIEW ${f.width}x${f.height} render=${f.renderMs.toStringAsFixed(1)}ms edit->frame=${latency.toStringAsFixed(1)}ms');
     ui.decodeImageFromPixels(f.rgba, f.width, f.height, ui.PixelFormat.rgba8888, (img) {
       if (!mounted) {
         img.dispose();
         return;
       }
-      setState(() {
-        _frame?.dispose();
-        _frame = img;
-        if (_awaitCommitFrame) {
-          // the single post-release render is here: hand the stage back from the moved layer
+      final prev = _frame;
+      _frame = img;
+      _frameTick.value = img;
+      prev?.dispose();
+      if (_awaitCommitFrame) {
+        // the single post-release render is here: hand the stage back from the moved layer
+        setState(() {
           _awaitCommitFrame = false;
           _drag?.dispose();
           _drag = null;
-        }
-      });
+        });
+      }
       _warmLayers();
     });
   }
@@ -654,19 +661,29 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
 
   /// Live caption-card motion: playback time while the clip plays, otherwise a gentle preview clock.
   void _syncAnimPreview() {
+    if (_exporting) {
+      _animPreview?.cancel();
+      _animPreview = null;
+      return;
+    }
     final ss = s;
     if (ss is! FfiSession) return;
     if (!captionMotionActive(ss.document)) {
       _animPreview?.cancel();
       _animPreview = null;
       ss.setAnimMs(null);
+      _lastAnimKey = -1;
       return;
     }
     final ms = (_playing && ss.document['kind'] == 'video') ? _timelineMs(ss) : _animClock.elapsedMilliseconds;
-    ss.setAnimMs(ms);
-    _requestPreview();
+    final key = ss.overlayAnimStateKey(ms);
+    if (key != _lastAnimKey) {
+      _lastAnimKey = key;
+      ss.setAnimMs(ms);
+      _requestPreview();
+    }
     _animPreview ??= Timer.periodic(const Duration(milliseconds: 33), (_) {
-      if (!mounted) return;
+      if (!mounted || _exporting) return;
       final cur = s;
       if (cur is! FfiSession || !captionMotionActive(cur.document)) {
         _animPreview?.cancel();
@@ -674,6 +691,9 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
         return;
       }
       final t = (_playing && cur.document['kind'] == 'video') ? _timelineMs(cur) : _animClock.elapsedMilliseconds;
+      final next = cur.overlayAnimStateKey(t);
+      if (next == _lastAnimKey) return;
+      _lastAnimKey = next;
       cur.setAnimMs(t);
       _requestPreview();
     });
@@ -766,6 +786,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
   }
 
   void _changed() {
+    _lastAnimKey = -1;
     _syncTimedPreview();
     _syncAnimPreview();
     _requestPreview();
@@ -941,7 +962,8 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
         final next = remapHighlight(highlightOf(ss.document), value);
         ss.set('/overlay/publisherHighlight', next.active ? next.toJson() : {'indices': <int>[], 'words': <String>[], 'color': next.color, 'style': next.style.id});
       }
-      _changed();
+      _typePreview?.cancel();
+      _typePreview = Timer(const Duration(milliseconds: 80), _changed);
     }
   }
 
@@ -1390,10 +1412,15 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
               if (isVideo && v != null) VignetteOverlay(grade: gradeOf(ss.document)),
               if (_showLayers)
                 ..._layerStack()
-              else if (_frame != null)
-                RawImage(image: _frame, fit: BoxFit.fill, filterQuality: FilterQuality.high)
               else
-                const Center(child: SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2))),
+                RepaintBoundary(
+                  child: ValueListenableBuilder<ui.Image?>(
+                    valueListenable: _frameTick,
+                    builder: (_, frame, __) => frame != null
+                        ? RawImage(image: frame, fit: BoxFit.fill, filterQuality: FilterQuality.high)
+                        : const Center(child: SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2))),
+                  ),
+                ),
               ValueListenableBuilder<int?>(
                 valueListenable: _liveScale,
                 builder: (context, pct, _) => pct == null

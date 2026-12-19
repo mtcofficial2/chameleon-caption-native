@@ -3,7 +3,6 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
-import 'package:chameleon_studio/src/engine/engine.dart';
 import 'package:chameleon_studio/src/post_importer.dart';
 import 'package:chameleon_studio/src/ui/editor_screen.dart' show previewRenderSize;
 import 'package:chameleon_studio/src/x_blog.dart';
@@ -32,21 +31,20 @@ Uint8List _fakeJpeg(int n) {
 
 void main() {
   group('live editor preview resolution', () {
-    test('renders at stage px x devicePixelRatio, at least 1080 wide, never above 1440 x 2560', () {
-      // AQUOS R7-like: 9:16 stage ~360 x 640 dp at dpr 3.5 -> 1260 x 2240 (not the old 720 cap)
+    test('caps live preview around 720-900 px wide and keeps export independent', () {
+      // AQUOS R7-like: 9:16 stage ~360 x 640 dp at dpr 3.5 -> capped at 900 wide
       final a = previewRenderSize(360, 640, 3.5);
-      expect(a.width, 1260);
-      expect(a.height, 2240);
-      // low-DPI screens are supersampled up to 1080 wide
+      expect(a.width, 900);
+      expect(a.height, 1600);
+      // low-DPI screens follow the stage physical width
       final b = previewRenderSize(300, 533, 1.0);
-      expect(b.width, 1080);
+      expect(b.width, 360);
       expect((b.height / b.width - 533 / 300).abs(), lessThan(0.01));
-      // huge stages are capped and keep their aspect
+      // huge stages stay inside the live-preview cap and keep their aspect
       final c = previewRenderSize(500, 1000, 4.0);
-      expect(c.width, lessThanOrEqualTo(FfiSession.maxPreviewW));
-      expect(c.height, lessThanOrEqualTo(FfiSession.maxPreviewH));
+      expect(c.width, lessThanOrEqualTo(900));
+      expect(c.height, lessThanOrEqualTo(1600));
       expect((c.height / c.width - 2).abs(), lessThan(0.01));
-      expect(FfiSession.maxPreviewW, greaterThanOrEqualTo(1440));
     });
   });
 

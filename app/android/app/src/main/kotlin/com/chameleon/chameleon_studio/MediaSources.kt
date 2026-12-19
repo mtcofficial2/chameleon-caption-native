@@ -195,9 +195,11 @@ class WavPcmStream(file: File, private val wav: WavInfo, startUs: Long, endUs: L
     private val firstFrame = (startUs.coerceAtLeast(0) * wav.rate / 1_000_000).coerceIn(0, totalFrames)
     private val lastFrame = if (endUs == Long.MAX_VALUE || endUs <= 0) totalFrames else (endUs * wav.rate / 1_000_000).coerceIn(firstFrame, totalFrames)
     private var next = firstFrame  // next source frame to read from the file
-    private var buf = FloatArray(1 shl 14)
+    private var buf = ShortArray(1 shl 14)
     private var bufFrames = 0
-    private var pos = 0.0
+    private val resampler = AudioDsp.resampleCreate(wav.rate, 2, 44100, 2, speed)
+    private val nativeOut = FloatArray(4096 * 2)
+    private val pushChunk = ShortArray(4096 * 2)
     private val io = ByteArray(4096 * frameBytes)
 
     private fun pump(): Boolean {
@@ -214,36 +216,55 @@ class WavPcmStream(file: File, private val wav: WavInfo, startUs: Long, endUs: L
         if ((bufFrames + frames) * 2 > buf.size) buf = buf.copyOf(maxOf(buf.size * 2, (bufFrames + frames) * 2))
         val bb = ByteBuffer.wrap(io, 0, frames * frameBytes).order(ByteOrder.LITTLE_ENDIAN)
         for (i in 0 until frames) {
-            val l = bb.getShort(i * frameBytes) / 32768f
-            val r = if (wav.channels > 1) bb.getShort(i * frameBytes + 2) / 32768f else l
+            val l = bb.getShort(i * frameBytes)
+            val r = if (wav.channels > 1) bb.getShort(i * frameBytes + 2) else l
             buf[bufFrames * 2] = l; buf[bufFrames * 2 + 1] = r; bufFrames++
         }
         next += frames
         return true
     }
 
+    private fun flushPush() {
+        if (bufFrames <= 0) return
+        var off = 0
+        while (off < bufFrames) {
+            val n = minOf(4096, bufFrames - off)
+            System.arraycopy(buf, off * 2, pushChunk, 0, n * 2)
+            AudioDsp.resamplePushI16(resampler, pushChunk, n, 2)
+            off += n
+        }
+        bufFrames = 0
+    }
+
     override fun read(out: FloatArray, frames: Int): Int {
-        val step = wav.rate.toDouble() / AudioMixer.RATE * speed
         var n = 0
         while (n < frames) {
-            val i = pos.toInt()
-            if (i + 1 < bufFrames) {
-                val f = (pos - i).toFloat()
-                out[n * 2] = buf[i * 2] + (buf[i * 2 + 2] - buf[i * 2]) * f
-                out[n * 2 + 1] = buf[i * 2 + 1] + (buf[i * 2 + 3] - buf[i * 2 + 1]) * f
-                n++; pos += step
+            val want = minOf(frames - n, nativeOut.size / 2)
+            var got = AudioDsp.resamplePullF32(resampler, nativeOut, want)
+            if (got > 0) {
+                System.arraycopy(nativeOut, 0, out, n * 2, got * 2)
+                n += got
                 continue
             }
-            val drop = minOf(i, bufFrames)
-            if (drop > 0) { System.arraycopy(buf, drop * 2, buf, 0, (bufFrames - drop) * 2); bufFrames -= drop; pos -= drop }
+            flushPush()
+            got = AudioDsp.resamplePullF32(resampler, nativeOut, want)
+            if (got > 0) {
+                System.arraycopy(nativeOut, 0, out, n * 2, got * 2)
+                n += got
+                continue
+            }
             if (!pump()) {
-                // flush the final frame so the tail isn't lost
-                if (bufFrames == 1 && pos < 1.0) { out[n * 2] = buf[0]; out[n * 2 + 1] = buf[1]; n++; bufFrames = 0 }
+                if (bufFrames == 1) {
+                    AudioDsp.resamplePushI16(resampler, shortArrayOf(buf[0], buf[1], buf[0], buf[1]), 2, 2)
+                    bufFrames = 0
+                    got = AudioDsp.resamplePullF32(resampler, nativeOut, want)
+                    if (got > 0) { System.arraycopy(nativeOut, 0, out, n * 2, got * 2); n += got }
+                }
                 break
             }
         }
         return n
     }
 
-    override fun release() { runCatching { raf.close() } }
+    override fun release() { AudioDsp.resampleFree(resampler); runCatching { raf.close() } }
 }

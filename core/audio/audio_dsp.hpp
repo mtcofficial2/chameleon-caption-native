@@ -126,4 +126,42 @@ std::vector<float> waveformEnvelope(const float* mono, size_t frames, int rate, 
 struct CleanupOptions { bool highPass = true, denoise = true, normalize = true; double targetLufs = kTargetLufs, ceilingDb = kCeilingDb; };
 void cleanupPcm16(std::vector<int16_t>& pcm, int channels, int rate, const CleanupOptions& o = {});
 
+// v2.5.5 export hot path: streaming linear PCM resample, multi-track mix, gain/fade ramps, tanh soft limiter.
+// Operates on interleaved int16 or float; designed for -O3 auto-vectorization.
+struct LinearResampler {
+  int srcRate = 44100, srcCh = 2, dstRate = 44100, dstCh = 2;
+  double speed = 1.0;
+  double pos = 0.0;
+  std::vector<float> src;  // interleaved dstCh frames held for interpolation
+  int srcFrames = 0;
+  void reset(int inRate, int inCh, int outRate, int outCh, double playSpeed);
+  void pushFloat(const float* interleaved, int frames);
+  void pushI16(const int16_t* interleaved, int frames, int channels);
+  int pullFloat(float* out, int maxFrames);
+  int pullI16(int16_t* out, int maxFrames);
+  bool needsMore() const;
+};
+
+// Linear resample of a contiguous source block. Returns frames written. `pos` is the fractional
+// source-frame cursor and is advanced in place so successive blocks stay continuous.
+int resampleLinearF32(const float* src, int srcFrames, int channels, double srcRate, float* dst, int dstFrames,
+                      double dstRate, double speed, double* pos);
+int resampleLinearI16(const int16_t* src, int srcFrames, int srcCh, double srcRate, int16_t* dst, int dstFrames,
+                      int dstCh, double dstRate, double speed, double* pos);
+
+double fadeGainAt(double t, double total, double fadeIn, double fadeOut);
+float softLimitSample(float x);
+
+// Mix clip + voiceover (+ optional music) into `out` (interleaved stereo float). Missing tracks are treated as silence.
+void mixStereoF32(const float* clip, const float* voice, const float* music, float* out, int frames,
+                  float clipGain, float voiceGain, float musicGain);
+void mixStereoI16(const int16_t* clip, const int16_t* voice, const int16_t* music, int16_t* out, int frames,
+                  float clipGain, float voiceGain, float musicGain);
+
+// Gain + fade ramp + tanh soft limiter, writing interleaved stereo int16 PCM.
+void processAudioBlockF32(const float* in, int16_t* out, int frames, int channels, float gain,
+                          double t0, double totalSec, double fadeIn, double fadeOut);
+void processAudioBlockI16(const int16_t* in, int16_t* out, int frames, int channels, float gain,
+                          double t0, double totalSec, double fadeIn, double fadeOut);
+
 }  // namespace cc::audio

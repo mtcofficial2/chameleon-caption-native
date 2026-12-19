@@ -1,6 +1,7 @@
 #pragma once
 #include <algorithm>
 #include <atomic>
+#include <list>
 #include <map>
 #include <mutex>
 #include "layout/layout.hpp"
@@ -61,6 +62,8 @@ class Renderer {
   uint64_t overlayKey_ = 0;
   std::shared_ptr<const Bitmap> overlay_;
   std::map<uint64_t, std::shared_ptr<const Bitmap>> overlayBank_;  // blink keeps 2 frames; typing keeps recent states
+  std::list<uint64_t> overlayLru_;
+  size_t overlayBankBytes_ = 0;
   std::atomic<uint64_t> rasterizations_{0};
   std::mutex m_;
 };

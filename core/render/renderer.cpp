@@ -35,7 +35,7 @@ uint64_t overlayCacheKey(const Json& doc, const std::string& today, float scale)
 void Renderer::setAsset(const std::string& id, const std::string& path) {
   std::lock_guard<std::mutex> l(m_);
   assetPaths_[id] = path;
-  if (id.rfind("__", 0) != 0) { overlay_.reset(); overlayBank_.clear(); }  // a logo / quote file arrived: re-rasterize (video frames never do)
+  if (id.rfind("__", 0) != 0) { overlay_.reset(); overlayBank_.clear(); overlayLru_.clear(); overlayBankBytes_ = 0; }  // a logo / quote file arrived: re-rasterize (video frames never do)
   for (auto it = assetCache_.begin(); it != assetCache_.end();) it = it->first.rfind(id + "@", 0) == 0 ? assetCache_.erase(it) : std::next(it);
 }
 
@@ -903,7 +903,7 @@ static bool styledCard(const std::string& style, bool video) {
 
 void Renderer::drawOverlay(Bitmap& out, const Json& doc, const std::string& today, float scale, unsigned layers) {
   TextShaper& sh = defaultShaper();
-  Layout L = computeLayout(doc, sh);
+  Layout L = cachedLayout(doc, sh, 0, out.logicalW(), out.logicalH());
   Bitmap* bmp = &out;
   const CaptionMotion motion = captionMotionOf(doc);
   const double ms = animTimeMs(doc);
@@ -1019,7 +1019,7 @@ void Renderer::drawOverlay(Bitmap& out, const Json& doc, const std::string& toda
 }
 
 int mastheadTypedChars(const Json& doc) {
-  Layout L = computeLayout(doc, defaultShaper());
+  Layout L = cachedLayout(doc, defaultShaper(), 0, 0, 0);
   for (auto& b : L.blocks) if (b.role == "masthead") {
     int n = 0;
     for (auto& ln : b.lines) n += static_cast<int>(decodeUtf8(ln.text).size());
@@ -1041,19 +1041,29 @@ std::shared_ptr<const Bitmap> Renderer::overlay(const Json& doc0, const std::str
   if (auto hit = overlayBank_.find(key); hit != overlayBank_.end()) {
     overlay_ = hit->second;
     overlayKey_ = key;
+    overlayLru_.remove(key);
+    overlayLru_.push_front(key);
     return overlay_;
   }
   if (overlay_ && key == overlayKey_) return overlay_;
-  Layout L = computeLayout(doc, defaultShaper());
+  Layout L = cachedLayout(doc, defaultShaper(), 0, 0, 0);
   auto bmp = std::make_shared<Bitmap>();
   bmp->resize(std::max(1, static_cast<int>(std::lround(L.frameW * scale))), std::max(1, static_cast<int>(std::lround(L.frameH * scale))));
   drawOverlay(*bmp, doc, today, scale, kLayerOverlay);
   overlay_ = bmp; overlayKey_ = key; ++rasterizations_;
   overlayBank_[key] = bmp;
-  if (overlayBank_.size() > 8) {
-    for (auto it = overlayBank_.begin(); it != overlayBank_.end(); ++it) {
-      if (it->first != key) { overlayBank_.erase(it); break; }
-    }
+  overlayLru_.remove(key);
+  overlayLru_.push_front(key);
+  overlayBankBytes_ += bmp->px.size();
+  constexpr size_t kOverlayBankMax = 64;
+  constexpr size_t kOverlayBankBytes = 48u * 1024u * 1024u;
+  while ((!overlayLru_.empty()) && (overlayBank_.size() > kOverlayBankMax || overlayBankBytes_ > kOverlayBankBytes)) {
+    const uint64_t drop = overlayLru_.back();
+    overlayLru_.pop_back();
+    auto it = overlayBank_.find(drop);
+    if (it == overlayBank_.end()) continue;
+    overlayBankBytes_ -= it->second ? it->second->px.size() : 0;
+    overlayBank_.erase(it);
   }
   return overlay_;
 }
@@ -1077,7 +1087,7 @@ void Renderer::renderFull(const Json& doc, const std::string& today, float scale
 
 void Renderer::renderExact(const Json& doc, const std::string& today, int reqW, int reqH, Bitmap& out) {
   reqW = std::max(1, reqW); reqH = std::max(1, reqH);
-  Layout L = computeLayout(doc, defaultShaper());
+  Layout L = cachedLayout(doc, defaultShaper(), 0, reqW, reqH);
   float scale = static_cast<float>(reqW) / std::max(1.f, L.frameW);
   Bitmap tmp;
   renderFull(doc, today, scale, tmp);
@@ -1094,27 +1104,50 @@ void Renderer::renderExactRect(const Json& doc, const std::string& today, int re
   cw = std::clamp(cw, 0, reqW - x); ch = std::clamp(ch, 0, reqH - y);
   out.resize(std::max(1, cw), std::max(1, ch));
   if (cw <= 0 || ch <= 0) return;
-  Layout L = computeLayout(doc, defaultShaper());
+  Layout L = cachedLayout(doc, defaultShaper(), 0, reqW, reqH);
   float scale = static_cast<float>(reqW) / std::max(1.f, L.frameW);
   const int natW = std::max(1, static_cast<int>(std::lround(L.frameW * scale)));
   const int natH = std::max(1, static_cast<int>(std::lround(L.frameH * scale)));
-  if (natW != reqW || natH != reqH) {
-    Bitmap full;
-    renderExact(doc, today, reqW, reqH, full);
+  auto rasterClip = [&](int frameW, int frameH, int rx, int ry, int rw, int rh, float sc, Bitmap& clip) {
+    const int pad = 2;
+    const int hx = std::max(0, rx - pad), hy = std::max(0, ry - pad);
+    const int hx1 = std::min(frameW, rx + rw + pad), hy1 = std::min(frameH, ry + rh + pad);
+    clip.resizeClip(frameW, frameH, hx, hy, hx1 - hx, hy1 - hy);
+    drawBackground(doc, clip);
+    drawOverlay(clip, doc, today, sc, kLayerOverlay);
+    drawStickers(clip, doc, scale);
+  };
+  if (natW == reqW && natH == reqH) {
+    Bitmap clip;
+    rasterClip(reqW, reqH, x, y, cw, ch, scale, clip);
     for (int row = 0; row < ch; ++row)
-      std::memcpy(out.row(row), full.row(y + row) + x * 4, static_cast<size_t>(cw) * 4);
+      std::memcpy(out.row(row), clip.at(x, y + row), static_cast<size_t>(cw) * 4);
+    ++rasterizations_;
     return;
   }
-  // Halo so chrome-frame shadow (1 px) and AA match the full-frame raster at the clip edge.
-  const int hx = std::max(0, x - 2), hy = std::max(0, y - 2);
-  const int hx1 = std::min(reqW, x + cw + 2), hy1 = std::min(reqH, y + ch + 2);
-  Bitmap clip;
-  clip.resizeClip(reqW, reqH, hx, hy, hx1 - hx, hy1 - hy);
-  drawBackground(doc, clip);
-  drawOverlay(clip, doc, today, scale, kLayerOverlay);
-  drawStickers(clip, doc, scale);
+  // Aspect mismatch: raster only the mapped native dirty window (plus resample halo), never a full reqW x reqH frame.
+  const float sx = static_cast<float>(reqW) / std::max(1, natW);
+  const float sy = static_cast<float>(reqH) / std::max(1, natH);
+  const int halo = std::max(8, static_cast<int>(std::ceil(std::max(natW / std::max(1.f, static_cast<float>(reqW)), natH / std::max(1.f, static_cast<float>(reqH))))) + 4);
+  const int nx0 = std::clamp(static_cast<int>(std::floor(x / sx)) - halo, 0, natW);
+  const int ny0 = std::clamp(static_cast<int>(std::floor(y / sy)) - halo, 0, natH);
+  const int nx1 = std::clamp(static_cast<int>(std::ceil((x + cw) / sx)) + halo, 0, natW);
+  const int ny1 = std::clamp(static_cast<int>(std::ceil((y + ch) / sy)) + halo, 0, natH);
+  Bitmap nativeClip;
+  rasterClip(natW, natH, nx0, ny0, std::max(1, nx1 - nx0), std::max(1, ny1 - ny0), scale, nativeClip);
+  Image img;
+  img.w = natW;
+  img.h = natH;
+  img.px.assign(static_cast<size_t>(natW) * natH * 4, 0);
+  for (int row = 0; row < nativeClip.h; ++row) {
+    std::memcpy(img.px.data() + (static_cast<size_t>(nativeClip.originY + row) * natW + nativeClip.originX) * 4,
+                nativeClip.row(row), static_cast<size_t>(nativeClip.w) * 4);
+  }
+  Bitmap resampled;
+  resampled.resizeClip(reqW, reqH, x, y, cw, ch);
+  blitResampled(resampled, img, 0.f, 0.f, sx, sy);
   for (int row = 0; row < ch; ++row)
-    std::memcpy(out.row(row), clip.at(x, y + row), static_cast<size_t>(cw) * 4);
+    std::memcpy(out.row(row), resampled.row(row), static_cast<size_t>(cw) * 4);
   ++rasterizations_;
 }
 
@@ -1126,7 +1159,7 @@ int overlayDirtyRects(const Json& doc, uint64_t prevKey, double animMs, int reqW
   if (nextKey == prevKey) return 0;
   const CaptionMotion m = captionMotionOf(live);
   if (!m.active()) return 0;
-  Layout L = computeLayout(live, defaultShaper());
+  Layout L = cachedLayout(live, defaultShaper(), 0, reqW, reqH);
   const float sx = static_cast<float>(reqW) / std::max(1.f, L.frameW);
   const float sy = static_cast<float>(reqH) / std::max(1.f, L.frameH);
   const bool prevPill = (prevKey & 1ull) != 0;
