@@ -227,6 +227,13 @@ cc_status cc_render_layers_rgba(cc_renderer* r, const cc_document* d, uint32_t m
 }
 void cc_document_set_time_ms(cc_document* d, double ms) { if (!d) return; std::lock_guard<std::mutex> l(d->m); d->timeMs = ms; }
 void cc_document_set_anim_ms(cc_document* d, double ms) { if (!d) return; std::lock_guard<std::mutex> l(d->m); d->animMs = ms; }
+uint64_t cc_overlay_anim_state_key(const cc_document* d, double anim_ms) {
+  if (!d) return 0;
+  Json doc;
+  { std::lock_guard<std::mutex> l(d->m); doc = d->ed.json(); }
+  if (anim_ms >= 0) doc["_animMs"] = anim_ms;
+  return overlayAnimStateKey(doc);
+}
 cc_status cc_render_stickers_png(cc_renderer* r, const cc_document* d, const char* ids_json, const char* out) {
   return run([&] {
     if (!r || !d || !out) throw Error(1, "null argument");

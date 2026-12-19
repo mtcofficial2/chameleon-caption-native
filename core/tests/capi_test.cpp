@@ -75,6 +75,16 @@ TEST(CApi, ExactOverlaySizeAcrossAspectsAndCrops) {
   cc_document_free(cropDoc);
   cc_renderer_free(r);
 }
+TEST(CApi, OverlayAnimStateKeyIsStableWithinABlinkHalf) {
+  cc_document* d = cc_document_new(CC_KIND_VIDEO);
+  ASSERT_EQ(cc_document_set(d, "/overlay/cardMotion", "\"breakingNews\""), CC_OK);
+  const uint64_t onA = cc_overlay_anim_state_key(d, 0);
+  const uint64_t onB = cc_overlay_anim_state_key(d, 100);
+  const uint64_t off = cc_overlay_anim_state_key(d, 400);
+  EXPECT_EQ(onA, onB);
+  EXPECT_NE(onA, off);
+  cc_document_free(d);
+}
 TEST(CApi, StoreRoundTrip) {
   std::string p = tmpPath("capi.db"); std::remove(p.c_str());
   cc_store* s = cc_store_open(p.c_str());

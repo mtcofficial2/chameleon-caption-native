@@ -175,6 +175,62 @@ PublisherHighlight remapHighlight(PublisherHighlight h, String publisher) {
   return h.copyWith(indices: idx, words: kept);
 }
 
+String publisherTextOf(Map<String, dynamic> doc) {
+  for (final b in (doc['blocks'] as List?) ?? const []) {
+    if (b is Map && b['role'] == 'masthead') return '${b['text'] ?? ''}';
+  }
+  return '';
+}
+
+/// Discrete blink / typing state used to skip redundant overlay rasters during export.
+class OverlayAnimState {
+  const OverlayAnimState({required this.pillVisible, required this.typedCharCount, required this.cursorVisible});
+  final bool pillVisible;
+  final int typedCharCount;
+  final bool cursorVisible;
+  String get key => '${pillVisible ? 1 : 0}|$typedCharCount|${cursorVisible ? 1 : 0}';
+
+  @override
+  bool operator ==(Object other) => other is OverlayAnimState && other.key == key;
+  @override
+  int get hashCode => key.hashCode;
+}
+
+OverlayAnimState overlayAnimState(Map<String, dynamic> doc, double ms) {
+  final blink = cardMotionOf(doc) == CardMotion.breakingNews;
+  final typing = publisherTypingOf(doc);
+  final pill = !blink || breakingBlinkOn(ms, blinkSpeedOf(doc));
+  final total = publisherTextOf(doc).runes.length;
+  if (!typing) return OverlayAnimState(pillVisible: pill, typedCharCount: total, cursorVisible: false);
+  final reveal = typingReveal(ms, typingSpeedOf(doc), total);
+  return OverlayAnimState(pillVisible: pill, typedCharCount: reveal.visible, cursorVisible: reveal.cursor);
+}
+
+/// Unique discrete overlay states across a clip (Breaking News Blink has exactly 2).
+int overlayAnimUniqueStates(Map<String, dynamic> doc, {required int durationMs, int fps = 30}) {
+  final keys = <String>{};
+  final step = 1000 / fps;
+  for (var ms = 0.0; ms < durationMs; ms += step) {
+    keys.add(overlayAnimState(doc, ms).key);
+  }
+  return keys.length;
+}
+
+/// Overlay rasters when a texture / bitmap cache reuses a previously rendered state.
+int overlayAnimRasterCount(Map<String, dynamic> doc, {required int durationMs, int fps = 30, int cacheSize = 8}) {
+  final cache = <String>{};
+  var n = 0;
+  final step = 1000 / fps;
+  for (var ms = 0.0; ms < durationMs; ms += step) {
+    final key = overlayAnimState(doc, ms).key;
+    if (cache.contains(key)) continue;
+    n++;
+    cache.add(key);
+    if (cache.length > cacheSize) cache.remove(cache.first);
+  }
+  return n;
+}
+
 Map<String, Object?> captionMotionExportArgs(Map<String, dynamic> doc, {required String overlayJson, Map<String, String>? assets}) {
   if (!captionMotionActive(doc)) return const {};
   return {

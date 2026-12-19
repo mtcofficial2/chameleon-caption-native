@@ -56,6 +56,15 @@ struct TypingSample {
 };
 TypingSample sampleTyping(const CaptionMotion& m, double ms, int totalChars);
 
+// Discrete export / preview cache key: blink has 2 states; typing changes only with chars or caret.
+struct OverlayAnimState {
+  bool pillVisible = true;
+  int typedCharCount = 0;
+  bool cursorVisible = false;
+};
+OverlayAnimState overlayAnimStateOf(const CaptionMotion& m, double ms, int totalChars);
+uint64_t packOverlayAnimState(const OverlayAnimState& s);
+
 RGBA highlightInk(const PublisherHighlight& h);
 
 }  // namespace cc

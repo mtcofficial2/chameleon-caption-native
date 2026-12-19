@@ -52,6 +52,13 @@ void main() {
     expect(find.text('Exporting video… Keep Chameleon Studio open'), findsOneWidget);
     expect(find.byKey(const ValueKey('export-progress-cancel')), findsOneWidget);
     expect(find.byType(CustomPaint), findsWidgets);
+    final scaffold = tester.widget<Scaffold>(find.byKey(const ValueKey('export-progress-screen')));
+    expect(scaffold.backgroundColor, exportProgressBg);
+    expect(scaffold.backgroundColor, isNot(Colors.white));
+    expect(scaffold.backgroundColor, isNot(const Color(0xFFFFFFFF)));
+    final fallback = tester.widget<ColoredBox>(find.byKey(const ValueKey('export-preview-fallback')));
+    expect(fallback.color, exportPreviewFallback);
+    expect(fallback.color, isNot(Colors.white));
 
     final square = await pump(1, 0.2);
     expect(square.width, closeTo(square.height, 1));
@@ -78,5 +85,38 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('export-progress-done')));
     expect(shared, 1);
     expect(closed, 1);
+  });
+
+  testWidgets('export screen stays dark and updates the live percentage', (tester) async {
+    tester.view.physicalSize = const Size(1080, 1920);
+    tester.view.devicePixelRatio = 2.5;
+    addTearDown(tester.view.reset);
+    final progress = ValueNotifier<double>(0);
+    addTearDown(progress.dispose);
+
+    await tester.pumpWidget(MaterialApp(
+      home: ValueListenableBuilder<double>(
+        valueListenable: progress,
+        builder: (_, p, __) => ExportProgressView(
+          aspectRatio: 9 / 16,
+          progress: p,
+          status: 'Exporting video… Keep Chameleon Studio open',
+          onCancel: () {},
+        ),
+      ),
+    ));
+    expect(find.text('0%'), findsOneWidget);
+    expect(find.byKey(const ValueKey('export-preview-rect')), findsOneWidget);
+    expect(find.byType(CustomPaint), findsWidgets);
+    final bg = tester.widget<Scaffold>(find.byKey(const ValueKey('export-progress-screen'))).backgroundColor;
+    expect(bg, const Color(0xFF0A0B0F));
+    expect(bg, isNot(Colors.white));
+
+    progress.value = 0.42;
+    await tester.pump();
+    expect(find.text('42%'), findsOneWidget);
+    progress.value = 1;
+    await tester.pump();
+    expect(find.text('100%'), findsOneWidget);
   });
 }
