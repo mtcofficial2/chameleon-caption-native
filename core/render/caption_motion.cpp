@@ -216,6 +216,25 @@ TypingSample sampleTyping(const CaptionMotion& m, double ms, int totalChars) {
   return s;
 }
 
+OverlayAnimState overlayAnimStateOf(const CaptionMotion& m, double ms, int totalChars) {
+  OverlayAnimState s;
+  s.pillVisible = m.card != CardMotion::BreakingNews || sampleBreakingBlink(m, ms).on;
+  if (!m.typing) {
+    s.typedCharCount = std::max(0, totalChars);
+    s.cursorVisible = false;
+    return s;
+  }
+  const TypingSample t = sampleTyping(m, ms, totalChars);
+  s.typedCharCount = t.visible;
+  s.cursorVisible = t.cursor;
+  return s;
+}
+
+uint64_t packOverlayAnimState(const OverlayAnimState& s) {
+  return (s.pillVisible ? 1ull : 0ull) | (s.cursorVisible ? 2ull : 0ull) |
+         (static_cast<uint64_t>(std::max(0, s.typedCharCount)) << 2);
+}
+
 RGBA highlightInk(const PublisherHighlight& h) { return parseColor(h.color); }
 
 }  // namespace cc

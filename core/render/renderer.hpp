@@ -58,6 +58,7 @@ class Renderer {
   std::map<std::string, std::shared_ptr<const Image>> assetCache_;  // downsampled proxies
   uint64_t overlayKey_ = 0;
   std::shared_ptr<const Bitmap> overlay_;
+  std::map<uint64_t, std::shared_ptr<const Bitmap>> overlayBank_;  // blink keeps 2 frames; typing keeps recent states
   std::atomic<uint64_t> rasterizations_{0};
   std::mutex m_;
 };
@@ -67,4 +68,6 @@ void drawQuoteImage(Bitmap& b, const Image& img, float x, float y, float w, floa
 void applyPrivacyBoxes(Bitmap& out, const Json& boxes);
 void applyGrade(Bitmap& out, const Grade& g);
 uint64_t overlayCacheKey(const Json& doc, const std::string& today, float scale);
+// Packed (pillVisible, typedCharCount, cursorVisible) for the current caption-motion clock.
+uint64_t overlayAnimStateKey(const Json& doc);
 }  // namespace cc

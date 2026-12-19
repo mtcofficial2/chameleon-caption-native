@@ -122,6 +122,7 @@ class VideoExporter(
     /** v2.5.2: live C++ overlay raster when the BREAKING pill blink or publisher typing is active. */
     private val overlayRaster: OverlayRaster? = null,
 ) {
+    private val overlayCache: OverlayTexCache? = overlayRaster?.let { OverlayTexCache(it) }
     private val introUs: Long = stinger?.introUs ?: 0L
     private var stingerGl: StingerGl? = null
     private val timedTex = IntArray(timedLayers.size)
@@ -421,7 +422,8 @@ class VideoExporter(
             decSurface.release(); st.release(); glThread.quitSafely()
             post?.release()
             stingerGl?.release()
-            if (overlayTex != 0) runCatching { GLES20.glDeleteTextures(1, intArrayOf(overlayTex), 0) }
+            overlayCache?.release()
+            if (overlayCache == null && overlayTex != 0) runCatching { GLES20.glDeleteTextures(1, intArrayOf(overlayTex), 0) }
             overlayRaster?.close()
             releaseEgl(); encSurface.release()
         }
@@ -494,7 +496,7 @@ class VideoExporter(
                 bmp.copyPixelsFromBuffer(ByteBuffer.wrap(bytes, 0, min(bytes.size, layerW * layerH * 4)))
                 layerTex[i] = upload(bmp); bmp.recycle()
             }
-        } else {
+        } else if (overlayRaster == null) {
             val png = overlayPng
             if (png != null && File(png).exists()) {
                 val bmp = BitmapFactory.decodeFile(png, BitmapFactory.Options().apply { inPremultiplied = true })
@@ -613,12 +615,8 @@ class VideoExporter(
     }
 
     private fun refreshMotionOverlay(tlUs: Long) {
-        val raster = overlayRaster ?: return
-        val bmp = raster.bitmap(fitW, fitH, tlMs(tlUs)) ?: return
-        if (overlayTex == 0) overlayTex = upload(bmp) else {
-            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, overlayTex)
-            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
-        }
+        val cache = overlayCache ?: return
+        overlayTex = cache.sync(fitW, fitH, tlMs(tlUs))
     }
 
     private fun drawOverlays(outUs: Long, tlUs: Long) {

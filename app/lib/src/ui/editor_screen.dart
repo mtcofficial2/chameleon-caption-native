@@ -8,6 +8,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
@@ -28,6 +29,7 @@ import 'crop_overlay.dart';
 import 'fonts.dart';
 import 'inspector.dart';
 import 'export_sheet.dart';
+import 'export_progress_screen.dart';
 import 'pro_widgets.dart';
 import 'quote_edit.dart';
 import 'safe_zones.dart';
@@ -92,6 +94,8 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
   final _pub = TextEditingController();
   final _headFocus = FocusNode();
   ui.Image? _frame;
+  ui.Image? _exportPreview;
+  final _exportStageKey = GlobalKey();
   // zero-lag drag: layers rendered once per document revision, card layer moved on the GPU
   CaptionDrag? _drag;
   _Layers? _layers;
@@ -405,6 +409,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     _pub.dispose();
     _headFocus.dispose();
     _frame?.dispose();
+    _exportPreview?.dispose();
     _drag?.dispose();
     _layers?.dispose();
     _liveScale.dispose();
@@ -596,6 +601,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
   }
 
   void _tick(Duration _) {
+    if (_exporting) return;
     final f = s?.takePreview();
     if (f == null) {
       if (_sinceRequest.elapsedMilliseconds > 3000) _ticker.stop();
@@ -824,7 +830,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
             child: GestureDetector(
               behavior: HitTestBehavior.translucent,
               onTap: tool != null && !_cropEditing ? _closeTray : null,
-              child: Padding(padding: const EdgeInsets.fromLTRB(8, 4, 8, 4), child: _stage(ss, kind)),
+              child: Padding(padding: const EdgeInsets.fromLTRB(8, 4, 8, 4), child: RepaintBoundary(key: _exportStageKey, child: _stage(ss, kind))),
             ),
           ),
           AnimatedSize(
@@ -868,7 +874,15 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
               final layout = ss.layout();
               final fw = (layout['frame']['width'] as num).toDouble(), fh = (layout['frame']['height'] as num).toDouble();
               final aspect = crop.isActive ? (fw * crop.width) / (fh * crop.height) : fw / fh;
-              return ExportProgressStage(progress: p, aspect: aspect);
+              return ExportProgressView(
+                aspectRatio: aspect <= 0 ? 9 / 16 : aspect,
+                progress: p,
+                status: 'Exporting video… Keep Chameleon Studio open',
+                preview: _exportPreview,
+                onCancel: () {
+                  MediaService.cancelExport().catchError((Object _) {});
+                },
+              );
             },
           ),
         ),
@@ -1167,17 +1181,39 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     _changed();
   }
 
+  Future<ui.Image?> _captureExportPreview() async {
+    try {
+      final boundary = _exportStageKey.currentContext?.findRenderObject() as RenderRepaintBoundary?;
+      if (boundary != null && boundary.hasSize) {
+        final dpr = MediaQuery.devicePixelRatioOf(context).clamp(1.0, 2.0);
+        return await boundary.toImage(pixelRatio: dpr);
+      }
+    } on Object {
+      // Fall through to the already-decoded overlay frame.
+    }
+    return _frame?.clone();
+  }
+
   Future<void> _openExport(EditorSession ss) async {
     final kind = DesignKind.fromId(ss.document['kind'] as String);
     if (_playing) await _togglePlay();
     if (!mounted) return;
+    final preview = await _captureExportPreview();
+    if (!mounted) {
+      preview?.dispose();
+      return;
+    }
+    _animPreview?.cancel();
+    _animPreview = null;
+    _ticker.stop();
     setState(() {
       _busy = true;
       _exporting = true;
+      _exportPreview = preview;
     });
     MediaService.exportProgress.value = 0;
     try {
-      await showExportSheet(context, session: ss, onChanged: _changed, preview: _frame, actions: ExportActions(
+      await showExportSheet(context, session: ss, onChanged: _changed, preview: preview, actions: ExportActions(
         single: (mp4, preset) => mp4 && kind == DesignKind.video ? _exportVideo(ss, preset: preset) : _exportPng(ss),
         reel: kind == DesignKind.video ? null : (preset, audio) => _renderReel(ss, preset: preset, audio: audio),
         pickMusic: kind == DesignKind.video ? null : () async => (await MediaService.pickAudio())?['path'] as String?,
@@ -1194,11 +1230,16 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
         extractAudio: kind == DesignKind.video ? (format) => _extractAudio(ss, format) : null,
       ));
     } finally {
+      preview?.dispose();
       if (mounted) {
         setState(() {
           _busy = false;
           _exporting = false;
+          _exportPreview = null;
         });
+        _syncAnimPreview();
+      } else {
+        _exportPreview = null;
       }
     }
   }
@@ -1254,7 +1295,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
       final movable = kind != DesignKind.captionCard;
       final isVideo = kind == DesignKind.video;
       final bg = ss.document['canvas']['background'] as Map<String, dynamic>;
-      final v = _video;
+      final v = _exporting ? null : _video;
       return Center(
         child: SizedBox(
           key: const ValueKey('editor-stage'),

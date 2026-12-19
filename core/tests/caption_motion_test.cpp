@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <set>
 #include "document/history.hpp"
 #include "layout/layout.hpp"
 #include "render/caption_motion.hpp"
@@ -278,4 +279,56 @@ TEST(CaptionMotion, BreakingNewsBlinksOnlyTheRedPillAndLeavesPublisherBarBlue) {
   int earlyLit = countLitPixels(earlyBmp, static_cast<int>(mastT->x), static_cast<int>(mastT->y), static_cast<int>(mastT->x + mastT->w), static_cast<int>(mastT->y + mastT->h));
   int laterLit = countLitPixels(laterBmp, static_cast<int>(mastT->x), static_cast<int>(mastT->y), static_cast<int>(mastT->x + mastT->w), static_cast<int>(mastT->y + mastT->h));
   EXPECT_GT(laterLit, earlyLit);
+}
+
+TEST(CaptionMotion, DiscreteAnimStateHasTwoBlinkStatesAndTypingChangesWithCharsOrCaret) {
+  CaptionMotion blink;
+  blink.card = CardMotion::BreakingNews;
+  blink.blinkSpeed = 1.0;
+  std::set<uint64_t> blinkKeys;
+  for (int f = 0; f < 60 * 30; ++f) {
+    const double ms = f * (1000.0 / 30.0);
+    blinkKeys.insert(packOverlayAnimState(overlayAnimStateOf(blink, ms, 0)));
+  }
+  EXPECT_EQ(blinkKeys.size(), 2u);
+
+  CaptionMotion type;
+  type.typing = true;
+  type.typingSpeed = 1.0;
+  auto a = overlayAnimStateOf(type, 0, 20);
+  auto b = overlayAnimStateOf(type, 20, 20);
+  EXPECT_EQ(a.typedCharCount, b.typedCharCount);
+  EXPECT_EQ(a.cursorVisible, b.cursorVisible);
+  EXPECT_EQ(packOverlayAnimState(a), packOverlayAnimState(b));
+  auto c = overlayAnimStateOf(type, 400, 20);
+  EXPECT_NE(c.typedCharCount, a.typedCharCount);
+  std::set<uint64_t> typeKeys;
+  int changes = 0;
+  uint64_t prev = 0;
+  bool first = true;
+  for (int f = 0; f < 60 * 30; ++f) {
+    const double ms = f * (1000.0 / 30.0);
+    const uint64_t key = packOverlayAnimState(overlayAnimStateOf(type, ms, 20));
+    typeKeys.insert(key);
+    if (!first && key != prev) ++changes;
+    prev = key;
+    first = false;
+  }
+  EXPECT_LT(static_cast<int>(typeKeys.size()), 60 * 30);
+  EXPECT_LT(changes, 60 * 30);
+  EXPECT_GT(changes, 20);
+}
+
+TEST(CaptionMotion, BreakingNewsBlinkRasterizesTwiceAcrossAMinute) {
+  Json d = validateDesign(createDocument(Kind::Video, "2026-12-12")).doc;
+  d["blocks"][0]["text"] = "CHAMELEON NEWS";
+  d["overlay"]["cardMotion"] = "breakingNews";
+  d["overlay"]["blinkSpeed"] = 1.0;
+  d = validateDesign(d).doc;
+  Renderer r(2);
+  for (int f = 0; f < 60 * 30; ++f) {
+    d["_animMs"] = f * (1000.0 / 30.0);
+    r.overlay(d, "2026-12-12", 0.25f);
+  }
+  EXPECT_EQ(r.overlayRasterizations(), 2u);
 }

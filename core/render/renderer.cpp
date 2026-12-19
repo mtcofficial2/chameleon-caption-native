@@ -15,6 +15,7 @@
 #include <vector>
 
 namespace cc {
+uint64_t overlayAnimStateKey(const Json& doc);
 uint64_t overlayCacheKey(const Json& doc, const std::string& today, float scale) {
   Json k = doc;
   k.erase("updatedAt"); k.erase("name"); k.erase("overlays"); k.erase("compare"); k.erase("grade"); k.erase("privacyBoxes"); k.erase("motion"); k.erase("bgTransform");  // stickers + before/after are drawn outside the cached overlay
@@ -25,7 +26,7 @@ uint64_t overlayCacheKey(const Json& doc, const std::string& today, float scale)
   const bool liveClock = k.contains("_animMs");
   k.erase("_animMs");
   if (captionMotionActive(doc)) {
-    k["_animBucket"] = animBucket(animTimeMs(doc));  // ~30 fps while blink / typing is live
+    k["_animState"] = overlayAnimStateKey(doc);  // discrete blink / typing states, not every 33 ms
     k["_typingLive"] = liveClock;
   }
   return fnv1a(k.dump() + "|" + std::to_string(registeredFontCount()) + "|" + resolvedDate(doc.value("video", Json()), today) + "|" + std::to_string(scale));
@@ -34,7 +35,7 @@ uint64_t overlayCacheKey(const Json& doc, const std::string& today, float scale)
 void Renderer::setAsset(const std::string& id, const std::string& path) {
   std::lock_guard<std::mutex> l(m_);
   assetPaths_[id] = path;
-  if (id.rfind("__", 0) != 0) overlay_.reset();  // a logo / quote file arrived: re-rasterize (video frames never do)
+  if (id.rfind("__", 0) != 0) { overlay_.reset(); overlayBank_.clear(); }  // a logo / quote file arrived: re-rasterize (video frames never do)
   for (auto it = assetCache_.begin(); it != assetCache_.end();) it = it->first.rfind(id + "@", 0) == 0 ? assetCache_.erase(it) : std::next(it);
 }
 
@@ -1013,16 +1014,43 @@ void Renderer::drawOverlay(Bitmap& out, const Json& doc, const std::string& toda
   if (layers & kLayerChromeOver) drawWatermark(*bmp, doc, sh, scale);  // stationary: never moves with the dragged card
 }
 
+int mastheadTypedChars(const Json& doc) {
+  Layout L = computeLayout(doc, defaultShaper());
+  for (auto& b : L.blocks) if (b.role == "masthead") {
+    int n = 0;
+    for (auto& ln : b.lines) n += static_cast<int>(decodeUtf8(ln.text).size());
+    return n;
+  }
+  return static_cast<int>(decodeUtf8(blockText(doc, "masthead")).size());
+}
+
+uint64_t overlayAnimStateKey(const Json& doc) {
+  const CaptionMotion m = captionMotionOf(doc);
+  if (!m.active()) return 0;
+  const int chars = m.typing ? mastheadTypedChars(doc) : 0;
+  return packOverlayAnimState(overlayAnimStateOf(m, animTimeMs(doc), chars));
+}
+
 std::shared_ptr<const Bitmap> Renderer::overlay(const Json& doc0, const std::string& today, float scale) {
   Json doc = doc0;
-  if (captionMotionActive(doc) && doc.contains("_animMs")) doc["_animMs"] = animBucket(animTimeMs(doc)) * 33.0;
   uint64_t key = overlayCacheKey(doc, today, scale);
+  if (auto hit = overlayBank_.find(key); hit != overlayBank_.end()) {
+    overlay_ = hit->second;
+    overlayKey_ = key;
+    return overlay_;
+  }
   if (overlay_ && key == overlayKey_) return overlay_;
   Layout L = computeLayout(doc, defaultShaper());
   auto bmp = std::make_shared<Bitmap>();
   bmp->resize(std::max(1, static_cast<int>(std::lround(L.frameW * scale))), std::max(1, static_cast<int>(std::lround(L.frameH * scale))));
   drawOverlay(*bmp, doc, today, scale, kLayerOverlay);
   overlay_ = bmp; overlayKey_ = key; ++rasterizations_;
+  overlayBank_[key] = bmp;
+  if (overlayBank_.size() > 8) {
+    for (auto it = overlayBank_.begin(); it != overlayBank_.end(); ++it) {
+      if (it->first != key) { overlayBank_.erase(it); break; }
+    }
+  }
   return overlay_;
 }
 

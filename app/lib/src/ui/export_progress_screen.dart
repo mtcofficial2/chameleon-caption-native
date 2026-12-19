@@ -4,8 +4,11 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import 'editor_chrome.dart';
 import 'theme.dart';
+
+/// CapCut export canvas. Never white: Android window / decoder blanks fall back to this.
+const exportProgressBg = Color(0xFF0A0B0F);
+const exportPreviewFallback = Color(0xFF14161D);
 
 /// Width / height of an export canvas. Caption cards fall back to a square.
 double exportAspectRatio(String? ratio, {double fallback = 9 / 16}) {
@@ -110,84 +113,88 @@ class ExportProgressView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final pct = (progress.clamp(0.0, 1.0) * 100).round();
-    return Material(
+    return Scaffold(
       key: const ValueKey('export-progress-screen'),
-      color: Cinema.bg,
-      child: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
-          child: Column(children: [
-            Text(done ? 'Saved' : (error != null ? 'Export failed' : 'Exporting'), style: Pro.heading),
-            const SizedBox(height: 16),
-            Expanded(
-              child: LayoutBuilder(builder: (context, box) {
-                final size = exportPreviewSize(Size(box.maxWidth, box.maxHeight), aspectRatio);
-                return Center(
-                  child: SizedBox(
-                    key: const ValueKey('export-preview-rect'),
-                    width: size.width,
-                    height: size.height,
-                    child: CustomPaint(
-                      painter: ExportPerimeterPainter(progress: done ? 1 : progress),
-                      child: Padding(
-                        padding: const EdgeInsets.all(10),
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(14),
-                          child: ColoredBox(
-                            color: Cinema.stage,
-                            child: preview == null
-                                ? const Center(child: Icon(Icons.movie_outlined, color: Pro.text3, size: 36))
-                                : RawImage(image: preview, fit: BoxFit.cover, filterQuality: FilterQuality.medium),
+      backgroundColor: exportProgressBg,
+      body: Material(
+        color: exportProgressBg,
+        child: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
+            child: Column(children: [
+              Text(done ? 'Saved' : (error != null ? 'Export failed' : 'Exporting'), style: Pro.heading),
+              const SizedBox(height: 16),
+              Expanded(
+                child: LayoutBuilder(builder: (context, box) {
+                  final size = exportPreviewSize(Size(box.maxWidth, box.maxHeight), aspectRatio);
+                  return Center(
+                    child: SizedBox(
+                      key: const ValueKey('export-preview-rect'),
+                      width: size.width,
+                      height: size.height,
+                      child: CustomPaint(
+                        painter: ExportPerimeterPainter(progress: done ? 1 : progress),
+                        child: Padding(
+                          padding: const EdgeInsets.all(10),
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(14),
+                            child: ColoredBox(
+                              key: const ValueKey('export-preview-fallback'),
+                              color: exportPreviewFallback,
+                              child: preview == null
+                                  ? const Center(child: Icon(Icons.movie_outlined, color: Pro.text3, size: 36))
+                                  : RawImage(image: preview, fit: BoxFit.cover, filterQuality: FilterQuality.medium),
+                            ),
                           ),
                         ),
                       ),
                     ),
-                  ),
-                );
-              }),
-            ),
-            const SizedBox(height: 18),
-            Text('$pct%', key: const ValueKey('export-progress-percent'), style: Pro.timecode.copyWith(fontSize: 28)),
-            const SizedBox(height: 6),
-            Text(
-              error ?? status,
-              key: const ValueKey('export-progress-status'),
-              textAlign: TextAlign.center,
-              style: Pro.caption,
-            ),
-            const SizedBox(height: 18),
-            if (done) ...[
-              Row(children: [
-                if (onShare != null)
+                  );
+                }),
+              ),
+              const SizedBox(height: 18),
+              Text('$pct%', key: const ValueKey('export-progress-percent'), style: Pro.timecode.copyWith(fontSize: 28)),
+              const SizedBox(height: 6),
+              Text(
+                error ?? status,
+                key: const ValueKey('export-progress-status'),
+                textAlign: TextAlign.center,
+                style: Pro.caption,
+              ),
+              const SizedBox(height: 18),
+              if (done) ...[
+                Row(children: [
+                  if (onShare != null)
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        key: const ValueKey('export-progress-share'),
+                        onPressed: () {
+                          HapticFeedback.selectionClick();
+                          onShare!();
+                        },
+                        icon: const Icon(Icons.ios_share_rounded, size: 18),
+                        label: const Text('Share'),
+                      ),
+                    ),
+                  if (onShare != null) const SizedBox(width: 10),
                   Expanded(
-                    child: OutlinedButton.icon(
-                      key: const ValueKey('export-progress-share'),
-                      onPressed: () {
-                        HapticFeedback.selectionClick();
-                        onShare!();
-                      },
-                      icon: const Icon(Icons.ios_share_rounded, size: 18),
-                      label: const Text('Share'),
+                    child: FilledButton(
+                      key: const ValueKey('export-progress-done'),
+                      onPressed: onDone,
+                      child: const Text('Done'),
                     ),
                   ),
-                if (onShare != null) const SizedBox(width: 10),
-                Expanded(
-                  child: FilledButton(
-                    key: const ValueKey('export-progress-done'),
-                    onPressed: onDone,
-                    child: const Text('Done'),
-                  ),
+                ]),
+              ] else if (error != null)
+                FilledButton(key: const ValueKey('export-progress-done'), onPressed: onDone, child: const Text('Done'))
+              else
+                OutlinedButton(
+                  key: const ValueKey('export-progress-cancel'),
+                  onPressed: onCancel,
+                  child: const Text('Cancel'),
                 ),
-              ]),
-            ] else if (error != null)
-              FilledButton(key: const ValueKey('export-progress-done'), onPressed: onDone, child: const Text('Done'))
-            else
-              OutlinedButton(
-                key: const ValueKey('export-progress-cancel'),
-                onPressed: onCancel,
-                child: const Text('Cancel'),
-              ),
-          ]),
+            ]),
+          ),
         ),
       ),
     );
@@ -208,18 +215,25 @@ Future<void> showExportProgressScreen(
 }) {
   return Navigator.of(context, rootNavigator: true).push<void>(PageRouteBuilder(
     opaque: true,
-    pageBuilder: (ctx, _, __) => AnimatedBuilder(
-      animation: Listenable.merge([progress, status, done, error]),
-      builder: (_, __) => ExportProgressView(
-        aspectRatio: aspectRatio,
-        progress: progress.value,
-        status: status.value,
-        preview: preview,
-        done: done.value,
-        error: error.value,
-        onCancel: onCancel,
-        onShare: onShare,
-        onDone: () => Navigator.of(ctx).pop(),
+    fullscreenDialog: true,
+    barrierColor: exportProgressBg,
+    transitionDuration: Duration.zero,
+    reverseTransitionDuration: Duration.zero,
+    pageBuilder: (ctx, _, __) => PopScope(
+      canPop: false,
+      child: AnimatedBuilder(
+        animation: Listenable.merge([progress, status, done, error]),
+        builder: (_, __) => ExportProgressView(
+          aspectRatio: aspectRatio,
+          progress: progress.value,
+          status: status.value,
+          preview: preview,
+          done: done.value,
+          error: error.value,
+          onCancel: onCancel,
+          onShare: onShare,
+          onDone: () => Navigator.of(ctx).pop(),
+        ),
       ),
     ),
   ));

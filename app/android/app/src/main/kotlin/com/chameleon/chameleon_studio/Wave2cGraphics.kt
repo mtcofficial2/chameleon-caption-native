@@ -317,6 +317,7 @@ class PhotoVideoExporter(
     private val origH: Int = 0,
     private val overlayRaster: OverlayRaster? = null,
 ) {
+    private val overlayCache: OverlayTexCache? = overlayRaster?.let { OverlayTexCache(it) }
     private val introUs: Long = stinger?.introUs ?: 0L
     private val w = outW and 1.inv()
     private val h = outH and 1.inv()
@@ -421,7 +422,7 @@ class PhotoVideoExporter(
                     lb.copyPixelsFromBuffer(ByteBuffer.wrap(bytes, 0, min(bytes.size, layerW * layerH * 4)))
                     layerTex[i] = GlUtil.tex2d(lb); lb.recycle()
                 }
-            } else if (overlayPng != null && File(overlayPng).exists()) {
+            } else if (overlayRaster == null && overlayPng != null && File(overlayPng).exists()) {
                 BitmapFactory.decodeFile(overlayPng)?.let { overlayTex = GlUtil.tex2d(it); it.recycle() }
             }
             val timedTex = timedLayers.map { tl -> BitmapFactory.decodeFile(tl.path)?.let { b -> GlUtil.tex2d(b).also { b.recycle() } } ?: 0 }
@@ -482,9 +483,7 @@ class PhotoVideoExporter(
                     val top = 1f - WaveformGraphics.stripTop(wp, h) * 2f / h; val bot = top - sh * 2f / h
                     GlUtil.drawQuad(imgProg, GlUtil.fb(-1f, bot, 1f, bot, -1f, top, 1f, top), GlUtil.fb(0f, 1f, 1f, 1f, 0f, 0f, 1f, 0f))
                 }
-                overlayRaster?.bitmap(fitW, fitH, tUs / 1000)?.let { bmp ->
-                    if (overlayTex == 0) overlayTex = GlUtil.tex2d(bmp) else { GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, overlayTex); GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0) }
-                }
+                overlayCache?.let { overlayTex = it.sync(fitW, fitH, tUs / 1000) }
                 if (overlayRaster == null && layerTex[1] != 0) {
                     val (a, sy) = VideoExporter.cardAnim(animation, tUs / 1e6)
                     layer(layerTex[0], 1f, 0f); layer(layerTex[1], a.toFloat(), sy.toFloat()); layer(layerTex[2], 1f, 0f)
@@ -523,7 +522,8 @@ class PhotoVideoExporter(
             runCatching { if (started) muxer.stop() }; muxer.release()
             post.release()
             sg?.release()
-            if (overlayTex != 0) runCatching { GLES20.glDeleteTextures(1, intArrayOf(overlayTex), 0) }
+            overlayCache?.release()
+            if (overlayCache == null && overlayTex != 0) runCatching { GLES20.glDeleteTextures(1, intArrayOf(overlayTex), 0) }
             overlayRaster?.close()
             releaseEgl(); surface.release()
         }

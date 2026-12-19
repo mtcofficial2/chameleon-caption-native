@@ -205,7 +205,7 @@ class ExportProgressStage extends StatelessWidget {
   Widget build(BuildContext context) {
     return ColoredBox(
       key: const ValueKey('export-progress-stage'),
-      color: const Color(0xF209090D),
+      color: const Color(0xFF0A0B0F),
       child: SafeArea(
         child: Column(children: [
           const Spacer(),

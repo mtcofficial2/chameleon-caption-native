@@ -39,6 +39,33 @@ void main() {
     expect(captionMotionExportArgs({'overlay': {}}, overlayJson: '{}'), isEmpty);
   });
 
+  test('discrete animation state caching skips redundant overlay renders', () {
+    final blink = {
+      'overlay': {'cardMotion': 'breakingNews', 'blinkSpeed': 1.0},
+      'blocks': [
+        {'role': 'masthead', 'text': 'CHAMELEON NEWS'},
+      ],
+    };
+    expect(overlayAnimUniqueStates(blink, durationMs: 60000), 2);
+    expect(overlayAnimRasterCount(blink, durationMs: 60000, cacheSize: 2), 2);
+    expect(overlayAnimState(blink, 0).pillVisible, isTrue);
+    expect(overlayAnimState(blink, blinkPeriodMs(1) * 0.6).pillVisible, isFalse);
+    expect(overlayAnimState(blink, 10).key, overlayAnimState(blink, 40).key);
+
+    final typing = {
+      'overlay': {'publisherTyping': 'typing', 'typingSpeed': 1.0},
+      'blocks': [
+        {'role': 'masthead', 'text': 'CHAMELEON NEWS UG'},
+      ],
+    };
+    final first = overlayAnimState(typing, 0);
+    expect(overlayAnimState(typing, 20).key, first.key);
+    expect(overlayAnimState(typing, 400).typedCharCount, greaterThan(first.typedCharCount));
+    final typedRenders = overlayAnimRasterCount(typing, durationMs: 60000);
+    expect(typedRenders, lessThan(60 * 30));
+    expect(typedRenders, greaterThan(20));
+  });
+
   test('breaking news blink is a crisp on/off cycle whose speed is continuous', () {
     expect(breakingBlinkOn(0, 1), isTrue);
     expect(breakingBlinkOn(blinkPeriodMs(1) * 0.6, 1), isFalse);

@@ -241,6 +241,7 @@ class _ExportSheetState extends State<_ExportSheet> {
             },
           )
         : Future<void>.value();
+    await WidgetsBinding.instance.endOfFrame;
     try {
       final r = await job();
       HapticFeedback.mediumImpact();

@@ -128,6 +128,7 @@ class SlideshowExporter(
         // slide index -> (texture, width, height); at most two live at a time
         val texCache = HashMap<Int, Triple<Int, Int, Int>>()
         var overlayTex = 0
+        val overlayCaches = overlayRasters?.map { OverlayTexCache(it) }
         val edgeLimit = min(GlUtil.maxTextureSize(), 8192)
         fun tex(i: Int): Triple<Int, Int, Int> = texCache.getOrPut(i) {
             val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -178,11 +179,9 @@ class SlideshowExporter(
                         if (mix < 0.5f) draw(i, 1f - mix * 2f) else draw(i + 1, (mix - 0.5f) * 2f)
                     } else { draw(i, 1f); draw(i + 1, mix) }
                 }
-                overlayRasters?.getOrNull(i)?.bitmap(w, h, tUs / 1000)?.let { bmp ->
-                    if (overlayTex == 0) overlayTex = GlUtil.tex2d(bmp) else {
-                        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, overlayTex)
-                        GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
-                    }
+                overlayCaches?.getOrNull(i)?.let { cache ->
+                    overlayTex = cache.sync(w, h, tUs / 1000)
+                    if (overlayTex == 0) return@let
                     GLES20.glEnable(GLES20.GL_BLEND); GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
                     GLES20.glUseProgram(overlayProg)
                     GLES20.glActiveTexture(GLES20.GL_TEXTURE0); GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, overlayTex)
@@ -207,7 +206,7 @@ class SlideshowExporter(
             progress(1.0)
         } finally {
             for (v in texCache.values) runCatching { GLES20.glDeleteTextures(1, intArrayOf(v.first), 0) }
-            if (overlayTex != 0) runCatching { GLES20.glDeleteTextures(1, intArrayOf(overlayTex), 0) }
+            overlayCaches?.forEach { runCatching { it.release() } }
             overlayRasters?.forEach { runCatching { it.close() } }
             runCatching { encoder.stop() }; encoder.release()
             runCatching { if (started) muxer.stop() }; muxer.release()
