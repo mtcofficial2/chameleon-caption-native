@@ -1,7 +1,13 @@
+import 'dart:ffi';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
+
+import 'package:ffi/ffi.dart';
+
+import 'engine/bindings.dart';
+import 'engine/engine.dart';
 
 /// Normalized freeform crop of a photo or video canvas. Coordinates are 0..1.
 class MediaCrop {
@@ -122,12 +128,32 @@ Map<String, Object?> cropExportArgs(Map doc, {required int origW, required int o
 }
 
 Uint8List cropRgbaRect(Uint8List rgba, int width, int x, int y, int w, int h) {
+  final native = _nativeCrop(rgba, width, rgba.length ~/ (width * 4), x, y, w, h);
+  if (native != null) return native;
   final out = Uint8List(w * h * 4);
   for (var row = 0; row < h; row++) {
     final src = ((y + row) * width + x) * 4;
     out.setRange(row * w * 4, (row + 1) * w * 4, rgba, src);
   }
   return out;
+}
+
+Uint8List? _nativeCrop(Uint8List rgba, int width, int height, int x, int y, int w, int h) {
+  try {
+    final b = CoreBindings(openCoreLibrary());
+    final src = malloc<Uint8>(rgba.length);
+    final dst = malloc<Uint8>(w * h * 4);
+    try {
+      src.asTypedList(rgba.length).setAll(0, rgba);
+      if (b.cropRgba(src, width, height, x, y, w, h, dst) != 0) return null;
+      return Uint8List.fromList(dst.asTypedList(w * h * 4));
+    } finally {
+      malloc.free(src);
+      malloc.free(dst);
+    }
+  } on Object {
+    return null;
+  }
 }
 
 /// Crops a decoded image to [crop] and scales so the result is at least [minWidth] wide.

@@ -169,6 +169,10 @@ CC_API void cc_ducker_process(cc_audio* h, const float* speech, int32_t channels
 CC_API cc_audio* cc_waveform_create(int32_t rate, int32_t bars);
 CC_API void cc_waveform_frame(cc_audio* h, const float* mono, size_t n, float* out_bars);
 CC_API int32_t cc_waveform_window(cc_audio* h);
+/* v2.6.0: lossless RGBA crop, dominant palette, and a fast waveform envelope. */
+CC_API int32_t cc_crop_rgba(const uint8_t* src, int32_t src_w, int32_t src_h, int32_t x, int32_t y, int32_t w, int32_t h, uint8_t* dst);
+CC_API char* cc_extract_palette_json(const uint8_t* rgba, int32_t width, int32_t height, int32_t count);
+CC_API int32_t cc_waveform_envelope_f32(const float* mono, int32_t frames, int32_t rate, int32_t fps, int32_t bars, float* out, int32_t out_cap);
 
 #ifdef __cplusplus
 }

@@ -1,8 +1,10 @@
 #include "chameleon_core.h"
 #include <chrono>
 #include <condition_variable>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <string>
 #include "document/history.hpp"
 #include "layout/layout.hpp"
 #include "render/renderer.hpp"
@@ -416,6 +418,9 @@ cc_status cc_store_mark_synced(cc_store* s, const char* e, const char* id) { ret
 
 // ---------- Wave 2 Phase D: audio DSP C ABI ----------
 #include "audio/audio_dsp.hpp"
+#include "audio/audio_stream.hpp"
+#include "common/image_ops.hpp"
+#include "render/dynamic_overlay.hpp"
 struct cc_audio { virtual ~cc_audio() = default; };
 namespace {
 struct AWsola : cc_audio { cc::audio::Wsola w; AWsola(int c, int r, double s) : w(c, r, s) {} };
@@ -445,4 +450,26 @@ void cc_ducker_process(cc_audio* h, const float* s, int32_t c, size_t n, float* 
 cc_audio* cc_waveform_create(int32_t r, int32_t b) { try { return new AWave(r, b); } catch (...) { return nullptr; } }
 void cc_waveform_frame(cc_audio* h, const float* m, size_t n, float* o) { if (auto* x = as<AWave>(h)) x->w.frame(m, n, o); }
 int32_t cc_waveform_window(cc_audio* h) { auto* x = as<AWave>(h); return x ? x->w.window() : 0; }
+int32_t cc_crop_rgba(const uint8_t* src, int32_t src_w, int32_t src_h, int32_t x, int32_t y, int32_t w, int32_t h, uint8_t* dst) {
+  return cc::cropRgba(src, src_w, src_h, x, y, w, h, dst) ? 0 : 1;
+}
+char* cc_extract_palette_json(const uint8_t* rgba, int32_t width, int32_t height, int32_t count) {
+  auto cols = cc::extractPalette(rgba, width, height, count > 0 ? count : 5);
+  std::string j = "[";
+  for (size_t i = 0; i < cols.size(); ++i) {
+    if (i) j += ",";
+    j += "\"" + cols[i] + "\"";
+  }
+  j += "]";
+  char* out = static_cast<char*>(std::malloc(j.size() + 1));
+  if (!out) return nullptr;
+  std::memcpy(out, j.c_str(), j.size() + 1);
+  return out;
+}
+int32_t cc_waveform_envelope_f32(const float* mono, int32_t frames, int32_t rate, int32_t fps, int32_t bars, float* out, int32_t out_cap) {
+  auto env = cc::audio::barsFromMono(mono, frames > 0 ? static_cast<size_t>(frames) : 0, rate, fps > 0 ? fps : 30, bars > 0 ? bars : 28);
+  const int n = static_cast<int>(std::min(env.size(), static_cast<size_t>(std::max(0, out_cap))));
+  if (out && n > 0) std::memcpy(out, env.data(), static_cast<size_t>(n) * sizeof(float));
+  return n;
+}
 }

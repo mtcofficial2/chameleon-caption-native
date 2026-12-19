@@ -1,11 +1,35 @@
+import 'dart:convert';
+import 'dart:ffi';
 import 'dart:math' as math;
 import 'dart:typed_data';
+
+import 'package:ffi/ffi.dart';
+
+import 'engine/bindings.dart';
+import 'engine/engine.dart';
 
 /// Auto-colour picker: extracts up to [count] clean, harmonious dominant colours from RGBA pixels.
 /// Washed-out greys and near-black / near-white pixels are skipped; similar hues are merged;
 /// every swatch is nudged to a saturation / lightness that reads well as an accent or badge strip.
 List<String> extractPalette(Uint8List rgba, int width, int height, {int count = 5}) {
   if (width <= 0 || height <= 0 || rgba.length < width * height * 4) return const [];
+  try {
+    final b = CoreBindings(openCoreLibrary());
+    final src = malloc<Uint8>(rgba.length);
+    try {
+      src.asTypedList(rgba.length).setAll(0, rgba);
+      final json = b.extractPaletteJson(src, width, height, count);
+      if (json != nullptr) {
+        final s = json.toDartString();
+        b.stringFree(json);
+        return (jsonDecode(s) as List).cast<String>();
+      }
+    } finally {
+      malloc.free(src);
+    }
+  } on Object {
+    // Host tests without the native library keep the Dart sampler.
+  }
   // 1) histogram of quantised HSL (12 hue bins x 3 lightness bands), weighted by saturation
   final bins = <int, _Bin>{};
   final step = math.max(1, (math.sqrt(width * height / 6000)).floor());

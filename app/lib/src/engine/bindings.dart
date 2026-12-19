@@ -52,7 +52,10 @@ class CoreBindings {
         storeDeleteTemplate = l.lookupFunction<Int32 Function(H, S), int Function(H, S)>('cc_store_delete_template'),
         storeRegisterAsset = l.lookupFunction<Int32 Function(H, S, S, S), int Function(H, S, S, S)>('cc_store_register_asset'),
         storeSetPref = l.lookupFunction<Int32 Function(H, S, S), int Function(H, S, S)>('cc_store_set_pref'),
-        storeGetPref = l.lookupFunction<S Function(H, S), S Function(H, S)>('cc_store_get_pref');
+        storeGetPref = l.lookupFunction<S Function(H, S), S Function(H, S)>('cc_store_get_pref'),
+        cropRgba = l.lookupFunction<Int32 Function(Pointer<Uint8>, Int32, Int32, Int32, Int32, Int32, Int32, Pointer<Uint8>),
+            int Function(Pointer<Uint8>, int, int, int, int, int, int, Pointer<Uint8>)>('cc_crop_rgba'),
+        extractPaletteJson = l.lookupFunction<S Function(Pointer<Uint8>, Int32, Int32, Int32), S Function(Pointer<Uint8>, int, int, int)>('cc_extract_palette_json');
 
   final S Function() lastError;
   final void Function(S) stringFree;
@@ -94,4 +97,6 @@ class CoreBindings {
   final int Function(H, S, S, S) storeRegisterAsset;
   final int Function(H, S, S) storeSetPref;
   final S Function(H, S) storeGetPref;
+  final int Function(Pointer<Uint8>, int, int, int, int, int, int, Pointer<Uint8>) cropRgba;
+  final S Function(Pointer<Uint8>, int, int, int) extractPaletteJson;
 }

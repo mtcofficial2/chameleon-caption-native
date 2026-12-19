@@ -26,6 +26,9 @@ class OverlayRaster(json: String, assets: Map<*, *>?) : AutoCloseable {
     fun stateKey(timeMs: Long): Long = nativeAnimState(doc, timeMs.toDouble())
 
     /** Direct GLES upload. Returns true when the texture changed. Must run on the export GL thread. */
+    fun renderLayers(w: Int, h: Int): Array<ByteArray>? =
+        if (renderer == 0L || doc == 0L) null else nativeRenderLayers(renderer, doc, w, h)
+
     fun updateTexture(texId: Int, w: Int, h: Int, timeMs: Long): Boolean {
         if (renderer == 0L || texId == 0 || w <= 0 || h <= 0) return false
         val uploaded = nativeUpdateOverlayTexture(renderer, texId, timeMs.toDouble(), w, h)
@@ -48,12 +51,19 @@ class OverlayRaster(json: String, assets: Map<*, *>?) : AutoCloseable {
         @JvmStatic external fun nativeMotionFlags(doc: Long): Int
         @JvmStatic external fun nativeRender(renderer: Long, doc: Long, w: Int, h: Int, timeMs: Double): ByteArray?
         @JvmStatic external fun nativeUpdateOverlayTexture(handle: Long, texId: Int, animMs: Double, reqW: Int, reqH: Int): Boolean
+        @JvmStatic external fun nativeRenderLayers(renderer: Long, doc: Long, w: Int, h: Int): Array<ByteArray>?
         @JvmStatic external fun nativeClose(renderer: Long, doc: Long)
 
         fun of(a: Map<*, *>): OverlayRaster? {
             if (a["captionMotion"] != true) return null
             val json = a["overlayJson"] as? String ?: return null
             return OverlayRaster(json, a["overlayAssets"] as? Map<*, *>)
+        }
+
+        fun layersOf(a: Map<*, *>): OverlayRaster? {
+            val json = a["layerJson"] as? String ?: a["overlayJson"] as? String ?: return null
+            if (a["nativeLayers"] != true && a["captionMotion"] != true) return null
+            return OverlayRaster(json, (a["overlayAssets"] as? Map<*, *>) ?: (a["layerAssets"] as? Map<*, *>))
         }
 
         fun list(a: Map<*, *>): List<OverlayRaster>? {

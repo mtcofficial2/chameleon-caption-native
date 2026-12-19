@@ -316,6 +316,7 @@ class PhotoVideoExporter(
     private val origW: Int = 0,
     private val origH: Int = 0,
     private val overlayRaster: OverlayRaster? = null,
+    private val outFd: java.io.FileDescriptor? = null,
 ) {
     private val overlayCache: OverlayTexCache? = overlayRaster?.let { OverlayTexCache(it) }
     private val introUs: Long = stinger?.introUs ?: 0L
@@ -335,12 +336,16 @@ class PhotoVideoExporter(
         var audioFormat: MediaFormat? = null
         var packets: List<AudioMixer.Packet> = emptyList()
         var waveBars: FloatArray? = null
+        val audioPool = java.util.concurrent.Executors.newSingleThreadExecutor()
+        var audioJob: java.util.concurrent.Future<AudioMixer.Result?>? = null
         if (!bgAudio.isNullOrEmpty() && File(bgAudio).exists()) {
-            // a silent "clip" of the photo's length; only the looping music is heard
-            val r = AudioMixer(listOf(Segment(photo, 0, totalUs)), 1.0, 0.0, 0.0, fadeOutSec, bgAudio, bgVolume, cancelled, waveform = waveform != null) { p -> progress(p * 0.15) }.run()
-            if (r != null) { audioFormat = r.format; packets = r.packets; waveBars = r.bars }
+            // mix music on a worker so Ken Burns frames start immediately
+            audioJob = audioPool.submit<AudioMixer.Result?> {
+                NativeAudio.mix(listOf(Segment(photo, 0, totalUs)), 1.0, 0.0, 0.0, fadeOutSec, bgAudio, bgVolume, waveform != null, false, false, -12.0, emptyList())
+                    ?: AudioMixer(listOf(Segment(photo, 0, totalUs)), 1.0, 0.0, 0.0, fadeOutSec, bgAudio, bgVolume, cancelled, waveform = waveform != null) { }.run()
+            }
         }
-        val base = if (audioFormat != null) 0.15 else 0.0
+        val base = 0.0
         val fmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             // v2.1.7: crisp-by-default bitrate (~20 Mbps at 1080p, scaled with the pixel count) so H.264 never smears photo detail
@@ -364,24 +369,46 @@ class PhotoVideoExporter(
         val surface = encoder.createInputSurface()
         encoder.start()
         setupEgl(surface)
-        val muxer = MediaMuxer(outPath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        val muxer = if (outFd != null && android.os.Build.VERSION.SDK_INT >= 26) MediaMuxer(outFd, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            else MediaMuxer(outPath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
         var muxVideo = -1; var muxAudio = -1; var started = false
         var waveTex = 0; var waveBmp: Bitmap? = null
         val info = MediaCodec.BufferInfo()
+        var pendingVideoFormat: MediaFormat? = null
+        val pendingVideo = ArrayList<Triple<ByteArray, Long, Int>>()
+        fun tryStartMux(videoFmt: MediaFormat? = pendingVideoFormat) {
+            if (started || videoFmt == null) return
+            if (audioJob != null && !audioJob!!.isDone) return
+            if (audioJob != null && audioJob!!.isDone && audioFormat == null) {
+                val r = audioJob!!.get(); if (r != null) { audioFormat = r.format; packets = r.packets; waveBars = r.bars }
+                audioJob = null
+            }
+            muxVideo = muxer.addTrack(videoFmt)
+            audioFormat?.let { muxAudio = muxer.addTrack(it) }
+            muxer.start(); started = true
+            val ai = MediaCodec.BufferInfo()
+            for (p in pendingVideo) { ai.set(0, p.first.size, p.second, p.third); muxer.writeSampleData(muxVideo, ByteBuffer.wrap(p.first), ai) }
+            pendingVideo.clear()
+        }
         fun drain(eos: Boolean) {
+            tryStartMux()
             var idle = 0  // v2.1.2: bounded EOS wait (~5 s) instead of spinning forever if the encoder never signals EOS
             while (true) {
                 val ix = encoder.dequeueOutputBuffer(info, if (eos) 10_000 else 0)
                 if (ix == MediaCodec.INFO_TRY_AGAIN_LATER) { if (eos && ++idle < 500) continue else break }
                 if (ix == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                    muxVideo = muxer.addTrack(encoder.outputFormat)
-                    audioFormat?.let { muxAudio = muxer.addTrack(it) }
-                    muxer.start(); started = true; continue
+                    pendingVideoFormat = encoder.outputFormat
+                    tryStartMux(pendingVideoFormat)
+                    continue
                 }
                 if (ix < 0) continue
                 val out = encoder.getOutputBuffer(ix)!!
                 if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) info.size = 0
-                if (info.size > 0 && started) { out.position(info.offset); out.limit(info.offset + info.size); muxer.writeSampleData(muxVideo, out, info) }
+                if (info.size > 0) {
+                    out.position(info.offset); out.limit(info.offset + info.size)
+                    if (started) muxer.writeSampleData(muxVideo, out, info)
+                    else { val copy = ByteArray(info.size); out.get(copy); pendingVideo.add(Triple(copy, info.presentationTimeUs, info.flags)) }
+                }
                 encoder.releaseOutputBuffer(ix, false)
                 if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) return
             }
@@ -510,6 +537,11 @@ class PhotoVideoExporter(
             }
             encoder.signalEndOfInputStream()
             drain(true)
+            if (audioJob != null) {
+                val r = audioJob!!.get(); if (r != null) { audioFormat = r.format; packets = r.packets; waveBars = r.bars }
+                audioJob = null
+            }
+            tryStartMux()
             if (muxAudio >= 0) {
                 val ai = MediaCodec.BufferInfo()
                 for (p in packets) { if (p.ptsUs > totalUs) break; ai.set(0, p.data.size, p.ptsUs + introUs, p.flags); muxer.writeSampleData(muxAudio, ByteBuffer.wrap(p.data), ai) }
@@ -526,6 +558,7 @@ class PhotoVideoExporter(
             if (overlayCache == null && overlayTex != 0) runCatching { GLES20.glDeleteTextures(1, intArrayOf(overlayTex), 0) }
             overlayRaster?.close()
             releaseEgl(); surface.release()
+            audioPool.shutdownNow()
         }
         return mapOf("frames" to frames, "width" to w, "height" to h, "audio" to (muxAudio >= 0), "durationMs" to ((totalUs + introUs + (stinger?.outroUs ?: 0L)) / 1000))
     }
