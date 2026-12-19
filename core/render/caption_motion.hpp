@@ -64,6 +64,7 @@ struct OverlayAnimState {
 };
 OverlayAnimState overlayAnimStateOf(const CaptionMotion& m, double ms, int totalChars);
 uint64_t packOverlayAnimState(const OverlayAnimState& s);
+OverlayAnimState unpackOverlayAnimState(uint64_t key);
 
 RGBA highlightInk(const PublisherHighlight& h);
 

@@ -107,6 +107,19 @@ CC_API void cc_document_set_time_ms(cc_document* doc, double ms);
 CC_API void cc_document_set_anim_ms(cc_document* doc, double ms);
 /* v2.5.3: packed discrete caption-motion state (pill blink + typed chars + caret) at [anim_ms]. */
 CC_API uint64_t cc_overlay_anim_state_key(const cc_document* doc, double anim_ms);
+/* v2.5.4: cached export overlay with dirty-rect updates for blink / typing. */
+typedef struct cc_overlay_export cc_overlay_export;
+CC_API cc_overlay_export* cc_overlay_export_new(cc_renderer* r, const cc_document* doc);
+CC_API void cc_overlay_export_free(cc_overlay_export* exp);
+/* 0 = unchanged, 1 = full frame, 2 = dirty rects, <0 = error. */
+CC_API int32_t cc_overlay_export_prepare(cc_overlay_export* exp, double anim_ms, uint32_t req_w, uint32_t req_h);
+CC_API const uint8_t* cc_overlay_export_full_rgba(const cc_overlay_export* exp, uint32_t* out_w, uint32_t* out_h);
+CC_API int32_t cc_overlay_export_dirty_count(const cc_overlay_export* exp);
+CC_API int32_t cc_overlay_export_dirty_rect(const cc_overlay_export* exp, int32_t index, int32_t* x, int32_t* y, int32_t* w, int32_t* h);
+CC_API const uint8_t* cc_overlay_export_dirty_rgba(const cc_overlay_export* exp, int32_t index);
+CC_API uint64_t cc_overlay_export_state_key(const cc_overlay_export* exp);
+CC_API uint64_t cc_overlay_export_rasterizations(const cc_overlay_export* exp);
+CC_API uint64_t cc_overlay_export_skipped(const cc_overlay_export* exp);
 /* v2.2.2: renders only the stickers whose ids are in ids_json (a JSON array; NULL = all) on a transparent frame at the
  * PNG export scale (a timed sticker layer for the MP4 exporters). */
 /* v2.2.3: branded intro / outro stinger card PNG; opts_json {width,height,kind,title,subtitle,accent,logoPath}. */

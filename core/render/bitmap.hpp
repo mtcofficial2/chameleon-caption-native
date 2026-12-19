@@ -14,6 +14,7 @@ struct Bitmap {
   void resize(int W, int H) { w = W; h = H; px.assign(static_cast<size_t>(W) * H * 4, 0); }
   size_t bytes() const { return px.capacity(); }
   uint8_t* row(int y) { return px.data() + static_cast<size_t>(y) * w * 4; }
+  const uint8_t* row(int y) const { return px.data() + static_cast<size_t>(y) * w * 4; }
 };
 
 struct RGBA { float r = 0, g = 0, b = 0, a = 0; };

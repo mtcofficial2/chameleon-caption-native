@@ -235,6 +235,14 @@ uint64_t packOverlayAnimState(const OverlayAnimState& s) {
          (static_cast<uint64_t>(std::max(0, s.typedCharCount)) << 2);
 }
 
+OverlayAnimState unpackOverlayAnimState(uint64_t key) {
+  OverlayAnimState s;
+  s.pillVisible = (key & 1ull) != 0;
+  s.cursorVisible = (key & 2ull) != 0;
+  s.typedCharCount = static_cast<int>(key >> 2);
+  return s;
+}
+
 RGBA highlightInk(const PublisherHighlight& h) { return parseColor(h.color); }
 
 }  // namespace cc

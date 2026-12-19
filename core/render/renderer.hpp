@@ -34,6 +34,20 @@ class Renderer {
   void renderLayer(const Json& doc, const std::string& today, float scale, unsigned layers, Bitmap& out);
   // Exact pixel size for MP4 overlay frames: never truncates a 1 px rounding mismatch.
   void renderExact(const Json& doc, const std::string& today, int reqW, int reqH, Bitmap& out);
+  // Same pixels as renderExact, optionally forcing a blink / typing state and skip flags.
+  struct OverlayPaintOpts {
+    bool hidePill = false;
+    bool hideMastheadText = false;
+    bool skipChromeOver = false;
+    bool skipWatermark = false;
+    const OverlayAnimState* force = nullptr;
+  };
+  void renderMotionExact(const Json& doc, const std::string& today, int reqW, int reqH, Bitmap& out, const OverlayPaintOpts& opt, const OverlayAnimState* force);
+  // v2.5.4: export overlay split so animated blink / typing can dirty-rect update.
+  void renderExportBase(const Json& doc, const std::string& today, float scale, Bitmap& out);
+  void renderExportOver(const Json& doc, const std::string& today, float scale, Bitmap& out);
+  void paintExportAnimated(Bitmap& out, const Json& doc, const std::string& today, float scale, const OverlayAnimState& state);
+  void compositeExportOverRect(Bitmap& dst, const Bitmap& over, int x, int y, int w, int h);
   bool renderPng(const Json& doc, const std::string& today, const std::string& path);
   // Photo / background only (no caption card), used when slideshow captions are re-rastered per frame.
   bool renderBackgroundPng(const Json& doc, const std::string& today, const std::string& path);
@@ -50,6 +64,7 @@ class Renderer {
   bool drawCompare(const Json& doc, Bitmap& out);
   void drawStickers(Bitmap& out, const Json& doc, float scale);
   void drawOverlay(Bitmap& out, const Json& doc, const std::string& today, float scale, unsigned layers);
+  void drawOverlay(Bitmap& out, const Json& doc, const std::string& today, float scale, unsigned layers, const OverlayPaintOpts& opt);
   float losslessStillScale(const Json& doc);
   std::shared_ptr<const Image> loadAsset(const std::string& id, int maxW, int maxH);
   std::shared_ptr<const Image> transformedAsset(const std::shared_ptr<const Image>& img, const std::string& id, const BgTransform& t);

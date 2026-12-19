@@ -7,6 +7,7 @@
 #include "layout/layout.hpp"
 #include "render/renderer.hpp"
 #include "render/caption_motion.hpp"
+#include "render/overlay_export.hpp"
 #include "storage/store.hpp"
 #include "video/video.hpp"
 
@@ -47,6 +48,11 @@ struct cc_renderer {
 };
 struct cc_store { Store s; explicit cc_store(const std::string& p) : s(p) {} };
 struct cc_export_job { std::thread t; std::atomic<bool> cancel{false}; std::atomic<int> status{-1}; };
+struct cc_overlay_export {
+  cc_renderer* renderer = nullptr;
+  const cc_document* doc = nullptr;
+  OverlayExportCache cache;
+};
 
 namespace {
 thread_local std::string g_err;
@@ -234,6 +240,47 @@ uint64_t cc_overlay_anim_state_key(const cc_document* d, double anim_ms) {
   if (anim_ms >= 0) doc["_animMs"] = anim_ms;
   return overlayAnimStateKey(doc);
 }
+cc_overlay_export* cc_overlay_export_new(cc_renderer* r, const cc_document* d) {
+  return guard([&]() -> cc_overlay_export* {
+    if (!r || !d) throw Error(1, "null argument");
+    auto* e = new cc_overlay_export();
+    e->renderer = r;
+    e->doc = d;
+    return e;
+  }, nullptr);
+}
+void cc_overlay_export_free(cc_overlay_export* e) { delete e; }
+int32_t cc_overlay_export_prepare(cc_overlay_export* e, double anim_ms, uint32_t req_w, uint32_t req_h) {
+  if (!e || !e->renderer || !e->doc || req_w == 0 || req_h == 0) return -1;
+  try {
+    Json doc; std::string today;
+    { std::lock_guard<std::mutex> l(e->doc->m); doc = e->doc->ed.json(); today = e->doc->ed.today(); }
+    std::lock_guard<std::mutex> l(e->renderer->r.mutex());
+    return e->cache.prepare(e->renderer->r, doc, today, static_cast<int>(req_w), static_cast<int>(req_h), anim_ms);
+  } catch (const Error& err) { g_err = err.what(); return -1; }
+  catch (const std::exception& err) { g_err = err.what(); return -1; }
+  catch (...) { g_err = "unknown error"; return -1; }
+}
+const uint8_t* cc_overlay_export_full_rgba(const cc_overlay_export* e, uint32_t* out_w, uint32_t* out_h) {
+  if (!e || !e->cache.ready()) return nullptr;
+  if (out_w) *out_w = static_cast<uint32_t>(e->cache.frame().w);
+  if (out_h) *out_h = static_cast<uint32_t>(e->cache.frame().h);
+  return e->cache.frame().px.data();
+}
+int32_t cc_overlay_export_dirty_count(const cc_overlay_export* e) { return e ? static_cast<int32_t>(e->cache.dirty().size()) : 0; }
+int32_t cc_overlay_export_dirty_rect(const cc_overlay_export* e, int32_t index, int32_t* x, int32_t* y, int32_t* w, int32_t* h) {
+  if (!e || index < 0 || index >= static_cast<int32_t>(e->cache.dirty().size())) return 0;
+  const auto& r = e->cache.dirty()[static_cast<size_t>(index)];
+  if (x) *x = r.x; if (y) *y = r.y; if (w) *w = r.w; if (h) *h = r.h;
+  return 1;
+}
+const uint8_t* cc_overlay_export_dirty_rgba(const cc_overlay_export* e, int32_t index) {
+  if (!e || index < 0 || index >= static_cast<int32_t>(e->cache.dirty().size())) return nullptr;
+  return e->cache.dirtyPixels(index).data();
+}
+uint64_t cc_overlay_export_state_key(const cc_overlay_export* e) { return e ? e->cache.stateKey() : 0; }
+uint64_t cc_overlay_export_rasterizations(const cc_overlay_export* e) { return e ? e->cache.rasterizations() : 0; }
+uint64_t cc_overlay_export_skipped(const cc_overlay_export* e) { return e ? e->cache.skipped() : 0; }
 cc_status cc_render_stickers_png(cc_renderer* r, const cc_document* d, const char* ids_json, const char* out) {
   return run([&] {
     if (!r || !d || !out) throw Error(1, "null argument");

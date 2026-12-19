@@ -122,7 +122,6 @@ class VideoExporter(
     /** v2.5.2: live C++ overlay raster when the BREAKING pill blink or publisher typing is active. */
     private val overlayRaster: OverlayRaster? = null,
 ) {
-    private val overlayCache: OverlayTexCache? = overlayRaster?.let { OverlayTexCache(it) }
     private val introUs: Long = stinger?.introUs ?: 0L
     private var stingerGl: StingerGl? = null
     private val timedTex = IntArray(timedLayers.size)
@@ -422,8 +421,7 @@ class VideoExporter(
             decSurface.release(); st.release(); glThread.quitSafely()
             post?.release()
             stingerGl?.release()
-            overlayCache?.release()
-            if (overlayCache == null && overlayTex != 0) runCatching { GLES20.glDeleteTextures(1, intArrayOf(overlayTex), 0) }
+            if (overlayTex != 0) runCatching { GLES20.glDeleteTextures(1, intArrayOf(overlayTex), 0) }
             overlayRaster?.close()
             releaseEgl(); encSurface.release()
         }
@@ -615,8 +613,9 @@ class VideoExporter(
     }
 
     private fun refreshMotionOverlay(tlUs: Long) {
-        val cache = overlayCache ?: return
-        overlayTex = cache.sync(fitW, fitH, tlMs(tlUs))
+        val raster = overlayRaster ?: return
+        if (overlayTex == 0) overlayTex = OverlayRaster.newOverlayTex()
+        raster.updateTexture(overlayTex, fitW, fitH, tlMs(tlUs))
     }
 
     private fun drawOverlays(outUs: Long, tlUs: Long) {
