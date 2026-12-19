@@ -6,10 +6,9 @@
 
 namespace cc {
 
-// v2.5.0 caption-card motion: broadcast-grade light / glow / glide, never harsh on-off blinks.
-enum class CardMotion { None, BreakingNews, LivePulse, SlideIn, CardShine };
-enum class MotionSpeed { Slow, Normal, Fast };
-enum class WordMotion { GlowPulse, Pop, Shimmer, ColorWave };
+// v2.5.1 caption-card motion: TV-news red Breaking News blink + publisher typing.
+enum class CardMotion { None, BreakingNews };
+enum class WordMotion { GlowPulse, Pop, Shimmer, ColorWave };  // kept so v2.5.0 highlight JSON still opens
 
 struct PublisherHighlight {
   std::vector<int> indices;
@@ -21,43 +20,42 @@ struct PublisherHighlight {
 
 struct CaptionMotion {
   CardMotion card = CardMotion::None;
-  MotionSpeed speed = MotionSpeed::Normal;
+  double blinkSpeed = 1.0;     // 0.25x .. 3.0x
+  bool typing = false;
+  double typingSpeed = 1.0;    // 0.25x .. 3.0x
   PublisherHighlight highlight;
-  bool active() const { return card != CardMotion::None || highlight.active(); }
+  bool active() const { return card != CardMotion::None || typing; }
 };
 
 CaptionMotion captionMotionOf(const Json& doc);
 bool captionMotionActive(const Json& doc);
 Json readCaptionMotionOverlay(const Json& overlay);  // keys to merge into a validated overlay (empty when default)
 
-double motionSpeedScale(MotionSpeed s);
-double animTimeMs(const Json& doc);          // _animMs, else poster time when animation is active
-double posterAnimMs(const CaptionMotion& m);  // settled still: slide-in finished, highlight colours visible
-int animBucket(double ms);                   // ~30 fps cache bucket
+double clampMotionSpeed(double s);
+double blinkPeriodMs(double blinkSpeed);
+double typingCharsPerSec(double typingSpeed);
+double animTimeMs(const Json& doc);           // _animMs, else poster time when animation is active
+double posterAnimMs(const CaptionMotion& m);  // settled still: full publisher line, blink on
+int animBucket(double ms);                    // ~30 fps cache bucket
 
 std::vector<std::string> publisherWords(const std::string& text);
 // Per-codepoint word index for a wrapped line (-1 = space / gap). Continues numbering from [wordBase].
 std::vector<int> lineWordIndices(const std::string& line, int& wordBase);
 bool wordHighlighted(const PublisherHighlight& h, int index, const std::string& word);
 
-struct CardMotionSample {
-  float alpha = 1, dx = 0, dy = 0;     // card entrance (slide-in)
-  float pulse = 0;                     // 0..1 smooth breath
-  float sweep = 0;                     // 0..1 looping light position
-  float shine = 0;                     // 0..1 looping specular position
-  float live = 0;                      // 0..1 live-dot energy
+struct BlinkSample {
+  bool on = true;
+  RGBA bar{1.f, 0.118f, 0.118f, 1.f};  // #FF1E1E
 };
-CardMotionSample sampleCardMotion(const CaptionMotion& m, double ms);
+BlinkSample sampleBreakingBlink(const CaptionMotion& m, double ms);
 
-struct WordMotionSample {
-  RGBA color;
-  float glow = 0;     // 0..1
-  float scale = 1;    // pop
-  float shimmer = 0;  // 0..1 mix toward white
+struct TypingSample {
+  int visible = 0;     // codepoints revealed
+  bool cursor = false; // draw the typing caret
+  bool complete = true;
 };
-WordMotionSample sampleWordMotion(const PublisherHighlight& h, int wordIndex, double ms, MotionSpeed speed, float glyphU);
+TypingSample sampleTyping(const CaptionMotion& m, double ms, int totalChars);
 
-void applySweep(Bitmap& b, float x, float y, float w, float h, float t, RGBA light, float strength);
-void applyGlowRect(Bitmap& b, float x, float y, float w, float h, float radius, RGBA c, float strength);
+RGBA highlightInk(const PublisherHighlight& h);
 
 }  // namespace cc

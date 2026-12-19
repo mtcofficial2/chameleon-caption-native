@@ -6,7 +6,7 @@ import '../engine/engine.dart';
 import 'pro_widgets.dart';
 import 'theme.dart';
 
-/// Caption hub → Animate: card motion presets, speed, tappable publisher words, highlight colour + style.
+/// Caption hub → Animate: red Breaking News blink, publisher typing, word highlights.
 class CaptionAnimatePanel extends StatelessWidget {
   const CaptionAnimatePanel({super.key, required this.session, required this.onChanged});
   final EditorSession session;
@@ -26,7 +26,10 @@ class CaptionAnimatePanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final motion = cardMotionOf(session.document);
-    final speed = motionSpeedOf(session.document);
+    final blinkOn = motion == CardMotion.breakingNews;
+    final blinkSpeed = blinkSpeedOf(session.document);
+    final typingOn = publisherTypingOf(session.document);
+    final typeSpeed = typingSpeedOf(session.document);
     final hi = highlightOf(session.document);
     final words = publisherWords(_publisher);
     return ListView(
@@ -35,43 +38,91 @@ class CaptionAnimatePanel extends StatelessWidget {
       children: [
         ProSection(
           first: true,
-          label: 'Card animation',
-          trailing: Text(motion == CardMotion.none ? 'Static' : motion.label, style: Pro.mono.copyWith(fontSize: 11, color: motion == CardMotion.none ? Pro.text2 : Pro.accent)),
-          child: Wrap(spacing: 8, runSpacing: 8, children: [
-            for (final a in CardMotion.values)
+          label: 'Breaking News Red Blink',
+          trailing: Text(blinkOn ? 'On' : 'Off', style: Pro.mono.copyWith(fontSize: 11, color: blinkOn ? const Color(0xFFFF1E1E) : Pro.text2)),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Wrap(spacing: 8, runSpacing: 8, children: [
               ProPill(
-                key: ValueKey('card-motion-${a.id}'),
-                label: a.label,
-                on: motion == a,
+                key: const ValueKey('card-motion-none'),
+                label: 'Off',
+                on: !blinkOn,
                 onTap: () {
                   HapticFeedback.selectionClick();
-                  if (a == CardMotion.none) {
-                    session.beginGroup();
-                    session.set('/overlay/cardMotion', 'none');
-                    session.endGroup();
-                    onChanged();
-                  } else {
-                    _put('/overlay/cardMotion', a.id);
-                  }
+                  _put('/overlay/cardMotion', 'none');
                 },
               ),
-          ]),
-        ),
-        ProSection(
-          label: 'Speed',
-          child: Wrap(spacing: 8, runSpacing: 8, children: [
-            for (final s in MotionSpeed.values)
               ProPill(
-                key: ValueKey('card-motion-speed-${s.id}'),
-                dense: true,
-                label: s.label,
-                on: speed == s,
-                onTap: () => _put('/overlay/cardMotionSpeed', s.id),
+                key: const ValueKey('card-motion-breakingNews'),
+                label: 'Breaking News Blink',
+                on: blinkOn,
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  session.beginGroup();
+                  session.set('/overlay/cardMotion', 'breakingNews');
+                  session.set('/overlay/blinkSpeed', blinkSpeed);
+                  session.endGroup();
+                  onChanged();
+                },
+              ),
+            ]),
+            if (blinkOn)
+              ProSlider(
+                key: const ValueKey('blink-speed'),
+                label: 'Blink Speed',
+                value: blinkSpeed,
+                min: kMotionSpeedMin,
+                max: kMotionSpeedMax,
+                format: formatSpeed,
+                onStart: session.beginGroup,
+                onEnd: session.endGroup,
+                onChanged: (v) => _put('/overlay/blinkSpeed', double.parse(v.toStringAsFixed(2))),
               ),
           ]),
         ),
         ProSection(
-          label: 'Publisher highlight',
+          label: 'Publisher Typing',
+          trailing: Text(typingOn ? formatSpeed(typeSpeed) : 'Off', style: Pro.mono.copyWith(fontSize: 11, color: typingOn ? Pro.accent : Pro.text2)),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Wrap(spacing: 8, runSpacing: 8, children: [
+              ProPill(
+                key: const ValueKey('publisher-typing-off'),
+                label: 'Off',
+                on: !typingOn,
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  _put('/overlay/publisherTyping', 'off');
+                },
+              ),
+              ProPill(
+                key: const ValueKey('publisher-typing-on'),
+                label: 'Typing',
+                on: typingOn,
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  session.beginGroup();
+                  session.set('/overlay/publisherTyping', 'typing');
+                  session.set('/overlay/typingSpeed', typeSpeed);
+                  session.endGroup();
+                  onChanged();
+                },
+              ),
+            ]),
+            if (typingOn)
+              ProSlider(
+                key: const ValueKey('typing-speed'),
+                label: 'Typing Speed',
+                value: typeSpeed,
+                min: kMotionSpeedMin,
+                max: kMotionSpeedMax,
+                format: formatSpeed,
+                onStart: session.beginGroup,
+                onEnd: session.endGroup,
+                onChanged: (v) => _put('/overlay/typingSpeed', double.parse(v.toStringAsFixed(2))),
+              ),
+          ]),
+        ),
+        ProSection(
+          label: 'Highlight Publisher Words',
           trailing: Text(words.isEmpty ? 'Add a publisher' : '${hi.indices.length} selected', style: Pro.mono.copyWith(fontSize: 11)),
           child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             if (words.isEmpty)
@@ -118,20 +169,6 @@ class CaptionAnimatePanel extends StatelessWidget {
                       ),
                     ),
                   ),
-                ),
-            ]),
-            const SizedBox(height: 12),
-            Wrap(spacing: 8, runSpacing: 8, children: [
-              for (final s in WordMotion.values)
-                ProPill(
-                  key: ValueKey('word-motion-${s.id}'),
-                  dense: true,
-                  label: s.label,
-                  on: hi.style == s,
-                  onTap: () {
-                    final next = hi.copyWith(style: s);
-                    _put('/overlay/publisherHighlight', next.toJson());
-                  },
                 ),
             ]),
           ]),
