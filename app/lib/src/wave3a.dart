@@ -82,6 +82,7 @@ Map<String, Object?> slideshowArgs({
   String? audio,
   double audioVolume = 0.6,
   required String name,
+  Map<String, Object?> motion = const {},
 }) =>
     {
       'slides': slides,
@@ -96,6 +97,7 @@ Map<String, Object?> slideshowArgs({
       'fadeIn': audio == null ? 0.0 : 0.8,
       'fadeOut': audio == null ? 0.0 : 1.5,
       'name': name.toLowerCase().endsWith('.mp4') ? name : '$name.mp4',
+      ...motion,
     };
 
 /// Which slide(s) are visible at [t] seconds and the blend of the next one (0..1), the same timeline SlideshowExporter.kt draws.

@@ -20,23 +20,17 @@ class OverlayRaster(json: String, assets: Map<*, *>?) : AutoCloseable {
     }
 
     fun bitmap(w: Int, h: Int, timeMs: Long): Bitmap? {
+        if (w <= 0 || h <= 0) return lastBmp
         val bucket = timeMs / 33
         if (bucket == lastMs && lastBmp != null) return lastBmp
-        val rgba = nativeRender(renderer, doc, w, h, timeMs.toDouble()) ?: return lastBmp
-        val n = w * h
-        if (rgba.size < n * 4) return lastBmp
-        val px = IntArray(n)
-        var i = 0
-        for (p in 0 until n) {
-            val r = rgba[i].toInt() and 0xff
-            val g = rgba[i + 1].toInt() and 0xff
-            val b = rgba[i + 2].toInt() and 0xff
-            val a = rgba[i + 3].toInt() and 0xff
-            px[p] = (a shl 24) or (r shl 16) or (g shl 8) or b
-            i += 4
-        }
-        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        bmp.setPixels(px, 0, w, 0, 0, w, h)
+        val rgba = try {
+            nativeRender(renderer, doc, w, h, timeMs.toDouble())
+        } catch (_: Throwable) {
+            null
+        } ?: return lastBmp
+        val decoded = decode(rgba, w, h) ?: return lastBmp
+        val bmp = if (decoded.width == w && decoded.height == h) decoded
+        else Bitmap.createScaledBitmap(decoded, w, h, true).also { if (it != decoded) decoded.recycle() }
         lastBmp?.recycle()
         lastBmp = bmp
         lastMs = bucket
@@ -61,6 +55,51 @@ class OverlayRaster(json: String, assets: Map<*, *>?) : AutoCloseable {
             if (a["captionMotion"] != true) return null
             val json = a["overlayJson"] as? String ?: return null
             return OverlayRaster(json, a["overlayAssets"] as? Map<*, *>)
+        }
+
+        fun list(a: Map<*, *>): List<OverlayRaster>? {
+            if (a["captionMotion"] != true) return null
+            val jsons = a["overlayJsons"] as? List<*> ?: return of(a)?.let { listOf(it) }
+            val assets = a["overlayAssetsList"] as? List<*>
+            if (jsons.isEmpty()) return null
+            val out = ArrayList<OverlayRaster>(jsons.size)
+            try {
+                jsons.forEachIndexed { i, raw ->
+                    val json = raw as? String ?: throw IllegalStateException("Missing slideshow overlay JSON")
+                    out.add(OverlayRaster(json, assets?.getOrNull(i) as? Map<*, *>))
+                }
+                return out
+            } catch (t: Throwable) {
+                out.forEach { runCatching { it.close() } }
+                throw t
+            }
+        }
+
+        private fun decode(rgba: ByteArray, reqW: Int, reqH: Int): Bitmap? {
+            if (rgba.size < 4) return null
+            val pixels = rgba.size / 4
+            val bw: Int
+            val bh: Int
+            when {
+                rgba.size >= reqW * reqH * 4 -> { bw = reqW; bh = reqH }
+                reqW > 0 && pixels % reqW == 0 -> { bw = reqW; bh = pixels / reqW }
+                reqH > 0 && pixels % reqH == 0 -> { bh = reqH; bw = pixels / reqH }
+                else -> return null
+            }
+            if (bw <= 0 || bh <= 0 || rgba.size < bw * bh * 4) return null
+            val px = IntArray(bw * bh)
+            var i = 0
+            for (p in px.indices) {
+                val r = rgba[i].toInt() and 0xff
+                val g = rgba[i + 1].toInt() and 0xff
+                val b = rgba[i + 2].toInt() and 0xff
+                val a = rgba[i + 3].toInt() and 0xff
+                px[p] = (a shl 24) or (r shl 16) or (g shl 8) or b
+                i += 4
+            }
+            val bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
+            bmp.setPixels(px, 0, bw, 0, 0, bw, bh)
+            return bmp
         }
     }
 }

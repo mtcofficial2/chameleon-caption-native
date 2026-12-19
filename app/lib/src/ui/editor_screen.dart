@@ -1609,6 +1609,9 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     final stamp = DateTime.now().millisecondsSinceEpoch;
     final dir = await getTemporaryDirectory();
     final paths = <String>[];
+    final overlayJsons = <String>[];
+    final overlayAssetsList = <Map<String, String>>[];
+    final motionOn = captionMotionActive(ss.document);
     for (final (i, id) in c.slides.indexed) {
       status('Rendering slide ${i + 1} of ${c.slides.length}');
       final json = e.loadDesign(id);
@@ -1628,9 +1631,15 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
         }
         restoreWave2Assets(e, slide, doc);
         final path = '${dir.path}/slideshow_${stamp}_${i + 1}.png';
-        final err = await slide.exportPng(path);
+        final animate = motionOn && captionMotionActive(slide.document) && slide is FfiSession;
+        final err = animate ? await slide.exportBackgroundPng(path) : await slide.exportPng(path);
         if (err != null) throw StateError(err);
         paths.add(path);
+        if (animate) {
+          final motion = await _captionMotionExportArgs(slide, transparent: true);
+          overlayJsons.add('${motion['overlayJson'] ?? ''}');
+          overlayAssetsList.add(Map<String, String>.from((motion['overlayAssets'] as Map?) ?? const {}));
+        }
       } finally {
         slide.dispose();
       }
@@ -1640,6 +1649,9 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
     final layout = ss.layout();
     final fw = (layout['frame']['width'] as num).toDouble(), fh = (layout['frame']['height'] as num).toDouble();
     final plan = presetPlan(preset, fw, fh, settings.durationSec(paths.length));
+    final motionArgs = overlayJsons.length == paths.length && overlayJsons.isNotEmpty && overlayJsons.every((j) => j.isNotEmpty)
+        ? <String, Object?>{'captionMotion': true, 'overlayJsons': overlayJsons, 'overlayAssetsList': overlayAssetsList}
+        : const <String, Object?>{};
     final r = await MediaService.exportSlideshow(slideshowArgs(
       slides: paths,
       settings: settings,
@@ -1648,6 +1660,7 @@ class _EditorScreenState extends State<EditorScreen> with SingleTickerProviderSt
       bitrate: plan.videoBps,
       audio: audio,
       name: '${safeBaseName('${ss.document['name']}')}_${stamp}_carousel',
+      motion: motionArgs,
     ));
     for (final p in paths) {
       try {

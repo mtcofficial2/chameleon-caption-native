@@ -166,6 +166,29 @@ cc_status cc_render_png(cc_renderer* r, const cc_document* d, const char* out, c
     if (progress) progress(user, 1.0);
   });
 }
+cc_status cc_render_exact_rgba(cc_renderer* r, const cc_document* d, uint32_t reqW, uint32_t reqH, uint8_t* dst, uint32_t stride, uint32_t* ow, uint32_t* oh) {
+  return run([&] {
+    if (!r || !d || !dst || !ow || !oh || reqW == 0 || reqH == 0) throw Error(1, "bad argument");
+    Json doc; std::string today;
+    { std::lock_guard<std::mutex> l(d->m); doc = renderSnapshot(const_cast<cc_document*>(d)); today = d->ed.today(); }
+    std::lock_guard<std::mutex> l(r->r.mutex());
+    auto lease = r->r.pool().acquire(static_cast<int>(reqW), static_cast<int>(reqH));
+    r->r.renderExact(doc, today, static_cast<int>(reqW), static_cast<int>(reqH), *lease);
+    if (lease->w != static_cast<int>(reqW) || lease->h != static_cast<int>(reqH)) throw Error(7, "exact overlay size mismatch");
+    if (stride < reqW * 4) throw Error(1, "stride too small");
+    for (uint32_t y = 0; y < reqH; ++y) std::memcpy(dst + size_t(y) * stride, lease->row(static_cast<int>(y)), size_t(reqW) * 4);
+    *ow = reqW; *oh = reqH;
+  });
+}
+cc_status cc_render_background_png(cc_renderer* r, const cc_document* d, const char* out) {
+  return run([&] {
+    if (!r || !d || !out) throw Error(1, "null argument");
+    Json doc; std::string today;
+    { std::lock_guard<std::mutex> l(d->m); doc = d->ed.json(); today = d->ed.today(); }
+    std::lock_guard<std::mutex> l(r->r.mutex());
+    if (!r->r.renderBackgroundPng(doc, today, out)) throw Error(3, "could not write PNG");
+  });
+}
 cc_status cc_render_preview_rgba(cc_renderer* r, const cc_document* d, uint32_t maxW, uint32_t maxH, uint8_t* dst, uint32_t stride, uint32_t* ow, uint32_t* oh) {
   return run([&] {
     if (!r || !d || !dst || !ow || !oh || maxW == 0 || maxH == 0) throw Error(1, "bad argument");

@@ -16,6 +16,7 @@ import android.opengl.EGLDisplay
 import android.opengl.EGLExt
 import android.opengl.EGLSurface
 import android.opengl.GLES20
+import android.opengl.GLUtils
 import android.view.Surface
 import java.io.File
 import java.io.OutputStream
@@ -61,6 +62,7 @@ class SlideshowExporter(
     private val bgVolume: Double = 0.6,
     private val fadeInSec: Double = 0.0,
     private val fadeOutSec: Double = 0.0,
+    private val overlayRasters: List<OverlayRaster>? = null,
 ) {
     private val w = outW and 1.inv()
     private val h = outH and 1.inv()
@@ -125,6 +127,7 @@ class SlideshowExporter(
         }
         // slide index -> (texture, width, height); at most two live at a time
         val texCache = HashMap<Int, Triple<Int, Int, Int>>()
+        var overlayTex = 0
         val edgeLimit = min(GlUtil.maxTextureSize(), 8192)
         fun tex(i: Int): Triple<Int, Int, Int> = texCache.getOrPut(i) {
             val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -140,6 +143,7 @@ class SlideshowExporter(
         }
         try {
             val prog = GlUtil.link(PostFx.VS, "precision mediump float; varying vec2 vUv; uniform sampler2D uTex; uniform float uAlpha; void main(){ gl_FragColor = vec4(texture2D(uTex, vUv).rgb, 1.0); }")
+            val overlayProg = GlUtil.link(PostFx.VS, "precision mediump float; varying vec2 vUv; uniform sampler2D uTex; uniform float uAlpha; void main(){ gl_FragColor = texture2D(uTex, vUv) * uAlpha; }")
             fun draw(i: Int, alpha: Float) {
                 if (alpha <= 0f) return
                 val (t, pw, ph) = tex(i)
@@ -174,6 +178,19 @@ class SlideshowExporter(
                         if (mix < 0.5f) draw(i, 1f - mix * 2f) else draw(i + 1, (mix - 0.5f) * 2f)
                     } else { draw(i, 1f); draw(i + 1, mix) }
                 }
+                overlayRasters?.getOrNull(i)?.bitmap(w, h, tUs / 1000)?.let { bmp ->
+                    if (overlayTex == 0) overlayTex = GlUtil.tex2d(bmp) else {
+                        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, overlayTex)
+                        GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+                    }
+                    GLES20.glEnable(GLES20.GL_BLEND); GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+                    GLES20.glUseProgram(overlayProg)
+                    GLES20.glActiveTexture(GLES20.GL_TEXTURE0); GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, overlayTex)
+                    GLES20.glUniform1i(GLES20.glGetUniformLocation(overlayProg, "uTex"), 0)
+                    GLES20.glUniform1f(GLES20.glGetUniformLocation(overlayProg, "uAlpha"), 1f)
+                    GlUtil.drawQuad(overlayProg, GlUtil.fb(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f), GlUtil.fb(0f, 1f, 1f, 1f, 0f, 0f, 1f, 0f))
+                    GLES20.glDisable(GLES20.GL_BLEND)
+                }
                 EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, tUs * 1000)
                 EGL14.eglSwapBuffers(eglDisplay, eglSurface)
                 drain(false)
@@ -190,6 +207,8 @@ class SlideshowExporter(
             progress(1.0)
         } finally {
             for (v in texCache.values) runCatching { GLES20.glDeleteTextures(1, intArrayOf(v.first), 0) }
+            if (overlayTex != 0) runCatching { GLES20.glDeleteTextures(1, intArrayOf(overlayTex), 0) }
+            overlayRasters?.forEach { runCatching { it.close() } }
             runCatching { encoder.stop() }; encoder.release()
             runCatching { if (started) muxer.stop() }; muxer.release()
             releaseEgl(); surface.release()

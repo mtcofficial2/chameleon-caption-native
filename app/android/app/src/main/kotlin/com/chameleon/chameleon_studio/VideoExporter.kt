@@ -421,8 +421,9 @@ class VideoExporter(
             decSurface.release(); st.release(); glThread.quitSafely()
             post?.release()
             stingerGl?.release()
-            releaseEgl(); encSurface.release()
+            if (overlayTex != 0) runCatching { GLES20.glDeleteTextures(1, intArrayOf(overlayTex), 0) }
             overlayRaster?.close()
+            releaseEgl(); encSurface.release()
         }
         Log.i("ChameleonExport", "frames=" + frames + " out=" + w + "x" + h + " segments=" + segments.size + " speed=" + speed + " audio=" + (muxAudio >= 0) + " passthrough=" + pass)
         return mapOf("frames" to frames, "width" to w, "height" to h, "audio" to (muxAudio >= 0), "durationMs" to ((totalOutUs + introUs + (stinger?.outroUs ?: 0L)) / 1000))
@@ -627,7 +628,10 @@ class VideoExporter(
             drawLayer(layerTex[0], 1f)
             drawLayer(layerTex[1], alpha.toFloat(), dy.toFloat())
             drawLayer(layerTex[2], 1f)
-        } else drawLayer(overlayTex, 1f)
+        } else {
+            val (alpha, dy) = cardAnim(animation, tlUs / 1_000_000.0)
+            drawLayer(overlayTex, alpha.toFloat(), dy.toFloat())
+        }
         if (timedLayers.isNotEmpty()) { val ms = tlMs(tlUs); for ((i, tl) in timedLayers.withIndex()) if (tl.activeAt(ms) && timedTex[i] != 0) drawLayer(timedTex[i], 1f) }
         updateSubtitle(tlUs)
         if (subVisible) drawLayer(subTex, 1f)

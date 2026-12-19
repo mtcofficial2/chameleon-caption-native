@@ -1043,6 +1043,19 @@ void Renderer::renderFull(const Json& doc, const std::string& today, float scale
   drawStickers(out, doc, scale);
 }
 
+void Renderer::renderExact(const Json& doc, const std::string& today, int reqW, int reqH, Bitmap& out) {
+  reqW = std::max(1, reqW); reqH = std::max(1, reqH);
+  Layout L = computeLayout(doc, defaultShaper());
+  float scale = static_cast<float>(reqW) / std::max(1.f, L.frameW);
+  Bitmap tmp;
+  renderFull(doc, today, scale, tmp);
+  out.resize(reqW, reqH);
+  if (tmp.w == reqW && tmp.h == reqH) { out.px = tmp.px; return; }
+  std::fill(out.px.begin(), out.px.end(), 0);
+  Image img; img.w = tmp.w; img.h = tmp.h; img.px = tmp.px;
+  blitResampled(out, img, 0.f, 0.f, static_cast<float>(reqW) / std::max(1, tmp.w), static_cast<float>(reqH) / std::max(1, tmp.h));
+}
+
 // Still PNG scale for a fixed-size canvas. Videos (and designs without a photo) export at the canvas pixel size. A photo post
 // renders at up to 2x so a high-resolution source keeps its native sharpness instead of being area-averaged down to 1080 px.
 float Renderer::losslessStillScale(const Json& doc) {
@@ -1064,6 +1077,15 @@ bool Renderer::renderPng(const Json& doc, const std::string& today, const std::s
   Layout L = computeLayout(doc, defaultShaper());
   auto lease = pool_.acquire(std::max(1, static_cast<int>(std::lround(L.frameW * scale))), std::max(1, static_cast<int>(std::lround(L.frameH * scale))));
   renderFull(doc, today, scale, *lease);
+  return writePng(*lease, path);
+}
+
+bool Renderer::renderBackgroundPng(const Json& doc, const std::string& today, const std::string& path) {
+  float scale = doc["export"]["pixelRatio"].get<float>();
+  if (doc["canvas"]["mode"] == "fixed") scale = losslessStillScale(doc);
+  Layout L = computeLayout(doc, defaultShaper());
+  auto lease = pool_.acquire(std::max(1, static_cast<int>(std::lround(L.frameW * scale))), std::max(1, static_cast<int>(std::lround(L.frameH * scale))));
+  renderLayer(doc, today, scale, kLayerBackground, *lease);
   return writePng(*lease, path);
 }
 

@@ -87,6 +87,11 @@ CC_API cc_status cc_renderer_set_asset(cc_renderer* r, const char* asset_id, con
 CC_API cc_status cc_render_png(cc_renderer* r, const cc_document* doc, const char* out_path, cc_progress_fn progress, void* user);
 CC_API cc_status cc_render_preview_rgba(cc_renderer* r, const cc_document* doc, uint32_t max_w, uint32_t max_h,
                                         uint8_t* dst, uint32_t dst_stride, uint32_t* out_w, uint32_t* out_h);
+/* v2.5.2: exact-size overlay for MP4 export. Always writes req_w x req_h (never a 1 px truncated preview fit). */
+CC_API cc_status cc_render_exact_rgba(cc_renderer* r, const cc_document* doc, uint32_t req_w, uint32_t req_h,
+                                      uint8_t* dst, uint32_t dst_stride, uint32_t* out_w, uint32_t* out_h);
+/* v2.5.2: background / photo only, no caption card. */
+CC_API cc_status cc_render_background_png(cc_renderer* r, const cc_document* doc, const char* out_path);
 /* Split-layer preview for zero-lag dragging: renders the design ONCE into up to three frame-sized
  * premultiplied RGBA8 layers at the same scale as cc_render_preview_rgba. Compositing base, card and
  * top (source-over, in that order) reproduces the full preview. base = background + chrome drawn

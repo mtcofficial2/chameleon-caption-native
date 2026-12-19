@@ -488,7 +488,10 @@ class PhotoVideoExporter(
                 if (overlayRaster == null && layerTex[1] != 0) {
                     val (a, sy) = VideoExporter.cardAnim(animation, tUs / 1e6)
                     layer(layerTex[0], 1f, 0f); layer(layerTex[1], a.toFloat(), sy.toFloat()); layer(layerTex[2], 1f, 0f)
-                } else layer(overlayTex, 1f, 0f)
+                } else {
+                    val (a, sy) = VideoExporter.cardAnim(animation, tUs / 1e6)
+                    layer(overlayTex, a.toFloat(), sy.toFloat())
+                }
                 for ((ti, tl) in timedLayers.withIndex()) if (tl.activeAt(tUs / 1000)) layer(timedTex[ti], 1f, 0f)
                 EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, (tUs + introUs) * 1000)
                 EGL14.eglSwapBuffers(eglDisplay, eglSurface)
@@ -520,8 +523,9 @@ class PhotoVideoExporter(
             runCatching { if (started) muxer.stop() }; muxer.release()
             post.release()
             sg?.release()
-            releaseEgl(); surface.release()
+            if (overlayTex != 0) runCatching { GLES20.glDeleteTextures(1, intArrayOf(overlayTex), 0) }
             overlayRaster?.close()
+            releaseEgl(); surface.release()
         }
         return mapOf("frames" to frames, "width" to w, "height" to h, "audio" to (muxAudio >= 0), "durationMs" to ((totalUs + introUs + (stinger?.outroUs ?: 0L)) / 1000))
     }
